@@ -1,0 +1,206 @@
+import type { AchievementDef, SaveData } from '../types.ts';
+
+// ============================================================================
+// 10 Achievements with Claimable Abyss Crystals
+// ============================================================================
+
+export const ACHIEVEMENTS: AchievementDef[] = [
+  {
+    id: 'ach_first_blood',
+    name: '初入深渊',
+    desc: '累计击杀 25 名深渊魔物。',
+    icon: '⚔️',
+    rewardCrystals: 15,
+    target: 25,
+    statKey: 'totalKills',
+  },
+  {
+    id: 'ach_slayer_200',
+    name: '深渊清道夫',
+    desc: '累计击杀 200 名深渊魔物。',
+    icon: '💀',
+    rewardCrystals: 35,
+    target: 200,
+    statKey: 'totalKills',
+  },
+  {
+    id: 'ach_elite_hunter',
+    name: '精英猎手',
+    desc: '累计击杀 10 名精英敌人。',
+    icon: '🩸',
+    rewardCrystals: 25,
+    target: 10,
+    statKey: 'elitesKilled',
+  },
+  {
+    id: 'ach_boss_slayer',
+    name: '领主终结者',
+    desc: '累计击败 3 次关底 Boss。',
+    icon: '👑',
+    rewardCrystals: 40,
+    target: 3,
+    statKey: 'bossesKilled',
+  },
+  {
+    id: 'ach_pillar_breaker',
+    name: '派对狂欢',
+    desc: '累计击碎并通关 3 座深渊派对柱。',
+    icon: '🔮',
+    rewardCrystals: 30,
+    target: 3,
+    statKey: 'pillarsCleared',
+  },
+  {
+    id: 'ach_goblin_snatcher',
+    name: '财宝截击',
+    desc: '累计击杀 2 只逃跑的黄金宝藏哥布林。',
+    icon: '🪙',
+    rewardCrystals: 35,
+    target: 2,
+    statKey: 'treasureGoblinsKilled',
+  },
+  {
+    id: 'ach_forge_7',
+    name: '灵光初现',
+    desc: '在赫顿铁匠炉将任意装备强化至 +7 或以上。',
+    icon: '🔨',
+    rewardCrystals: 30,
+    target: 7,
+    statKey: 'maxEnhanceReached',
+  },
+  {
+    id: 'ach_boon_collector',
+    name: '众神眷顾',
+    desc: '累计获得 20 次元素祝福。',
+    icon: '✨',
+    rewardCrystals: 25,
+    target: 20,
+    statKey: 'boonsCollectedTotal',
+  },
+  {
+    id: 'ach_duo_master',
+    name: '双神共鸣',
+    desc: '累计激活 3 次跨元素双神协同祝福。',
+    icon: '⚡',
+    rewardCrystals: 45,
+    target: 3,
+    statKey: 'duosTriggeredTotal',
+  },
+  {
+    id: 'ach_combo_sss',
+    name: '极致连斩',
+    desc: '单次连击数达到 60 连击以上。',
+    icon: '🔥',
+    rewardCrystals: 40,
+    target: 60,
+    statKey: 'highestCombo',
+  },
+];
+
+export const ACHIEVEMENT_MAP: Record<string, AchievementDef> = Object.fromEntries(
+  ACHIEVEMENTS.map((a) => [a.id, a]),
+);
+
+export function evaluateAchievements(save: SaveData): {
+  save: SaveData;
+  newlyUnlocked: AchievementDef[];
+} {
+  const unlockedSet = new Set(save.unlockedAchievements);
+  const newlyUnlocked: AchievementDef[] = [];
+
+  for (const ach of ACHIEVEMENTS) {
+    if (unlockedSet.has(ach.id)) continue;
+    const val = save.stats[ach.statKey] ?? 0;
+    if (val >= ach.target) {
+      unlockedSet.add(ach.id);
+      newlyUnlocked.push(ach);
+    }
+  }
+
+  if (newlyUnlocked.length === 0) {
+    return { save, newlyUnlocked };
+  }
+
+  return {
+    newlyUnlocked,
+    save: {
+      ...save,
+      unlockedAchievements: Array.from(unlockedSet),
+    },
+  };
+}
+
+export function claimAchievementReward(
+  save: SaveData,
+  achievementId: string,
+): {
+  save: SaveData;
+  claimed: boolean;
+  crystalsGained: number;
+} {
+  const evaluated = evaluateAchievements(save).save;
+  const def = ACHIEVEMENT_MAP[achievementId];
+  if (!def) {
+    return { save: evaluated, claimed: false, crystalsGained: 0 };
+  }
+  if (!evaluated.unlockedAchievements.includes(achievementId)) {
+    return { save: evaluated, claimed: false, crystalsGained: 0 };
+  }
+  if (evaluated.claimedAchievements.includes(achievementId)) {
+    return { save: evaluated, claimed: false, crystalsGained: 0 };
+  }
+
+  return {
+    claimed: true,
+    crystalsGained: def.rewardCrystals,
+    save: {
+      ...evaluated,
+      abyssCrystals: evaluated.abyssCrystals + def.rewardCrystals,
+      claimedAchievements: [...evaluated.claimedAchievements, achievementId],
+    },
+  };
+}
+
+export function claimAllAchievements(save: SaveData): {
+  save: SaveData;
+  totalCrystalsGained: number;
+  claimedIds: string[];
+} {
+  let current = evaluateAchievements(save).save;
+  let totalCrystalsGained = 0;
+  const claimedIds: string[] = [];
+
+  for (const ach of ACHIEVEMENTS) {
+    const res = claimAchievementReward(current, ach.id);
+    if (res.claimed) {
+      current = res.save;
+      totalCrystalsGained += res.crystalsGained;
+      claimedIds.push(ach.id);
+    }
+  }
+
+  return {
+    save: current,
+    totalCrystalsGained,
+    claimedIds,
+  };
+}
+
+export interface AchievementView {
+  def: AchievementDef;
+  current: number;
+  unlocked: boolean;
+  claimed: boolean;
+}
+
+export function getAchievementProgress(save: SaveData): AchievementView[] {
+  const unlockedSet = new Set(save.unlockedAchievements);
+  const claimedSet = new Set(save.claimedAchievements);
+
+  return ACHIEVEMENTS.map((def) => {
+    const current = save.stats[def.statKey] ?? 0;
+    const unlocked = unlockedSet.has(def.id) || current >= def.target;
+    const claimed = claimedSet.has(def.id);
+    return { def, current, unlocked, claimed };
+  });
+}

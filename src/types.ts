@@ -1,0 +1,883 @@
+// ============================================================================
+// 《深渊契约：破晓回响》 (Abyss Covenant) — Locked Shared Type Contracts
+// Owned by architect. Do not modify without coordinator approval.
+// ============================================================================
+
+export type ClassId = 'berserker' | 'blademaster' | 'elementalist';
+
+export type ElementTag = 'blood' | 'thunder' | 'frost' | 'void';
+
+export type DifficultyId = 'normal' | 'expert' | 'master' | 'king';
+
+export type Rarity = 'common' | 'rare' | 'unique' | 'epic' | 'mythic';
+
+export type EquipSlot = 'weapon' | 'armor' | 'accessory';
+
+export type SetId = 'mazhan' | 'youhun' | 'tianyu';
+
+export type BoonRarity = 'common' | 'rare' | 'epic' | 'duo';
+
+export type ComboRank = 'SSS' | 'SS' | 'S' | 'A' | 'B' | 'C' | 'D' | 'F';
+
+export type MapNodeType =
+  | 'combat'
+  | 'hell_pillar'
+  | 'campfire'
+  | 'altar'
+  | 'shop'
+  | 'boss';
+
+export type RoomMode = 'combat' | 'hell_pillar' | 'boss' | 'endless_abyss';
+
+export type EnemyId =
+  | 'goblin'
+  | 'goblin_thrower'
+  | 'lugaru'
+  | 'elite_lugaru'
+  | 'treasure_goblin'
+  | 'abyss_demon'
+  | 'boss_tau'
+  | 'boss_abyss_lord';
+
+export type SceneId =
+  | 'title'
+  | 'hub'
+  | 'map'
+  | 'combat'
+  | 'boon_draft'
+  | 'campfire'
+  | 'altar'
+  | 'shop'
+  | 'extract_decision'
+  | 'victory_cards'
+  | 'gameover';
+
+export type BgmTrackId = 'title' | 'dungeon' | 'boss';
+
+export type AudioMode = 'flow' | 'synth';
+
+// ----------------------------------------------------------------------------
+// Boons, Elemental Bonds & Duo Synergies
+// ----------------------------------------------------------------------------
+
+export interface BoonDef {
+  id: string;
+  name: string;
+  element: ElementTag;
+  rarity: Exclude<BoonRarity, 'duo'>;
+  icon: string;
+  desc: string;
+  /** Partial combat modifier deltas applied when acquired */
+  mods: Partial<BoonCombatMods>;
+}
+
+export interface DuoSynergyDef {
+  id: string;
+  name: string;
+  elements: [ElementTag, ElementTag];
+  icon: string;
+  desc: string;
+  /** Minimum count of each required element tag (usually 1 + 1 or 2 + 1) */
+  minPerElement?: number;
+  mods: Partial<BoonCombatMods>;
+}
+
+export interface ElementBondDef {
+  element: ElementTag;
+  tier2Name: string;
+  tier2Desc: string;
+  tier2Mods: Partial<BoonCombatMods>;
+  tier4Name: string;
+  tier4Desc: string;
+  tier4Mods: Partial<BoonCombatMods>;
+}
+
+export interface BoonCombatMods {
+  // Global offensive/defensive modifiers
+  atkPct: number;
+  critRateBonus: number;
+  critDmgBonus: number;
+  skillDmgPct: number;
+  atkSpeedPct: number;
+  moveSpeedPct: number;
+  cdrPct: number;
+  maxHpBonus: number;
+  maxMpBonus: number;
+  mpRegenPerSec: number;
+  dmgReductionPct: number;
+  backAttackBonus: number;
+  counterBonus: number;
+
+  // Blood element
+  bleedChance: number;
+  bleedDps: number;
+  bleedDuration: number;
+  lifestealPct: number;
+  lowHpAtkPct: number;
+  bloodNovaOnKill: boolean;
+  bloodNovaRadius: number;
+  bloodNovaDmgMult: number;
+
+  // Thunder element
+  chainLightningChance: number;
+  chainLightningDmgMult: number;
+  chainLightningBounces: number;
+  shockDuration: number;
+  shockDmgAmp: number;
+  awakeningGainMult: number;
+
+  // Frost element
+  chillChance: number;
+  chillSlowPct: number;
+  chillDuration: number;
+  freezeStacksThreshold: number;
+  freezeDuration: number;
+  shatterRadius: number;
+  shatterDmgMult: number;
+  bonusDmgVsFrozen: number;
+
+  // Void element
+  voidRiftOnSkillChance: number;
+  voidPullRadius: number;
+  voidRiftDuration: number;
+  voidRiftDpsMult: number;
+  armorPiercePct: number;
+  mpRefundOnSkillPct: number;
+
+  // 6 Cross-Element Duo Synergy flags
+  duoBloodThunder: boolean;   // 血雷狂潮
+  duoFrostVoid: boolean;      // 绝对零度裂隙
+  duoBloodFrost: boolean;     // 冻血爆裂
+  duoThunderVoid: boolean;    // 雷霆虚空
+  duoBloodVoid: boolean;      // 血影穿心
+  duoFrostThunder: boolean;   // 极寒雷暴
+
+  // Active Epic Set piece counts (0..3)
+  activeSets: Record<SetId, number>;
+}
+
+// ----------------------------------------------------------------------------
+// Equipment, Affixes, Sets & Forge
+// ----------------------------------------------------------------------------
+
+export type AffixStat =
+  | 'atk'
+  | 'atkPct'
+  | 'hp'
+  | 'mp'
+  | 'critRate'
+  | 'critDmg'
+  | 'cdrPct'
+  | 'atkSpeedPct'
+  | 'moveSpeedPct'
+  | 'bloodDmgPct'
+  | 'thunderDmgPct'
+  | 'frostDmgPct'
+  | 'voidDmgPct';
+
+export interface Affix {
+  stat: AffixStat;
+  label: string;
+  value: number;
+  isPercent?: boolean;
+}
+
+export interface EquipmentItem {
+  uid: string;
+  templateId: string;
+  name: string;
+  slot: EquipSlot;
+  rarity: Rarity;
+  setId?: SetId;
+  classRestriction?: ClassId;
+  baseAtk: number;
+  baseHp: number;
+  baseMp: number;
+  baseCrit: number;
+  enhanceLevel: number; // 0..12
+  affixes: Affix[];
+  desc: string;
+  obtainedAt?: number;
+}
+
+export interface SetBonusDef {
+  id: SetId;
+  name: string;
+  tagColor: string;
+  twoPieceDesc: string;
+  threePieceDesc: string;
+  twoPieceMods: Partial<BoonCombatMods>;
+  threePieceMods: Partial<BoonCombatMods>;
+}
+
+export interface ForgePreview {
+  currentLevel: number;
+  nextLevel: number;
+  canForge: boolean;
+  successRate: number;
+  pityCurrent: number;
+  pityMax: number;
+  guaranteedByPity: boolean;
+  goldCost: number;
+  crystalCost: number;
+  soulCost: number;
+  atkGain: number;
+  hpGain: number;
+  auraTier: 0 | 7 | 10 | 12;
+}
+
+export interface ForgeOutcome {
+  success: boolean;
+  usedPity: boolean;
+  oldLevel: number;
+  newLevel: number;
+  pityAfter: number;
+  item: EquipmentItem;
+}
+
+export interface ShopListing {
+  id: string;
+  kind: 'equipment' | 'boon' | 'potion_pack' | 'revive_coin' | 'crystals';
+  title: string;
+  desc: string;
+  goldCost: number;
+  item?: EquipmentItem;
+  boonId?: string;
+  purchased: boolean;
+}
+
+// ----------------------------------------------------------------------------
+// Meta Progression: Talents, Achievements & SaveData
+// ----------------------------------------------------------------------------
+
+export interface TalentNode {
+  id: string;
+  name: string;
+  icon: string;
+  maxRank: number;
+  baseCost: number;
+  costStep: number;
+  x: number; // Normalized constellation position 0..100
+  y: number;
+  requires?: string[];
+  desc: string;
+  effectPerRank: {
+    atk?: number;
+    hp?: number;
+    mp?: number;
+    critRate?: number;
+    goldMult?: number;
+    crystalMult?: number;
+    startGold?: number;
+    rerolls?: number;
+    reviveCoins?: number;
+    potionMax?: number;
+    boonRarityBonus?: number;
+    forgeDiscountPct?: number;
+  };
+}
+
+export interface AchievementDef {
+  id: string;
+  name: string;
+  desc: string;
+  icon: string;
+  rewardCrystals: number;
+  target: number;
+  statKey: keyof SaveStats;
+}
+
+export interface SaveStats {
+  runsStarted: number;
+  runsCleared: number;
+  endlessBestDepth: number;
+  totalKills: number;
+  elitesKilled: number;
+  bossesKilled: number;
+  pillarsCleared: number;
+  treasureGoblinsKilled: number;
+  maxEnhanceReached: number;
+  boonsCollectedTotal: number;
+  duosTriggeredTotal: number;
+  highestCombo: number;
+}
+
+export interface SaveData {
+  version: number;
+  gold: number;
+  abyssCrystals: number;
+  abyssSouls: number;
+  forgePity: number;
+  selectedClass: ClassId;
+  selectedDifficulty: DifficultyId;
+  equipped: Record<EquipSlot, string | null>; // EquipmentItem.uid
+  inventory: EquipmentItem[];
+  talents: Record<string, number>; // TalentNode.id -> rank
+  unlockedAchievements: string[];
+  claimedAchievements: string[];
+  dailyClearedDate: string | null; // YYYY-MM-DD
+  audioMode: AudioMode;
+  bgmVolume: number;
+  sfxVolume: number;
+  stats: SaveStats;
+}
+
+// ----------------------------------------------------------------------------
+// Star-Map & Run State
+// ----------------------------------------------------------------------------
+
+export interface MapNode {
+  id: string;
+  act: number;        // 1..3
+  layer: number;      // 0..4 (4 is boss)
+  col: number;        // column index within layer
+  type: MapNodeType;
+  label: string;
+  nextIds: string[];
+  visited: boolean;
+  cleared: boolean;
+  roomBgKey?: string;
+}
+
+export interface RunMap {
+  seed: number;
+  isDaily: boolean;
+  dailyDate?: string;
+  acts: number;
+  layersPerAct: number;
+  nodes: Record<string, MapNode>;
+  actEntryNodeIds: Record<number, string[]>;
+  currentAct: number;
+  currentNodeId: string | null;
+}
+
+export interface RewardCard {
+  index: number;
+  kind: 'gold' | 'crystals' | 'souls' | 'equipment';
+  label: string;
+  amount?: number;
+  item?: EquipmentItem;
+  flipped: boolean;
+}
+
+export interface DifficultyDef {
+  id: DifficultyId;
+  name: string;
+  badge: string;
+  hpMult: number;
+  atkMult: number;
+  aggroMult: number;
+  epicChance: number;
+  goldMult: number;
+  crystalMult: number;
+  color: string;
+}
+
+// ----------------------------------------------------------------------------
+// Combat Classes, Moves, Enemies & World Entities
+// ----------------------------------------------------------------------------
+
+export interface SkillSlotDef {
+  key: '1' | '2' | '3' | '4' | '5';
+  altKey: string;
+  moveId: string;
+  name: string;
+  cd: number;
+  mp: number;
+  requiresAwakening?: boolean;
+  elementHint?: ElementTag;
+  desc: string;
+}
+
+export interface ClassDef {
+  id: ClassId;
+  name: string;
+  title: string;
+  portrait: string;
+  sprites: {
+    idle: string;
+    walk1: string;
+    walk2: string;
+    attack: string;
+    skill: string;
+  };
+  maxHp: number;
+  maxMp: number;
+  baseAtk: number;
+  baseDef: number;
+  critRate: number;
+  critDmg: number;
+  moveSpeedX: number;
+  moveSpeedY: number;
+  dashSpeed: number;
+  jumpVz: number;
+  accent: string;
+  vfxHue: string;
+  passiveName: string;
+  passiveDesc: string;
+  statsGauge: { power: number; speed: number; range: number; surv: number };
+  comboMoves: string[];
+  dashMove: string;
+  airMove: string;
+  evadeMove: string;
+  skills: SkillSlotDef[];
+}
+
+export interface MoveDef {
+  id: string;
+  name: string;
+  kind: 'normal' | 'dash' | 'air' | 'evade' | 'skill' | 'awakening' | 'enemy';
+  duration: number;
+  activeStart: number;
+  activeEnd: number;
+  cancelAfter?: number;
+  dmgMult: number;
+  hits?: number;
+  hitInterval?: number;
+  rangeX: number;
+  rangeY: number;
+  offsetX: number;
+  offsetZMin?: number;
+  offsetZMax?: number;
+  knockbackX: number;
+  launchZ: number;
+  hitstun: number;
+  hitstop: number;
+  superArmor?: boolean;
+  invuln?: boolean;
+  lungeVx?: number;
+  pullRadius?: number;
+  element?: ElementTag;
+  projectile?: {
+    speed: number;
+    radius: number;
+    color: string;
+    life: number;
+    pierce?: boolean;
+  };
+  vfxKind?: string;
+  sfx?: string;
+  spritePose: 'attack' | 'skill' | 'idle';
+}
+
+export interface EnemyDef {
+  id: EnemyId;
+  name: string;
+  isBoss?: boolean;
+  isElite?: boolean;
+  isTreasure?: boolean;
+  hpBars?: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  moveSpeedX: number;
+  moveSpeedY: number;
+  width: number;
+  depth: number;
+  height: number;
+  sprites: {
+    idle: string;
+    walk?: string;
+    attack: string;
+  };
+  portrait?: string;
+  moves: string[];
+  aggroRange: number;
+  attackRange: number;
+  goldReward: number;
+  crystalReward: number;
+  superArmorAlways?: boolean;
+}
+
+export interface Actor {
+  id: number;
+  isPlayer: boolean;
+  classId?: ClassId;
+  enemyId?: EnemyId;
+  name: string;
+  isBoss?: boolean;
+  isElite?: boolean;
+  isTreasure?: boolean;
+  hpBars?: number;
+
+  // 2.5D Position & Velocity
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  facing: 1 | -1;
+  width: number;
+  depth: number;
+  height: number;
+
+  // Combat Stats & Resources
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  atk: number;
+  def: number;
+  critRate: number;
+  critDmg: number;
+  moveSpeedX: number;
+  moveSpeedY: number;
+
+  // State Machine
+  state:
+    | 'idle'
+    | 'walk'
+    | 'dash'
+    | 'jump'
+    | 'attack'
+    | 'skill'
+    | 'hitstun'
+    | 'knockdown'
+    | 'dead';
+  stateTimer: number;
+  moveId: string | null;
+  moveTimer: number;
+  moveHitTick: number;
+  moveHitTargets: number[];
+  comboStep: number;
+  comboWindowTimer: number;
+  hitstunTimer: number;
+  invulnTimer: number;
+  superArmorTimer: number;
+  superArmor: boolean;
+  awakeningCharge: number; // 0..100
+  skillCooldowns: Record<string, number>;
+
+  // Walk cadence & visual state
+  walkDistAccum: number;
+  walkPhase: 0 | 1 | 2 | 3;
+  animTime: number;
+  spriteKey: string;
+  flashTimer: number;
+  weaponEnhanceLevel: number;
+
+  // Elemental Statuses
+  bleedTimer: number;
+  bleedDps: number;
+  bleedStacks: number;
+  shockTimer: number;
+  chillStacks: number;
+  chillTimer: number;
+  freezeTimer: number;
+  voidMarkTimer: number;
+
+  // AI State (for enemies)
+  aiState?: string;
+  aiTimer?: number;
+  aiCooldown?: number;
+  bossPhase?: 1 | 2 | 3;
+  fleeDir?: 1 | -1;
+  dropCoinsTimer?: number;
+  juggleHits?: number;
+  hasToken?: boolean;
+}
+
+export interface DestructibleProp {
+  id: number;
+  kind: 'crate' | 'barrel' | 'abyss_pillar';
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  depth: number;
+  hp: number;
+  maxHp: number;
+  spriteKey: string;
+  activated?: boolean;
+  cleared?: boolean;
+  flashTimer: number;
+}
+
+export interface LootDrop {
+  id: number;
+  kind: 'gold' | 'crystals' | 'souls' | 'hp_potion' | 'mp_potion' | 'equipment';
+  x: number;
+  y: number;
+  z: number;
+  vz: number;
+  vx: number;
+  amount: number;
+  rarity?: Rarity;
+  item?: EquipmentItem;
+  spriteKey: string;
+  age: number;
+  pickedUp: boolean;
+}
+
+export interface ProjectileEntity {
+  id: number;
+  ownerId: number;
+  isPlayerOwned: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  dmg: number;
+  element?: ElementTag;
+  color: string;
+  life: number;
+  maxLife: number;
+  pierce: boolean;
+  hitIds: number[];
+}
+
+export interface TelegraphZone {
+  id: number;
+  kind: 'circle' | 'rect';
+  x: number;
+  y: number;
+  radius: number;
+  width: number;
+  height: number;
+  timer: number;
+  duration: number;
+  color: string;
+  dmgMult: number;
+  sourceId: number;
+  triggered: boolean;
+}
+
+export interface VoidRiftZone {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  duration: number;
+  dps: number;
+  tickTimer: number;
+}
+
+// ----------------------------------------------------------------------------
+// VFX, Particles, Decals & Audio Events
+// ----------------------------------------------------------------------------
+
+export interface VfxEvent {
+  id: number;
+  kind:
+    | 'slash'
+    | 'impact'
+    | 'blood_nova'
+    | 'chain_lightning'
+    | 'frost_shatter'
+    | 'void_rift'
+    | 'pillar_burst'
+    | 'level_beam'
+    | 'awakening'
+    | 'footstep'
+    | 'wave_portal';
+  x: number;
+  y: number;
+  z: number;
+  targetX?: number;
+  targetY?: number;
+  targetZ?: number;
+  points?: Array<{ x: number; y: number; z: number }>;
+  radius?: number;
+  facing?: 1 | -1;
+  color: string;
+  spriteKey?: string;
+  duration: number;
+  age: number;
+}
+
+export interface Particle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  size: number;
+  color: string;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  additive: boolean;
+}
+
+export interface FloorDecal {
+  id: number;
+  kind: 'blood' | 'scorch' | 'frost' | 'void_crack';
+  x: number;
+  y: number;
+  radius: number;
+  color: string;
+  alpha: number;
+  age: number;
+  maxAge: number;
+}
+
+export interface FloatingText {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  text: string;
+  color: string;
+  scale: number;
+  isCrit?: boolean;
+  age: number;
+  maxAge: number;
+}
+
+export interface AfterimageGhost {
+  x: number;
+  y: number;
+  z: number;
+  facing: 1 | -1;
+  spriteKey: string;
+  tint: string;
+  alpha: number;
+  age: number;
+  maxAge: number;
+}
+
+export interface InputState {
+  left: boolean;
+  right: boolean;
+  up: boolean;
+  down: boolean;
+  jump: boolean;
+  attack: boolean;
+  dash: boolean;
+}
+
+// ----------------------------------------------------------------------------
+// Combat Callbacks & Game Snapshot (HUD + Debug Bridge)
+// ----------------------------------------------------------------------------
+
+export interface CombatRoomClearPayload {
+  roomMode: RoomMode;
+  act: number;
+  layer: number;
+  endlessDepth: number;
+  kills: number;
+  elitesKilled: number;
+  maxCombo: number;
+  rank: ComboRank;
+  clearTimeSec: number;
+  goldEarned: number;
+  crystalsEarned: number;
+  soulsEarned: number;
+  itemsLooted: EquipmentItem[];
+  pillarCleared: boolean;
+}
+
+export interface CombatCallbacks {
+  onRoomCleared: (payload: CombatRoomClearPayload) => void;
+  onBossCleared: (payload: CombatRoomClearPayload) => void;
+  onGameOver: (reason: string) => void;
+  onToast: (message: string, tone?: 'info' | 'epic' | 'warn' | 'boon') => void;
+  onLootItem?: (item: EquipmentItem) => void;
+  onPillarActivated?: () => void;
+  onAwakeningCutIn?: (classId: ClassId, moveName: string) => void;
+}
+
+export interface GameSnapshot {
+  scene: SceneId;
+  roomMode: RoomMode;
+  act: number;
+  layer: number;
+  endlessDepth: number;
+  extractionMult: number;
+  roomCleared: boolean;
+  isDaily: boolean;
+  bgKey: string;
+  cameraX: number;
+  shakeTimer: number;
+  awakeningCutInTimer: number;
+  audioMode: AudioMode;
+  comboCount: number;
+  comboRank: ComboRank;
+  maxCombo: number;
+  stylePoints: number;
+  runTime: number;
+  simTime: number;
+  waveIndex: number;
+  totalWaves: number;
+  waveBannerText: string;
+  waveBannerTimer: number;
+  potions: { hp: number; mp: number };
+  potionCooldown: number;
+  player: {
+    id: number;
+    classId: ClassId;
+    name: string;
+    x: number;
+    y: number;
+    z: number;
+    facing: 1 | -1;
+    hp: number;
+    maxHp: number;
+    mp: number;
+    maxMp: number;
+    atk: number;
+    critRate: number;
+    state: Actor['state'];
+    spriteKey: string;
+    walkPhase: number;
+    awakeningCharge: number;
+    weaponEnhanceLevel: number;
+    skillCooldowns: Record<string, number>;
+    activeSets: Record<SetId, number>;
+  } | null;
+  boss: {
+    id: number;
+    enemyId: EnemyId;
+    name: string;
+    hp: number;
+    maxHp: number;
+    hpBars: number;
+    phase: number;
+    portrait?: string;
+  } | null;
+  pillar: {
+    hp: number;
+    maxHp: number;
+    activated: boolean;
+    cleared: boolean;
+  } | null;
+  enemiesAlive: number;
+  boonIds: string[];
+  duoIds: string[];
+  elementCounts: Record<ElementTag, number>;
+  counts: {
+    particlesActive: number;
+    decals: number;
+    loots: number;
+    projectiles: number;
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Asset Manifest Types
+// ----------------------------------------------------------------------------
+
+export interface AssetMeta {
+  path: string;
+  width: number;
+  height: number;
+  kind: 'background' | 'portrait' | 'sprite' | 'vfx';
+  targetHeight?: number;
+  anchorX?: number;
+  anchorY?: number;
+  flipDefault?: boolean;
+  transparentRatio?: number;
+}
+
+export interface AudioManifest {
+  source: string;
+  tracks: Record<BgmTrackId, { path: string; duration: number }>;
+}

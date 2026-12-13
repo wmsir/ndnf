@@ -1,0 +1,17 @@
+{
+  "source": "Google Flow Music",
+  "tracks": {
+    "title": {
+      "path": "assets/audio/bgm-title.mp3",
+      "duration": 60.1
+    },
+    "dungeon": {
+      "path": "assets/audio/bgm-dungeon.mp3",
+      "duration": 77.49
+    },
+    "boss": {
+      "path": "assets/audio/bgm-boss.mp3",
+      "duration": 77.63
+    }
+  }
+}

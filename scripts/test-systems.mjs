@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+
+import {
+  BOONS,
+  DUO_SYNERGIES,
+  ELEMENT_BONDS,
+} from '../src/data/boons.ts';
+import {
+  EQUIPMENT_TEMPLATES,
+  SET_BONUSES,
+  computeEquipmentBonuses,
+  createEquipmentFromTemplate,
+  generateEquipmentDrop,
+  rollAffixes,
+} from '../src/data/equipment.ts';
+import {
+  TALENT_NODES,
+  canUpgradeTalent,
+  computeTalentBonuses,
+} from '../src/data/talents.ts';
+import {
+  createSeededRng,
+  generateRunMap,
+  getActNodesByLayer,
+  getAvailableNodeIds,
+  markNodeCleared,
+  selectMapNode,
+} from '../src/systems/map.ts';
+import {
+  aggregateBoonMods,
+  countElementTags,
+  getActiveElementBonds,
+  getEligibleDuos,
+  rollBoonDraft,
+} from '../src/systems/boon-engine.ts';
+import {
+  attemptForge,
+  generateShopInventory,
+  getForgePreview,
+  getWeaponAuraTier,
+  salvageItem,
+} from '../src/systems/loot-forge.ts';
+import {
+  applyRunResultsToSave,
+  createDefaultSave,
+  equipItem,
+  loadSave,
+  resetSave,
+  saveGame,
+  upgradeTalent,
+} from '../src/systems/meta-save.ts';
+import {
+  ACHIEVEMENTS,
+  claimAchievementReward,
+  claimAllAchievements,
+  evaluateAchievements,
+} from '../src/systems/achievements.ts';
+import { FORGE_CONFIG, SAVE_STORAGE_KEY } from '../src/data/constants.ts';
+
+function runTests() {
+  // 1. Boons, Bonds & 6 Duo Synergies
+  assert.ok(BOONS.length >= 18, `Expected >= 18 boons, got ${BOONS.length}`);
+  const elements = ['blood', 'thunder', 'frost', 'void'];
+  for (const el of elements) {
+    assert.ok(
+      BOONS.filter((b) => b.element === el).length >= 4,
+      `Expected >= 4 boons for ${el}`,
+    );
+    assert.ok(ELEMENT_BONDS[el], `Missing element bond for ${el}`);
+  }
+  const expectedDuoNames = [
+    '血雷狂潮',
+    '绝对零度裂隙',
+    '冻血爆裂',
+    '雷霆虚空',
+    '血影穿心',
+    '极寒雷暴',
+  ];
+  assert.equal(DUO_SYNERGIES.length, 6);
+  for (const name of expectedDuoNames) {
+    assert.ok(
+      DUO_SYNERGIES.some((d) => d.name === name),
+      `Missing Duo Synergy: ${name}`,
+    );
+  }
+
+  // 2. Equipment, Affixes & 3 Epic Sets
+  assert.equal(Object.keys(SET_BONUSES).length, 3);
+  assert.equal(SET_BONUSES.mazhan.name, '魔战无双');
+  assert.equal(SET_BONUSES.youhun.name, '幽魂魅影');
+  assert.equal(SET_BONUSES.tianyu.name, '天御之灾');
+  for (const rarity of ['rare', 'unique', 'epic', 'mythic']) {
+    assert.ok(
+      EQUIPMENT_TEMPLATES.some((t) => t.rarity === rarity),
+      `Missing template rarity: ${rarity}`,
+    );
+  }
+  const rngEq = createSeededRng(42);
+  const epicAffixes = rollAffixes('epic', rngEq);
+  assert.equal(epicAffixes.length, 3);
+  assert.equal(new Set(epicAffixes.map((a) => a.stat)).size, 3);
+
+  const mazhanSet = [
+    createEquipmentFromTemplate('epic_mazhan_weapon', { enhanceLevel: 7, rng: rngEq }),
+    createEquipmentFromTemplate('epic_mazhan_armor', { enhanceLevel: 0, rng: rngEq }),
+    createEquipmentFromTemplate('epic_mazhan_acc', { enhanceLevel: 0, rng: rngEq }),
+  ];
+  const eqBonuses = computeEquipmentBonuses(mazhanSet);
+  assert.equal(eqBonuses.activeSets.mazhan, 3);
+  assert.equal(eqBonuses.weaponEnhanceLevel, 7);
+  assert.ok((eqBonuses.setMods.cdrPct ?? 0) >= 0.36);
+
+  const drop = generateEquipmentDrop({ act: 3, classId: 'elementalist', rng: rngEq });
+  assert.ok(drop.uid && drop.name);
+
+  // 3. Talents
+  assert.equal(TALENT_NODES.length, 8);
+  const lockedCheck = canUpgradeTalent('talent_warlord_might', {}, 100);
+  assert.equal(lockedCheck.ok, false);
+  const rootCheck = canUpgradeTalent('talent_crimson_vitality', {}, 100);
+  assert.equal(rootCheck.ok, true);
+  const talentBonuses = computeTalentBonuses({
+    talent_crimson_vitality: 2,
+    talent_warlord_might: 3,
+    talent_fate_dice: 1,
+  });
+  assert.equal(talentBonuses.hp, 120);
+  assert.equal(talentBonuses.atk, 36);
+  assert.equal(talentBonuses.rerolls, 1);
+
+  // 4. Branching Star-Map & Daily Challenge Seed
+  const daily1 = generateRunMap({ isDaily: true, dailyDate: '2026-12-12' });
+  const daily2 = generateRunMap({ isDaily: true, dailyDate: '2026-12-12' });
+  assert.equal(daily1.seed, daily2.seed);
+  assert.deepEqual(
+    Object.keys(daily1.nodes).sort(),
+    Object.keys(daily2.nodes).sort(),
+  );
+  for (let act = 1; act <= 3; act++) {
+    const layers = getActNodesByLayer(daily1, act);
+    assert.equal(layers.length, 6);
+    assert.equal(layers[5].length, 1);
+    assert.equal(layers[5][0].type, 'boss');
+    // Reachability check from layer 0 to layer 5
+    const reachable = new Set(daily1.actEntryNodeIds[act]);
+    for (let l = 0; l < 5; l++) {
+      for (const n of layers[l]) {
+        if (reachable.has(n.id)) {
+          for (const nextId of n.nextIds) reachable.add(nextId);
+        }
+      }
+    }
+    assert.ok(reachable.has(layers[5][0].id), `Boss unreachable in act ${act}`);
+  }
+
+  let walked = daily1;
+  const entry = getAvailableNodeIds(walked);
+  assert.equal(entry.length, 3);
+  walked = selectMapNode(walked, entry[0]);
+  assert.equal(getAvailableNodeIds(walked).length, 0);
+  walked = markNodeCleared(walked);
+  assert.ok(getAvailableNodeIds(walked).length >= 1);
+
+  // Act 1 Boss clear transitions to Act 2 entries
+  const act1BossId = getActNodesByLayer(walked, 1)[5][0].id;
+  walked = selectMapNode(walked, act1BossId);
+  walked = markNodeCleared(walked);
+  assert.deepEqual(getAvailableNodeIds(walked), walked.actEntryNodeIds[2]);
+
+  // 5. Boon Engine: Tags, Bonds, Duos, Mods, Draft
+  const boonIds = [
+    'blood_crimson_edge',
+    'blood_thirst_pact',
+    'blood_frenzy_wake',
+    'blood_crimson_nova',
+    'thunder_arc_spark',
+  ];
+  const counts = countElementTags(boonIds);
+  assert.equal(counts.blood, 4);
+  assert.equal(counts.thunder, 1);
+  const bonds = getActiveElementBonds(counts);
+  assert.equal(bonds.length, 2); // blood tier 2 + blood tier 4
+  const eligibleDuos = getEligibleDuos(boonIds, []);
+  assert.ok(eligibleDuos.some((d) => d.id === 'duo_blood_thunder'));
+
+  const mods = aggregateBoonMods({
+    boonIds,
+    duoIds: ['duo_blood_thunder'],
+    equippedItems: mazhanSet,
+  });
+  assert.equal(mods.duoBloodThunder, true);
+  assert.equal(mods.bloodNovaOnKill, true);
+  assert.equal(mods.activeSets.mazhan, 3);
+  assert.ok(mods.atkPct > 0.5);
+
+  const draft = rollBoonDraft({
+    ownedBoonIds: boonIds,
+    ownedDuoIds: [],
+    count: 3,
+    rng: createSeededRng(77),
+  });
+  assert.equal(draft.length, 3);
+  assert.equal(new Set(draft.map((c) => c.id)).size, 3);
+
+  // 6. Loot-Forge: +0->+4 100%, Pity Bar, Zero Downgrade, Aura Tiers, Salvage, Shop
+  assert.equal(getWeaponAuraTier(6), 0);
+  assert.equal(getWeaponAuraTier(7), 7);
+  assert.equal(getWeaponAuraTier(10), 10);
+  assert.equal(getWeaponAuraTier(12), 12);
+
+  let save = createDefaultSave();
+  save = {
+    ...save,
+    gold: 50000,
+    abyssCrystals: 500,
+    abyssSouls: 500,
+  };
+  const targetUid = save.equipped.weapon;
+  assert.ok(targetUid);
+  // +0 -> +4 guaranteed 100%
+  for (let i = 0; i < 4; i++) {
+    const res = attemptForge({
+      itemUid: targetUid,
+      save,
+      rng: () => 0.99, // even worst roll passes +0..+4
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.outcome.success, true);
+    assert.equal(res.outcome.newLevel, i + 1);
+    save = res.save;
+  }
+  // Force 4 failures at +4 -> zero downgrade, pity reaches pityMax (4), 5th attempt guaranteed
+  for (let f = 0; f < FORGE_CONFIG.pityMax; f++) {
+    const res = attemptForge({
+      itemUid: targetUid,
+      save,
+      rng: () => 0.999,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.outcome.success, false);
+    assert.equal(res.outcome.newLevel, 4); // zero downgrade
+    assert.equal(res.outcome.pityAfter, f + 1);
+    save = res.save;
+  }
+  const previewPity = getForgePreview(
+    save.inventory.find((i) => i.uid === targetUid),
+    save.forgePity,
+  );
+  assert.equal(previewPity.guaranteedByPity, true);
+  assert.equal(previewPity.successRate, 1.0);
+
+  const pityWin = attemptForge({
+    itemUid: targetUid,
+    save,
+    rng: () => 0.999,
+  });
+  assert.equal(pityWin.outcome.success, true);
+  assert.equal(pityWin.outcome.usedPity, true);
+  assert.equal(pityWin.outcome.newLevel, 5);
+  assert.equal(pityWin.outcome.pityAfter, 0);
+  save = pityWin.save;
+
+  // Salvage check (refuse equipped, allow unequipped)
+  const equippedSalvage = salvageItem(save, targetUid);
+  assert.equal(equippedSalvage.ok, false);
+  const unequippedItem = save.inventory.find(
+    (it) => !Object.values(save.equipped).includes(it.uid),
+  );
+  assert.ok(unequippedItem);
+  const salvagedRes = salvageItem(save, unequippedItem.uid);
+  assert.equal(salvagedRes.ok, true);
+  assert.ok(salvagedRes.soulsGained > 0);
+  save = salvagedRes.save;
+
+  const shop = generateShopInventory({
+    act: 2,
+    classId: 'blademaster',
+    rng: createSeededRng(123),
+  });
+  assert.equal(shop.length, 5);
+  assert.ok(shop.some((s) => s.kind === 'boon'));
+  assert.ok(shop.some((s) => s.kind === 'revive_coin'));
+
+  // 7. Meta-Save & Achievements
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, v),
+    removeItem: (k) => mem.delete(k),
+  };
+  let loaded = loadSave(mockStorage);
+  assert.ok(mem.has(SAVE_STORAGE_KEY));
+  loaded = { ...loaded, abyssCrystals: 100 };
+  const talRes = upgradeTalent(loaded, 'talent_crimson_vitality');
+  assert.equal(talRes.ok, true);
+  assert.equal(talRes.save.talents.talent_crimson_vitality, 1);
+  loaded = talRes.save;
+
+  const extraEq = createEquipmentFromTemplate('epic_youhun_weapon', {
+    uid: 'test_youhun_wpn',
+    rng: createSeededRng(9),
+  });
+  loaded = applyRunResultsToSave(loaded, {
+    goldGained: 500,
+    crystalsGained: 25,
+    soulsGained: 10,
+    itemsLooted: [extraEq],
+    kills: 40,
+    elitesKilled: 12,
+    bossesKilled: 3,
+    pillarsCleared: 3,
+    treasureGoblinsKilled: 2,
+    boonsCollected: 22,
+    duosTriggered: 3,
+    highestCombo: 72,
+    cleared: true,
+  });
+  loaded = equipItem(loaded, 'test_youhun_wpn');
+  assert.equal(loaded.equipped.weapon, 'test_youhun_wpn');
+
+  saveGame(loaded, mockStorage);
+  const reloaded = loadSave(mockStorage);
+  assert.equal(reloaded.equipped.weapon, 'test_youhun_wpn');
+
+  assert.equal(ACHIEVEMENTS.length, 10);
+  const evalRes = evaluateAchievements(reloaded);
+  assert.ok(evalRes.newlyUnlocked.length >= 8);
+  const claimOne = claimAchievementReward(evalRes.save, 'ach_first_blood');
+  assert.equal(claimOne.claimed, true);
+  assert.equal(claimOne.crystalsGained, 15);
+  const claimAll = claimAllAchievements(claimOne.save);
+  assert.ok(claimAll.totalCrystalsGained > 0);
+  const claimAgain = claimAllAchievements(claimAll.save);
+  assert.equal(claimAgain.totalCrystalsGained, 0);
+
+  resetSave(mockStorage);
+  const afterReset = loadSave(mockStorage);
+  assert.equal(afterReset.stats.totalKills, 0);
+
+  console.log(
+    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, 3-act map, +12 pity forge, ${ACHIEVEMENTS.length} achievements verified.`,
+  );
+}
+
+runTests();

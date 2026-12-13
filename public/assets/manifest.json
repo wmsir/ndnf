@@ -1,0 +1,482 @@
+{
+  "title-bg": {
+    "path": "assets/backgrounds/title-bg.png",
+    "width": 1280,
+    "height": 720,
+    "kind": "background"
+  },
+  "bg-forest": {
+    "path": "assets/backgrounds/bg-forest.png",
+    "width": 1280,
+    "height": 720,
+    "kind": "background"
+  },
+  "bg-ruins": {
+    "path": "assets/backgrounds/bg-ruins.png",
+    "width": 1280,
+    "height": 720,
+    "kind": "background"
+  },
+  "portrait-berserker": {
+    "path": "assets/portraits/portrait-berserker.png",
+    "width": 256,
+    "height": 256,
+    "kind": "portrait"
+  },
+  "portrait-blademaster": {
+    "path": "assets/portraits/portrait-blademaster.png",
+    "width": 256,
+    "height": 256,
+    "kind": "portrait"
+  },
+  "boss-tau-portrait": {
+    "path": "assets/portraits/boss-tau-portrait.png",
+    "width": 256,
+    "height": 256,
+    "kind": "portrait"
+  },
+  "hero-berserker-idle": {
+    "path": "assets/sprites/hero-berserker-idle.png",
+    "width": 370,
+    "height": 394,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.778,
+    "kind": "sprite"
+  },
+  "hero-berserker-attack": {
+    "path": "assets/sprites/hero-berserker-attack.png",
+    "width": 480,
+    "height": 378,
+    "targetHeight": 184,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.759,
+    "kind": "sprite"
+  },
+  "hero-berserker-skill": {
+    "path": "assets/sprites/hero-berserker-skill.png",
+    "width": 409,
+    "height": 466,
+    "targetHeight": 196,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.754,
+    "kind": "sprite"
+  },
+  "hero-blademaster-idle": {
+    "path": "assets/sprites/hero-blademaster-idle.png",
+    "width": 442,
+    "height": 389,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.777,
+    "kind": "sprite"
+  },
+  "hero-blademaster-attack": {
+    "path": "assets/sprites/hero-blademaster-attack.png",
+    "width": 430,
+    "height": 369,
+    "targetHeight": 184,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.791,
+    "kind": "sprite"
+  },
+  "hero-blademaster-skill": {
+    "path": "assets/sprites/hero-blademaster-skill.png",
+    "width": 476,
+    "height": 347,
+    "targetHeight": 188,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.832,
+    "kind": "sprite"
+  },
+  "enemy-goblin-idle": {
+    "path": "assets/sprites/enemy-goblin-idle.png",
+    "width": 334,
+    "height": 390,
+    "targetHeight": 132,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.797,
+    "kind": "sprite"
+  },
+  "enemy-goblin-attack": {
+    "path": "assets/sprites/enemy-goblin-attack.png",
+    "width": 404,
+    "height": 449,
+    "targetHeight": 138,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.787,
+    "kind": "sprite"
+  },
+  "enemy-goblin-thrower": {
+    "path": "assets/sprites/enemy-goblin-thrower.png",
+    "width": 368,
+    "height": 402,
+    "targetHeight": 134,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.78,
+    "kind": "sprite"
+  },
+  "enemy-cat-idle": {
+    "path": "assets/sprites/enemy-cat-idle.png",
+    "width": 446,
+    "height": 404,
+    "targetHeight": 138,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.744,
+    "kind": "sprite"
+  },
+  "boss-tau-idle": {
+    "path": "assets/sprites/boss-tau-idle.png",
+    "width": 466,
+    "height": 463,
+    "targetHeight": 256,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.658,
+    "kind": "sprite"
+  },
+  "boss-tau-attack": {
+    "path": "assets/sprites/boss-tau-attack.png",
+    "width": 471,
+    "height": 411,
+    "targetHeight": 268,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.707,
+    "kind": "sprite"
+  },
+  "hero-berserker-walk1": {
+    "path": "assets/sprites/hero-berserker-walk1.png",
+    "width": 370,
+    "height": 393,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.793,
+    "kind": "sprite"
+  },
+  "hero-berserker-walk2": {
+    "path": "assets/sprites/hero-berserker-walk2.png",
+    "width": 370,
+    "height": 394,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.789,
+    "kind": "sprite"
+  },
+  "enemy-goblin-walk": {
+    "path": "assets/sprites/enemy-goblin-walk.png",
+    "width": 366,
+    "height": 372,
+    "targetHeight": 132,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.795,
+    "kind": "sprite"
+  },
+  "enemy-cat-walk": {
+    "path": "assets/sprites/enemy-cat-walk.png",
+    "width": 476,
+    "height": 358,
+    "targetHeight": 138,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.759,
+    "kind": "sprite"
+  },
+  "boss-tau-walk": {
+    "path": "assets/sprites/boss-tau-walk.png",
+    "width": 487,
+    "height": 449,
+    "targetHeight": 256,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.666,
+    "kind": "sprite"
+  },
+  "prop-crate": {
+    "path": "assets/sprites/prop-crate.png",
+    "width": 296,
+    "height": 286,
+    "targetHeight": 74,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.752,
+    "kind": "sprite"
+  },
+  "prop-barrel": {
+    "path": "assets/sprites/prop-barrel.png",
+    "width": 280,
+    "height": 389,
+    "targetHeight": 78,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.652,
+    "kind": "sprite"
+  },
+  "loot-hp-potion": {
+    "path": "assets/sprites/loot-hp-potion.png",
+    "width": 208,
+    "height": 303,
+    "targetHeight": 42,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.845,
+    "kind": "sprite"
+  },
+  "loot-mp-potion": {
+    "path": "assets/sprites/loot-mp-potion.png",
+    "width": 232,
+    "height": 380,
+    "targetHeight": 42,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.785,
+    "kind": "sprite"
+  },
+  "loot-gold": {
+    "path": "assets/sprites/loot-gold.png",
+    "width": 292,
+    "height": 162,
+    "targetHeight": 34,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.889,
+    "kind": "sprite"
+  },
+  "loot-equip": {
+    "path": "assets/sprites/loot-equip.png",
+    "width": 389,
+    "height": 317,
+    "targetHeight": 46,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.646,
+    "kind": "sprite"
+  },
+  "vfx-crimson-slash": {
+    "path": "assets/sprites/vfx-crimson-slash.png",
+    "width": 384,
+    "height": 384,
+    "kind": "vfx"
+  },
+  "vfx-azure-slash": {
+    "path": "assets/sprites/vfx-azure-slash.png",
+    "width": 384,
+    "height": 384,
+    "kind": "vfx"
+  },
+  "vfx-impact-burst": {
+    "path": "assets/sprites/vfx-impact-burst.png",
+    "width": 384,
+    "height": 384,
+    "kind": "vfx"
+  },
+  "vfx-claw-slash": {
+    "path": "assets/sprites/vfx-claw-slash.png",
+    "width": 384,
+    "height": 384,
+    "kind": "vfx"
+  },
+  "hero-blademaster-walk1": {
+    "path": "assets/sprites/hero-blademaster-walk1.png",
+    "width": 396,
+    "height": 419,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.78,
+    "kind": "sprite"
+  },
+  "hero-blademaster-walk2": {
+    "path": "assets/sprites/hero-blademaster-walk2.png",
+    "width": 372,
+    "height": 421,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.773,
+    "kind": "sprite"
+  },
+  "bg-hub": {
+    "path": "assets/backgrounds/bg-hub.png",
+    "width": 1280,
+    "height": 720,
+    "kind": "background"
+  },
+  "bg-abyss": {
+    "path": "assets/backgrounds/bg-abyss.png",
+    "width": 1280,
+    "height": 720,
+    "kind": "background"
+  },
+  "portrait-elementalist": {
+    "path": "assets/portraits/portrait-elementalist.png",
+    "width": 256,
+    "height": 256,
+    "kind": "portrait"
+  },
+  "boss-abyss-lord-portrait": {
+    "path": "assets/portraits/boss-abyss-lord-portrait.png",
+    "width": 256,
+    "height": 256,
+    "kind": "portrait"
+  },
+  "hero-elementalist-idle": {
+    "path": "assets/sprites/hero-elementalist-idle.png",
+    "width": 360,
+    "height": 457,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.754,
+    "kind": "sprite"
+  },
+  "hero-elementalist-walk1": {
+    "path": "assets/sprites/hero-elementalist-walk1.png",
+    "width": 346,
+    "height": 407,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.806,
+    "kind": "sprite"
+  },
+  "hero-elementalist-attack": {
+    "path": "assets/sprites/hero-elementalist-attack.png",
+    "width": 476,
+    "height": 409,
+    "targetHeight": 184,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.723,
+    "kind": "sprite"
+  },
+  "hero-elementalist-skill": {
+    "path": "assets/sprites/hero-elementalist-skill.png",
+    "width": 306,
+    "height": 498,
+    "targetHeight": 192,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.75,
+    "kind": "sprite"
+  },
+  "prop-abyss-pillar": {
+    "path": "assets/sprites/prop-abyss-pillar.png",
+    "width": 196,
+    "height": 468,
+    "targetHeight": 216,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.84,
+    "kind": "sprite"
+  },
+  "enemy-treasure-goblin": {
+    "path": "assets/sprites/enemy-treasure-goblin.png",
+    "width": 371,
+    "height": 411,
+    "targetHeight": 136,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.674,
+    "kind": "sprite"
+  },
+  "boss-abyss-lord-idle": {
+    "path": "assets/sprites/boss-abyss-lord-idle.png",
+    "width": 449,
+    "height": 473,
+    "targetHeight": 264,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.62,
+    "kind": "sprite"
+  },
+  "boss-abyss-lord-attack": {
+    "path": "assets/sprites/boss-abyss-lord-attack.png",
+    "width": 482,
+    "height": 417,
+    "targetHeight": 276,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.712,
+    "kind": "sprite"
+  },
+  "hero-elementalist-walk2": {
+    "path": "assets/sprites/hero-elementalist-walk2.png",
+    "width": 310,
+    "height": 495,
+    "targetHeight": 176,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.678,
+    "kind": "sprite"
+  },
+  "enemy-abyss-demon-idle": {
+    "path": "assets/sprites/enemy-abyss-demon-idle.png",
+    "width": 464,
+    "height": 446,
+    "targetHeight": 162,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.713,
+    "kind": "sprite"
+  },
+  "enemy-abyss-demon-attack": {
+    "path": "assets/sprites/enemy-abyss-demon-attack.png",
+    "width": 470,
+    "height": 429,
+    "targetHeight": 170,
+    "anchorX": 0.5,
+    "anchorY": 0.96,
+    "flipDefault": false,
+    "transparentRatio": 0.704,
+    "kind": "sprite"
+  }
+}
