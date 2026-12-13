@@ -33,10 +33,10 @@ const BOSS_BAR_COLORS = [
 
 function esc(s: string): string {
   return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function getRankColor(rank: ComboRank): string {
@@ -47,7 +47,8 @@ export interface CombatHudHandlers {
   onSkillClick: (slotKey: '1' | '2' | '3' | '4' | '5') => void;
   onUsePotion: (kind: 'hp' | 'mp') => void;
   onToggleAudio: () => void;
-  onBackToHub: () => void;
+  /** Opens the pause menu (resume / settings / abandon with confirm). */
+  onPause: () => void;
   onToggleFullscreen?: () => void;
 }
 
@@ -133,9 +134,9 @@ export class CombatHudView {
               <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">WAVE 1/1</span>
               <span id="hud-enemy-badge" style="color:#ff8699;font-weight:800">魔物 0</span>
               <span id="hud-mult-badge" style="color:#ff9d3b;font-weight:700">×1.0</span>
-              <button class="audio-toggle-btn" id="hud-audio-btn" type="button">🎵 Flow Music</button>
+              <button class="audio-toggle-btn" id="hud-audio-btn" type="button">🎵 原声</button>
               <button class="iron-btn mobile-only-btn" id="hud-fullscreen-btn" style="padding:3px 8px;font-size:11px" type="button">⛶ 全屏</button>
-              <button class="iron-btn" id="hud-hub-btn" style="padding:3px 8px;font-size:11px" type="button">撤回城镇</button>
+              <button class="iron-btn" id="hud-pause-btn" style="padding:3px 8px;font-size:11px" type="button" title="暂停 [Esc / P]">⏸ 暂停</button>
             </div>
             <div class="combo-badge-box" id="hud-combo-box">
               <div class="combo-rank-letter" id="hud-rank-letter" style="color:#6b7280">F</div>
@@ -196,8 +197,8 @@ export class CombatHudView {
     this.root.querySelector('#hud-audio-btn')?.addEventListener('click', () => {
       this.handlers.onToggleAudio();
     });
-    this.root.querySelector('#hud-hub-btn')?.addEventListener('click', () => {
-      this.handlers.onBackToHub();
+    this.root.querySelector('#hud-pause-btn')?.addEventListener('click', () => {
+      this.handlers.onPause();
     });
     this.root.querySelector('#hud-fullscreen-btn')?.addEventListener('click', () => {
       this.handlers.onToggleFullscreen?.();
@@ -263,7 +264,7 @@ export class CombatHudView {
 
     const audioBtn = this.root.querySelector<HTMLButtonElement>('#hud-audio-btn');
     if (audioBtn) {
-      audioBtn.textContent = snap.audioMode === 'flow' ? '🎵 Flow Music' : '🎹 Synth';
+      audioBtn.textContent = snap.audioMode === 'flow' ? '🎵 原声' : '🎹 合成';
       audioBtn.classList.toggle('is-synth', snap.audioMode === 'synth');
     }
 
@@ -318,7 +319,7 @@ export class CombatHudView {
             <div style="font-size:24px">🔮</div>
             <div style="flex:1">
               <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
-                <span style="font-weight:900;color:#e5c8ff">${pil.activated ? '深渊派对降临 · 清剿魔物群！' : '深渊派对柱 · 击碎以召唤异界宝藏'}</span>
+                <span style="font-weight:900;color:#e5c8ff">${pil.activated ? '深渊狂宴降临 · 清剿魔物群！' : '深渊狂宴柱 · 击碎以召唤异界宝藏'}</span>
                 <span style="color:#d1a6ff">${Math.ceil(pil.hp)}/${Math.ceil(pil.maxHp)}</span>
               </div>
               <div class="boss-hp-track">
@@ -410,7 +411,7 @@ export function mountExtractDecisionModal(
     <div class="modal-overlay" data-modal="extract-decision">
       <div class="gothic-panel" style="width:740px;max-width:100%;padding:26px;display:flex;flex-direction:column;gap:18px;">
         <div style="text-align:center">
-          <div style="font-size:12px;letter-spacing:0.25em;color:var(--gold)">BOSS DEFEATED · 深渊抉择时刻</div>
+          <div style="font-size:12px;letter-spacing:0.25em;color:var(--gold)">${opts.endlessDepth > 0 ? 'ABYSS CLEARED' : 'BOSS DEFEATED'} · 深渊抉择时刻</div>
           <div style="font-size:26px;font-weight:900;color:#ffe6ab;font-family:var(--font-display);margin-top:4px">
             ${isFinalAct ? '魔君陨落 · 撤离或撕裂无尽深渊' : `第 ${opts.act} 幕领主已败 · 选择你的命运`}
           </div>
@@ -424,7 +425,7 @@ export function mountExtractDecisionModal(
             <div>
               <div style="font-size:20px;font-weight:900;color:#8effb5">🛡️ 安全撤离</div>
               <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.55">
-                立刻开启四选二通关翻牌，将本局全部金币、深渊结晶、装备带回艾尔文城镇！
+                立刻开启四选二通关翻牌，将本局全部金币、深渊结晶、装备带回破晓营地！
               </div>
             </div>
             <div style="font-size:13px;font-weight:800;color:#8effb5">锁定全部战利品 →</div>
@@ -432,7 +433,7 @@ export function mountExtractDecisionModal(
 
           <button class="boon-card" id="btn-tear-descend" style="min-height:170px;border-color:#ff425e;box-shadow:0 0 24px rgba(255,66,94,0.22)" type="button">
             <div>
-              <div style="font-size:20px;font-weight:900;color:#ff8ea0">⚡ 撕裂深渊 · ×2.2倍继续下潜</div>
+              <div style="font-size:20px;font-weight:900;color:#ff8ea0">⚡ 撕裂深渊 · 继续下潜（×${opts.nextMult.toFixed(1)}）</div>
               <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.55">
                 ${isFinalAct ? '强行撕裂无尽深渊第 ' + (opts.endlessDepth + 1) + ' 层！敌方大幅强化，但全收益跃升至 ×' + opts.nextMult.toFixed(1) + ' 倍！' : '向第 ' + (opts.act + 1) + ' 幕深渊星图继续推进！收益倍率跃升至 ×' + opts.nextMult.toFixed(1) + ' 倍。'}
               </div>
@@ -497,7 +498,7 @@ export function mountVictoryCardsModal(
         </div>
         <div style="display:flex;justify-content:center;">
           <button class="bronze-btn primary" id="victory-return-hub" type="button">
-            ${opts.flipsRemaining > 0 ? '跳过翻牌并返回城镇' : '满载归来 · 返回艾尔文城镇'}
+            ${opts.flipsRemaining > 0 ? '跳过翻牌并返回营地' : '满载归来 · 返回破晓营地'}
           </button>
         </div>
       </div>
@@ -523,6 +524,8 @@ export function mountGameOverModal(
     itemsLostCount: number;
     onRevive: () => void;
     onReturnHub: () => void;
+    /** Once-per-run free revive at half HP (rewarded ad, or free for supporters). */
+    secondWind?: { label: string; onClick: () => void } | null;
   },
 ): void {
   container.innerHTML = `
@@ -534,11 +537,12 @@ export function mountGameOverModal(
         <div style="font-size:12px;color:#d8cfe6;background:rgba(25,18,32,0.8);padding:10px;border-radius:6px;border:1px solid #453554">
           若放弃复活：将保留部分探索结晶（+${opts.crystalsRetained} ${ICON_CRYSTAL} / +${opts.goldRetained} ${ICON_GOLD}），本局未撤离装备（${opts.itemsLostCount} 件）将遗落深渊。
         </div>
-        <div style="display:flex;justify-content:center;gap:12px;">
+        <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
           <button class="bronze-btn primary" id="btn-revive-coin" ${opts.reviveCoins <= 0 ? 'disabled' : ''} type="button">
             ${ICON_REVIVE} 使用复活币原地满血复苏 (剩余 ${opts.reviveCoins})
           </button>
-          <button class="iron-btn" id="btn-gameover-hub" type="button">返回艾尔文城镇</button>
+          ${opts.secondWind ? `<button class="bronze-btn" id="btn-second-wind" type="button">${esc(opts.secondWind.label)}</button>` : ''}
+          <button class="iron-btn" id="btn-gameover-hub" type="button">结算并返回营地</button>
         </div>
       </div>
     </div>
@@ -546,6 +550,13 @@ export function mountGameOverModal(
 
   container.querySelector('#btn-revive-coin')?.addEventListener('click', opts.onRevive);
   container.querySelector('#btn-gameover-hub')?.addEventListener('click', opts.onReturnHub);
+  const sw = opts.secondWind;
+  if (sw) {
+    container.querySelector<HTMLButtonElement>('#btn-second-wind')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).disabled = true;
+      sw.onClick();
+    });
+  }
 }
 
 export function describeEquipmentLine(item: EquipmentItem): string {

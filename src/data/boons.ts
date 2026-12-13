@@ -38,7 +38,7 @@ export const BOONS: BoonDef[] = [
   },
   {
     id: 'blood_frenzy_wake',
-    name: '血气唤醒',
+    name: '沸血本能',
     element: 'blood',
     rarity: 'rare',
     icon: '🔥',
@@ -64,7 +64,7 @@ export const BOONS: BoonDef[] = [
   },
   {
     id: 'blood_demon_heart',
-    name: '狱血魔神之心',
+    name: '赤渊血君之心',
     element: 'blood',
     rarity: 'epic',
     icon: '❤️‍🔥',

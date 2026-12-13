@@ -8,6 +8,7 @@ import type {
   VoidRiftZone,
 } from '../types.ts';
 import { assets } from './assets.ts';
+import { glow, renderQuality } from './quality.ts';
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -172,7 +173,8 @@ export function renderAfterimages(
   ghosts: readonly AfterimageGhost[],
   camX: number
 ): void {
-  for (let i = 0; i < ghosts.length; i++) {
+  const step = renderQuality.low ? 2 : 1;
+  for (let i = 0; i < ghosts.length; i += step) {
     const g = ghosts[i];
     const asset = assets.get(g.spriteKey);
     if (!asset) continue;
@@ -294,7 +296,7 @@ export function renderVfxEvents(
       ctx.strokeStyle = ev.color || '#57d8ff';
       ctx.lineWidth = 4.5 * fade + 1;
       ctx.shadowColor = '#4fd2ff';
-      ctx.shadowBlur = 14;
+      ctx.shadowBlur = glow(14);
       ctx.beginPath();
       for (let k = 0; k < pts.length - 1; k++) {
         const a = pts[k];
@@ -403,7 +405,8 @@ export function renderParticles(
     ctx.save();
     if (wantAdditive) ctx.globalCompositeOperation = 'lighter';
 
-    for (let i = 0; i < particles.length; i++) {
+    const step = renderQuality.low ? 2 : 1;
+    for (let i = 0; i < particles.length; i += step) {
       const pt = particles[i];
       if (!pt.active || pt.additive !== wantAdditive) continue;
       const lifeRatio = clamp01(pt.life / Math.max(0.01, pt.maxLife));

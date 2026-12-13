@@ -21,6 +21,10 @@ export class AudioEngine {
   private synthBgmTimer = 0;
   private synthStep = 0;
   private manifestLoaded = false;
+  /** Web Audio gain nodes for BGM. iOS Safari ignores HTMLAudioElement.volume, so once an
+   *  AudioContext exists the music is routed through these nodes for fades and the slider. */
+  private layerNodes: Partial<Record<BgmTrackId, GainNode>> = {};
+  private suspendedByVisibility = false;
 
   async init(manifestUrl = './assets/audio/manifest.json'): Promise<void> {
     if (typeof window === 'undefined') return;
@@ -46,7 +50,9 @@ export class AudioEngine {
       if (!entry?.path || this.layers[key]) continue;
       const el = new Audio(`./${entry.path.replace(/^\.\//, '')}`);
       el.loop = true;
-      el.preload = 'auto';
+      // Only the title track downloads up front; dungeon/boss tracks stream in when first
+      // played so slow mobile networks reach the title screen faster.
+      el.preload = key === 'title' ? 'auto' : 'none';
       el.volume = 0;
       this.layers[key] = el;
     }
@@ -67,12 +73,61 @@ export class AudioEngine {
       void this.ctx.resume().catch(() => undefined);
     }
     this.unlocked = true;
+    this.routeLayersThroughWebAudio();
     if (this.mode === 'flow' && this.activeTrack) {
       const el = this.layers[this.activeTrack];
       if (el && el.paused) {
         void el.play().catch(() => undefined);
       }
     }
+  }
+
+  private routeLayersThroughWebAudio(): void {
+    const ctx = this.ctx;
+    if (!ctx || typeof ctx.createMediaElementSource !== 'function') return;
+    for (const key of Object.keys(this.layers) as BgmTrackId[]) {
+      const el = this.layers[key];
+      if (!el || this.layerNodes[key]) continue;
+      try {
+        const src = ctx.createMediaElementSource(el);
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        el.volume = 1;
+        this.layerNodes[key] = gain;
+      } catch {
+        // Already routed or unsupported: keep HTMLAudioElement.volume control
+      }
+    }
+  }
+
+  /** Called when the tab/app goes to background: silence everything and save battery. */
+  suspendForBackground(): void {
+    if (typeof window === 'undefined') return;
+    this.suspendedByVisibility = true;
+    for (const el of Object.values(this.layers)) {
+      if (el && !el.paused) el.pause();
+    }
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => undefined);
+    }
+  }
+
+  resumeFromBackground(): void {
+    if (!this.suspendedByVisibility) return;
+    this.suspendedByVisibility = false;
+    if (this.ctx && this.ctx.state === 'suspended' && this.unlocked) {
+      void this.ctx.resume().catch(() => undefined);
+    }
+    if (this.mode === 'flow' && this.activeTrack && this.unlocked && !this.muted) {
+      const el = this.layers[this.activeTrack];
+      if (el && el.paused) void el.play().catch(() => undefined);
+    }
+  }
+
+  getVolumes(): { bgm: number; sfx: number } {
+    return { bgm: this.bgmVolume, sfx: this.sfxVolume };
   }
 
   setMode(mode: AudioMode): void {
@@ -104,14 +159,22 @@ export class AudioEngine {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (muted) {
-      for (const el of Object.values(this.layers)) {
-        if (el) el.volume = 0;
+      for (const key of Object.keys(this.layers) as BgmTrackId[]) {
+        const el = this.layers[key];
+        if (el && !this.layerNodes[key]) el.volume = 0;
+      }
+      for (const node of Object.values(this.layerNodes)) {
+        if (node) node.gain.value = 0;
       }
     }
   }
 
   playBgm(track: BgmTrackId): void {
     this.activeTrack = track;
+    const pending = this.layers[track];
+    if (pending && pending.preload === 'none' && this.mode === 'flow') {
+      pending.preload = 'auto';
+    }
     if (this.mode === 'flow' && this.unlocked) {
       const el = this.layers[track];
       if (el && el.paused) {
@@ -149,7 +212,10 @@ export class AudioEngine {
         const el = this.layers[key];
         if (el) {
           const vol = Math.max(0, Math.min(1, next * this.bgmVolume * this.duckFactor));
-          el.volume = vol;
+          const node = this.layerNodes[key];
+          if (node) node.gain.value = vol;
+          else el.volume = vol;
+          if (this.suspendedByVisibility) continue;
           if (vol > 0.01 && el.paused && this.unlocked) {
             void el.play().catch(() => undefined);
           } else if (vol <= 0.005 && !el.paused && target === 0) {

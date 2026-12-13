@@ -32,7 +32,7 @@ const NODE_STYLE: Record<
   },
   hell_pillar: {
     icon: '🔮',
-    tag: '深渊派对柱',
+    tag: '深渊狂宴柱',
     color: '#c27dff',
     desc: '击碎异界柱召唤深渊恶魔与宝藏哥布林，必掉神器/史诗光柱！',
   },
@@ -63,17 +63,17 @@ const NODE_STYLE: Record<
 };
 
 const ACT_NAMES: Record<number, string> = {
-  1: '第一幕 · 艾尔文深渊前哨',
+  1: '第一幕 · 破晓深渊前哨',
   2: '第二幕 · 暗黑玄关裂隙',
   3: '第三幕 · 虚空魔君圣殿',
 };
 
 function esc(s: string): string {
   return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 export interface MapScreenState {
@@ -236,9 +236,9 @@ export function mountMapScreen(
           <span class="res-chip">${ICON_CRYSTAL} +${state.crystalsEarned}</span>
           <span class="res-chip">${ICON_REVIVE} 复活 ${state.reviveCoins}</span>
           <button class="audio-toggle-btn ${state.audioMode === 'synth' ? 'is-synth' : ''}" id="map-audio-btn" type="button">
-            ${state.audioMode === 'flow' ? '🎵 Flow Music' : '🎹 Synth'}
+            ${state.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
-          <button class="iron-btn" id="map-abandon-btn" type="button">返回城镇</button>
+          <button class="iron-btn" id="map-abandon-btn" type="button">放弃本局</button>
         </div>
       </div>
 
@@ -251,7 +251,7 @@ export function mountMapScreen(
             </div>
             <div style="display:flex;gap:8px;font-size:11px;color:var(--text-secondary)">
               <span>⚔️ 战斗</span>
-              <span style="color:#c27dff">🔮 深渊派对柱</span>
+              <span style="color:#c27dff">🔮 深渊狂宴柱</span>
               <span style="color:#ff9d3b">🔥 篝火</span>
               <span style="color:#ff425e">🩸 祭坛</span>
               <span style="color:#ffd24c">${ICON_SHOP} 黑市</span>

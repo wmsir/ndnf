@@ -363,7 +363,7 @@ export class CombatWorld {
       this.props.push({
         id: this.allocId(),
         kind: 'abyss_pillar',
-        name: '深渊派对柱',
+        name: '深渊狂宴柱',
         x: 980,
         y: (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5,
         width: 96,
@@ -378,7 +378,7 @@ export class CombatWorld {
       this.spawnEnemy('goblin', 760, FLOOR_MIN_Y + 52);
       this.spawnEnemy('lugaru', 1120, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
       this.spawnEnemy('goblin_thrower', 1240, FLOOR_MAX_Y - 46);
-      this.announceWave('WAVE 1 / 2 · 摧毁深渊派对柱!', 2.0);
+      this.announceWave('WAVE 1 / 2 · 摧毁深渊狂宴柱!', 2.0);
       return;
     }
 
@@ -499,7 +499,7 @@ export class CombatWorld {
     const prop: DestructibleProp = {
       id: this.allocId(),
       kind,
-      name: kind === 'crate' ? '木箱' : kind === 'barrel' ? '补给桶' : '深渊派对柱',
+      name: kind === 'crate' ? '木箱' : kind === 'barrel' ? '补给桶' : '深渊狂宴柱',
       x: clamp(x, ROOM_LEFT_PAD + 40, WORLD_ROOM_W - ROOM_RIGHT_PAD - 40),
       y: clamp(y, FLOOR_MIN_Y + 12, FLOOR_MAX_Y - 12),
       width: kind === 'abyss_pillar' ? 96 : 56,
@@ -1377,7 +1377,7 @@ export class CombatWorld {
     prop.activated = true;
     this.pillarWaveSpawned = true;
     this.waveIndex = 2;
-    this.announceWave('WAVE 2 / 2 · 深渊派对恶魔狂潮!', 2.3);
+    this.announceWave('WAVE 2 / 2 · 深渊狂宴恶魔狂潮!', 2.3);
     this.shakeTimer = Math.max(this.shakeTimer, 0.45);
     this.audio?.playSfx('awakening');
     this.emitVfx({
@@ -1390,8 +1390,8 @@ export class CombatWorld {
       duration: 0.75,
     });
     this.emitDecal('void_crack', prop.x, prop.y, 140, '#b46bff');
-    this.emitText(prop.x, prop.y, 150, '深渊派对降临!', '#d68fff', true);
-    this.callbacks.onToast('深渊派对柱碎裂！恶魔狂潮与宝藏哥布林降临！', 'epic');
+    this.emitText(prop.x, prop.y, 150, '深渊狂宴降临!', '#d68fff', true);
+    this.callbacks.onToast('深渊狂宴柱碎裂！恶魔狂潮与宝藏哥布林降临！', 'epic');
     this.callbacks.onPillarActivated?.();
 
     // Summon Hell Wave (2 abyss_demon + 1 elite_lugaru + 2 goblin_thrower + 1 treasure_goblin)

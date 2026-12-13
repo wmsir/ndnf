@@ -49,7 +49,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
 
   lugaru: {
     id: 'lugaru',
-    name: '暗影猫妖',
+    name: '影爪猫魔',
     maxHp: 580,
     atk: 23,
     def: 12,
@@ -72,7 +72,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
 
   elite_lugaru: {
     id: 'elite_lugaru',
-    name: '猩红狂暴猫妖',
+    name: '猩红狂爪猫魔',
     isElite: true,
     maxHp: 1550,
     atk: 32,
@@ -146,7 +146,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
 
   boss_tau: {
     id: 'boss_tau',
-    name: '牛头械王·塔乌',
+    name: '铁角督军·莫格罗斯',
     isBoss: true,
     hpBars: 7,
     maxHp: 5800,
@@ -332,7 +332,7 @@ export const ENEMY_MOVES: Record<string, MoveDef> = {
     spritePose: 'attack',
   },
 
-  // ---------------- Boss: Tau King ----------------
+  // ---------------- Boss: Iron-horn Warlord ----------------
   boss_tau_axe: {
     id: 'boss_tau_axe',
     name: '战斧重劈',

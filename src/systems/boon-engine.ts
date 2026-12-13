@@ -157,6 +157,12 @@ export function aggregateBoonMods(params: {
     mods.atkSpeedPct += eqBonus.atkSpeedPct;
     mods.moveSpeedPct += eqBonus.moveSpeedPct;
     mods.activeSets = { ...eqBonus.activeSets };
+    mods.elementDmgPct = {
+      blood: mods.elementDmgPct.blood + eqBonus.elementDmgPct.blood,
+      thunder: mods.elementDmgPct.thunder + eqBonus.elementDmgPct.thunder,
+      frost: mods.elementDmgPct.frost + eqBonus.elementDmgPct.frost,
+      void: mods.elementDmgPct.void + eqBonus.elementDmgPct.void,
+    };
     applyPartialMods(mods, eqBonus.setMods);
   }
 

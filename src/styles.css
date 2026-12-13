@@ -864,7 +864,7 @@ body {
 }
 
 /* ==========================================================================
-   Live DNF Combat HUD
+   Live Combat HUD
    ========================================================================== */
 
 .combat-hud {
@@ -1793,5 +1793,269 @@ body {
 
   .reward-flip-card {
     height: 145px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Text inputs must stay selectable/typeable (global user-select:none above)
+--------------------------------------------------------------------------- */
+input,
+textarea,
+.code-input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.code-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: rgba(12, 10, 20, 0.9);
+  border: 1px solid #4a3d60;
+  border-radius: 6px;
+  color: #f1e9ff;
+  padding: 8px 10px;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.code-input:focus {
+  outline: none;
+  border-color: var(--border-gold);
+}
+
+/* ---------------------------------------------------------------------------
+   Settings / pause
+--------------------------------------------------------------------------- */
+.settings-panel {
+  width: 520px;
+  max-width: 100%;
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #332a44;
+}
+
+.settings-label {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--gold);
+}
+
+.settings-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.settings-slider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: #e5dcf3;
+}
+
+.settings-slider input[type='range'] {
+  flex: 1;
+  accent-color: #f5c65d;
+}
+
+/* ---------------------------------------------------------------------------
+   Store & wardrobe
+--------------------------------------------------------------------------- */
+.store-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+
+.store-daily {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #5d4a2a;
+  background: linear-gradient(90deg, rgba(64, 44, 14, 0.55), rgba(24, 18, 32, 0.6));
+}
+
+.product-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.product-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #3c344f;
+  background: rgba(17, 14, 26, 0.85);
+}
+
+.product-card.is-highlight {
+  border-color: var(--border-gold);
+  box-shadow: 0 0 18px rgba(245, 198, 93, 0.18);
+}
+
+.product-card.is-owned {
+  opacity: 0.78;
+}
+
+.product-price {
+  font-size: 16px;
+  font-weight: 900;
+  color: #ffd35c;
+  white-space: nowrap;
+}
+
+.product-contents {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #d6cee3;
+  line-height: 1.55;
+}
+
+.redeem-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #3c344f;
+  background: rgba(17, 14, 26, 0.85);
+}
+
+.redeem-msg {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+.redeem-msg.ok {
+  color: #8effb5;
+  background: rgba(20, 60, 36, 0.6);
+}
+
+.redeem-msg.err {
+  color: #ffb0bc;
+  background: rgba(70, 18, 30, 0.6);
+}
+
+.cosmetic-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cosmetic-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 86px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid #3c344f;
+  background: rgba(17, 14, 26, 0.85);
+  color: #efe6ff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cosmetic-chip small {
+  font-size: 10px;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.cosmetic-chip.is-on {
+  border-color: var(--border-gold);
+  box-shadow: 0 0 12px rgba(245, 198, 93, 0.25);
+}
+
+.cosmetic-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.skin-preview {
+  width: 72px;
+  height: 88px;
+}
+
+.aura-swatch {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.18);
+}
+
+.mock-ad-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.86);
+}
+
+.mock-ad-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  color: #fff;
+  text-align: center;
+}
+
+.mock-ad-tag {
+  font-size: 14px;
+  color: #ffd35c;
+}
+
+.mock-ad-count {
+  font-size: 64px;
+  font-weight: 900;
+}
+
+@media (max-width: 900px), (max-height: 540px) {
+  .store-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .product-grid {
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  }
+
+  .settings-panel {
+    max-height: 96vh;
+    padding: 14px;
   }
 }

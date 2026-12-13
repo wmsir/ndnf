@@ -43,8 +43,8 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   },
   {
     id: 'ach_pillar_breaker',
-    name: '派对狂欢',
-    desc: '累计击碎并通关 3 座深渊派对柱。',
+    name: '狂宴征服者',
+    desc: '累计击碎并通关 3 座深渊狂宴柱。',
     icon: '🔮',
     rewardCrystals: 30,
     target: 3,
@@ -62,7 +62,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_forge_7',
     name: '灵光初现',
-    desc: '在赫顿铁匠炉将任意装备强化至 +7 或以上。',
+    desc: '在破晓铁匠炉将任意装备强化至 +7 或以上。',
     icon: '🔨',
     rewardCrystals: 30,
     target: 7,

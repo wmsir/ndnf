@@ -11,6 +11,29 @@ import {
 import type { CombatWorld } from '../engine/world.ts';
 import { getWeaponAuraTier } from '../systems/loot-forge.ts';
 import { assets } from './assets.ts';
+import { glow } from './quality.ts';
+import { getTintedSprite, hslHex } from './skins.ts';
+import type { SkinDef } from '../monetization/catalog.ts';
+
+/** Player cosmetics chosen in the wardrobe (purely visual). */
+const playerLook: { skin: SkinDef | null; auraColor: string | null; prism: boolean; title: { name: string; color: string } | null } = {
+  skin: null,
+  auraColor: null,
+  prism: false,
+  title: null,
+};
+
+export function setPlayerLook(look: {
+  skin: SkinDef | null;
+  auraColor: string | null;
+  prism: boolean;
+  title: { name: string; color: string } | null;
+}): void {
+  playerLook.skin = look.skin;
+  playerLook.auraColor = look.auraColor;
+  playerLook.prism = look.prism;
+  playerLook.title = look.title;
+}
 import {
   renderAfterimages,
   renderFloatingTexts,
@@ -45,6 +68,7 @@ function drawSpriteCentered(
     superArmor?: boolean;
     frozen?: boolean;
     simTime?: number;
+    skin?: SkinDef | null;
   },
 ): void {
   const asset = assets.get(spriteKey);
@@ -92,15 +116,16 @@ function drawSpriteCentered(
 
     if (opts?.superArmor) {
       ctx.shadowColor = '#ffb038';
-      ctx.shadowBlur = 16;
+      ctx.shadowBlur = glow(16);
     }
 
-    ctx.drawImage(asset.img, -drawW * ax, -drawH * ay, drawW, drawH);
+    const source = opts?.skin ? getTintedSprite(asset.img, opts.skin) : asset.img;
+    ctx.drawImage(source, -drawW * ax, -drawH * ay, drawW, drawH);
 
     if (opts?.flash) {
       ctx.globalCompositeOperation = 'lighter';
       ctx.globalAlpha = 0.55;
-      ctx.drawImage(asset.img, -drawW * ax, -drawH * ay, drawW, drawH);
+      ctx.drawImage(source, -drawW * ax, -drawH * ay, drawW, drawH);
     }
   } else {
     ctx.fillStyle = opts?.flash ? '#ffffff' : fallbackColor;
@@ -255,8 +280,13 @@ function renderActor(
     bobY = Math.sin(simTime * 3.2 + actor.id) * 1.5;
   }
 
-  const auraTier = actor.isPlayer ? getWeaponAuraTier(actor.weaponEnhanceLevel) : 0;
-  const auraColor = auraTier > 0 ? FORGE_CONFIG.auraColors[auraTier] : undefined;
+  let auraTier: 0 | 7 | 10 | 12 = actor.isPlayer ? getWeaponAuraTier(actor.weaponEnhanceLevel) : 0;
+  let auraColor: string | undefined = auraTier > 0 ? FORGE_CONFIG.auraColors[auraTier] : undefined;
+  if (actor.isPlayer && (playerLook.auraColor || playerLook.prism)) {
+    // Cosmetic aura: recolours the forge aura, and shows a soft one even without +7.
+    if (auraTier === 0) auraTier = 7;
+    auraColor = playerLook.prism ? hslHex((simTime * 90) % 360, 0.9, 0.6) : (playerLook.auraColor ?? undefined);
+  }
 
   if (!actor.isPlayer && actor.enemyId === 'abyss_demon') {
     ctx.save();
@@ -292,8 +322,22 @@ function renderActor(
       superArmor: actor.superArmor || actor.superArmorTimer > 0,
       frozen: actor.freezeTimer > 0,
       simTime,
+      skin: actor.isPlayer ? playerLook.skin : null,
     },
   );
+
+  if (actor.isPlayer && playerLook.title && actor.hp > 0) {
+    ctx.save();
+    ctx.font = 'bold 13px "Noto Sans SC", "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    const ty = sy - actor.height - 18;
+    ctx.strokeText(`【${playerLook.title.name}】`, sx, ty);
+    ctx.fillStyle = playerLook.title.color;
+    ctx.fillText(`【${playerLook.title.name}】`, sx, ty);
+    ctx.restore();
+  }
 
   // Status badges & Enemy overhead HP bar (non-boss)
   if (!actor.isPlayer && !actor.isBoss && actor.hp > 0) {

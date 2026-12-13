@@ -12,7 +12,7 @@ import type {
 import { FORGE_CONFIG, RARITY_META, SET_META } from './constants.ts';
 
 // ============================================================================
-// 3 Classic Epic Set Bonuses (魔战无双 / 幽魂魅影 / 天御之灾)
+// 3 Classic Epic Set Bonuses (战魂不灭 / 夜魇幽影 / 天穹灾厄)
 // ============================================================================
 
 export const SET_BONUSES: Record<SetId, SetBonusDef> = {
@@ -102,7 +102,7 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 20,
     baseMp: 0,
     baseCrit: 0.02,
-    desc: '艾尔文防线冒险者标配的厚重长刃，坚实可靠。',
+    desc: '破晓营地冒险者标配的厚重长刃，坚实可靠。',
   },
   {
     templateId: 'arm_leather_coat',
@@ -130,7 +130,7 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
   // --- Rare Equipment ---
   {
     templateId: 'wpn_blood_blade',
-    name: '赤血鬼斩剑',
+    name: '赤血断罪剑',
     slot: 'weapon',
     rarity: 'rare',
     baseAtk: 46,
@@ -141,7 +141,7 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
   },
   {
     templateId: 'wpn_storm_katana',
-    name: '疾风流心太刀',
+    name: '疾风逐月太刀',
     slot: 'weapon',
     rarity: 'rare',
     baseAtk: 44,
@@ -170,7 +170,7 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 160,
     baseMp: 25,
     baseCrit: 0.01,
-    desc: '能够抵御牛头械王冲撞的重型合金胸甲。',
+    desc: '能够抵御铁角督军冲撞的重型合金胸甲。',
   },
   {
     templateId: 'acc_thunder_amulet',
@@ -187,7 +187,7 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
   // --- Unique Equipment (神器) ---
   {
     templateId: 'wpn_unique_berserk_axe',
-    name: '狱血裂魂巨剑',
+    name: '赤渊裂魂巨剑',
     slot: 'weapon',
     rarity: 'unique',
     classRestriction: 'berserker',
@@ -199,7 +199,7 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
   },
   {
     templateId: 'wpn_unique_lightsaber',
-    name: '无影光剑·破晓',
+    name: '无痕光刃·破晓',
     slot: 'weapon',
     rarity: 'unique',
     classRestriction: 'blademaster',
@@ -207,7 +207,7 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 40,
     baseMp: 30,
     baseCrit: 0.11,
-    desc: '传说中剑圣所用的纯白光刃，出鞘即夺人魂魄。',
+    desc: '传说中剑豪所用的纯白光刃，出鞘即夺人魂魄。',
   },
   {
     templateId: 'wpn_unique_element_rod',
@@ -244,10 +244,10 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     desc: '永不融化的极寒结晶项链，闪烁着清冷蓝辉。',
   },
 
-  // --- Epic Set 1: 魔战无双 (mazhan) ---
+  // --- Epic Set 1: 战魂不灭 (mazhan) ---
   {
     templateId: 'epic_mazhan_weapon',
-    name: '魔战无双·断空战刃',
+    name: '战魂不灭·断空战刃',
     slot: 'weapon',
     rarity: 'epic',
     setId: 'mazhan',
@@ -255,11 +255,11 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 95,
     baseMp: 35,
     baseCrit: 0.1,
-    desc: '【魔战无双套装】以极高攻速与冷却缩减著称的战神武器。',
+    desc: '【战魂不灭套装】以极高攻速与冷却缩减著称的战神武器。',
   },
   {
     templateId: 'epic_mazhan_armor',
-    name: '魔战无双·不屈胸铠',
+    name: '战魂不灭·不屈胸铠',
     slot: 'armor',
     rarity: 'epic',
     setId: 'mazhan',
@@ -267,11 +267,11 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 360,
     baseMp: 60,
     baseCrit: 0.04,
-    desc: '【魔战无双套装】大幅缩短技能冷却的巅峰重甲。',
+    desc: '【战魂不灭套装】大幅缩短技能冷却的巅峰重甲。',
   },
   {
     templateId: 'epic_mazhan_acc',
-    name: '魔战无双·时间怀表',
+    name: '战魂不灭·时间怀表',
     slot: 'accessory',
     rarity: 'epic',
     setId: 'mazhan',
@@ -279,13 +279,13 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 120,
     baseMp: 80,
     baseCrit: 0.09,
-    desc: '【魔战无双套装】拨动战斗节拍、令连招永不停歇的怀表。',
+    desc: '【战魂不灭套装】拨动战斗节拍、令连招永不停歇的怀表。',
   },
 
-  // --- Epic Set 2: 幽魂魅影 (youhun) ---
+  // --- Epic Set 2: 夜魇幽影 (youhun) ---
   {
     templateId: 'epic_youhun_weapon',
-    name: '幽魂魅影·暗蚀之刃',
+    name: '夜魇幽影·暗蚀之刃',
     slot: 'weapon',
     rarity: 'epic',
     setId: 'youhun',
@@ -293,11 +293,11 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 60,
     baseMp: 75,
     baseCrit: 0.14,
-    desc: '【幽魂魅影套装】萦绕深渊紫焰、暴击致命的魔刃。',
+    desc: '【夜魇幽影套装】萦绕深渊紫焰、暴击致命的魔刃。',
   },
   {
     templateId: 'epic_youhun_armor',
-    name: '幽魂魅影·夜幕长袍',
+    name: '夜魇幽影·夜幕长袍',
     slot: 'armor',
     rarity: 'epic',
     setId: 'youhun',
@@ -305,11 +305,11 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 310,
     baseMp: 110,
     baseCrit: 0.07,
-    desc: '【幽魂魅影套装】以黑暗吞噬伤害的深渊轻甲。',
+    desc: '【夜魇幽影套装】以黑暗吞噬伤害的深渊轻甲。',
   },
   {
     templateId: 'epic_youhun_acc',
-    name: '幽魂魅影·魂殇指环',
+    name: '夜魇幽影·魂殇指环',
     slot: 'accessory',
     rarity: 'epic',
     setId: 'youhun',
@@ -317,13 +317,13 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 90,
     baseMp: 95,
     baseCrit: 0.12,
-    desc: '【幽魂魅影套装】放大暗影穿甲与背击爆发的秘戒。',
+    desc: '【夜魇幽影套装】放大暗影穿甲与背击爆发的秘戒。',
   },
 
-  // --- Epic Set 3: 天御之灾 (tianyu) ---
+  // --- Epic Set 3: 天穹灾厄 (tianyu) ---
   {
     templateId: 'epic_tianyu_weapon',
-    name: '天御之灾·苍穹神兵',
+    name: '天穹灾厄·苍穹神兵',
     slot: 'weapon',
     rarity: 'epic',
     setId: 'tianyu',
@@ -331,11 +331,11 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 85,
     baseMp: 60,
     baseCrit: 0.11,
-    desc: '【天御之灾套装】引动雷电、寒霜与烈焰天劫的神兵。',
+    desc: '【天穹灾厄套装】引动雷电、寒霜与烈焰天劫的神兵。',
   },
   {
     templateId: 'epic_tianyu_armor',
-    name: '天御之灾·雷霆法衣',
+    name: '天穹灾厄·雷霆法衣',
     slot: 'armor',
     rarity: 'epic',
     setId: 'tianyu',
@@ -343,11 +343,11 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 340,
     baseMp: 90,
     baseCrit: 0.05,
-    desc: '【天御之灾套装】铭刻四象自然符文的战衣。',
+    desc: '【天穹灾厄套装】铭刻四象自然符文的战衣。',
   },
   {
     templateId: 'epic_tianyu_acc',
-    name: '天御之灾·天劫之眼',
+    name: '天穹灾厄·天劫之眼',
     slot: 'accessory',
     rarity: 'epic',
     setId: 'tianyu',
@@ -355,7 +355,7 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseHp: 110,
     baseMp: 85,
     baseCrit: 0.1,
-    desc: '【天御之灾套装】共鸣所有元素反应的天界秘宝。',
+    desc: '【天穹灾厄套装】共鸣所有元素反应的天界秘宝。',
   },
 
   // --- Mythic (太初神话) ---

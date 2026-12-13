@@ -6,16 +6,66 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="format-detection" content="telephone=no" />
     <meta name="theme-color" content="#09080e" />
-    <title>NDNF · 深渊契约：破晓回响</title>
+    <meta name="description" content="深渊契约：破晓回响 · 2.5D 横版动作 × Roguelike 网页游戏，手机电脑打开即玩。" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <title>深渊契约：破晓回响</title>
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23120e1c'/%3E%3Cpath d='M32 8L48 32L32 56L16 32Z' fill='%23b46bff' stroke='%23ffb038' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23ff3b56'/%3E%3C/svg%3E"
     />
+    <style>
+      /* Boot screen: inline so it paints before the JS bundle and images download */
+      #boot-screen {
+        position: fixed;
+        top: 0; right: 0; bottom: 0; left: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at 50% 35%, #191326 0%, #07060b 75%);
+        color: #f5efe6;
+        font-family: 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+        text-align: center;
+        padding: 24px;
+        transition: opacity 0.35s ease;
+      }
+      #boot-screen > * { margin: 7px 0; }
+      #boot-screen.is-done { opacity: 0; pointer-events: none; }
+      #boot-screen .boot-logo { font-size: 28px; font-weight: 900; letter-spacing: 4px; color: #ffe6aa; }
+      #boot-screen .boot-sub { font-size: 13px; color: #b5adc4; }
+      #boot-screen .boot-track { width: 320px; max-width: 70vw; height: 8px; border-radius: 6px; background: #2a2438; overflow: hidden; border: 1px solid #493822; }
+      #boot-screen .boot-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #b46bff, #ffb038); transition: width 0.2s ease; }
+      #boot-screen .boot-msg { font-size: 12px; color: #7a728c; min-height: 16px; max-width: 420px; line-height: 1.6; }
+      #boot-screen button { margin-top: 6px; padding: 10px 22px; border-radius: 8px; border: 1px solid #d9a74a; background: #2a2016; color: #ffe6aa; font-size: 14px; }
+    </style>
   </head>
   <body>
+    <div id="boot-screen" role="status" aria-live="polite">
+      <div class="boot-logo">深渊契约</div>
+      <div class="boot-sub">破晓回响 · 正在唤醒深渊……</div>
+      <div class="boot-track"><div class="boot-fill" id="boot-fill"></div></div>
+      <div class="boot-msg" id="boot-msg">首次加载约 3MB，之后会使用浏览器缓存</div>
+    </div>
     <div id="app"></div>
+    <script nomodule>
+      document.getElementById('boot-msg').innerHTML =
+        '当前浏览器版本过旧，无法运行本游戏。<br/>请升级系统浏览器，或改用 Chrome / Safari / Edge 最新版打开。';
+    </script>
+    <script>
+      // If the game has not booted after 20s (very slow network, blocked script, or an old
+      // browser that failed to parse the bundle), show a friendly message with a retry button.
+      setTimeout(function () {
+        if (window.__ABYSS_BOOTED__) return;
+        var msg = document.getElementById('boot-msg');
+        if (!msg) return;
+        msg.innerHTML =
+          '加载时间较长：可能是网络较慢，或浏览器版本过旧。<br/>可以稍等片刻，或点击下方按钮重试；仍不行请换用 Chrome / Safari 最新版。<br/><button type="button" onclick="location.reload()">重新加载</button>';
+      }, 20000);
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

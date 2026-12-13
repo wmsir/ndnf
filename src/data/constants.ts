@@ -39,7 +39,7 @@ export const MAX_VFX_EVENTS = 64;
 // ----------------------------------------------------------------------------
 
 export const SAVE_STORAGE_KEY = 'abyss_covenant_v1';
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 export const MAX_INVENTORY_SIZE = 60;
 export const ACT_COUNT = 3;
 export const LAYERS_PER_ACT = 6;
@@ -49,6 +49,8 @@ export const EXTRACT_CONFIG = {
   endlessHpScalePerDepth: 0.38,
   endlessAtkScalePerDepth: 0.26,
   baseReviveCoins: 2,
+  /** Cap for the compounding extraction multiplier so endless dives cannot break the economy */
+  maxMultiplier: 12,
 } as const;
 
 // ----------------------------------------------------------------------------
@@ -198,9 +200,9 @@ export const RARITY_META: Record<
 };
 
 export const SET_META: Record<SetId, { name: string; color: string }> = {
-  mazhan: { name: '魔战无双', color: '#ff9d3b' },
-  youhun: { name: '幽魂魅影', color: '#b46bff' },
-  tianyu: { name: '天御之灾', color: '#4fd2ff' },
+  mazhan: { name: '战魂不灭', color: '#ff9d3b' },
+  youhun: { name: '夜魇幽影', color: '#b46bff' },
+  tianyu: { name: '天穹灾厄', color: '#4fd2ff' },
 };
 
 export const FORGE_CONFIG = {
@@ -308,5 +310,7 @@ export function createDefaultBoonMods(): BoonCombatMods {
       youhun: 0,
       tianyu: 0,
     },
+
+    elementDmgPct: { blood: 0, thunder: 0, frost: 0, void: 0 },
   };
 }

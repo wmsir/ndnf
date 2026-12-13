@@ -68,7 +68,7 @@ export const TALENT_NODES: TalentNode[] = [
   },
   {
     id: 'talent_forge_mastery',
-    name: '赫顿铁匠魂',
+    name: '破晓铁匠魂',
     icon: '🔨',
     maxRank: 4,
     baseCost: 18,

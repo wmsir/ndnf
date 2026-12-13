@@ -2,7 +2,7 @@ import {
   COMBO_RANK_THRESHOLDS,
   ELEMENT_META,
 } from '../data/constants.ts';
-import { MOVES } from '../data/classes.ts';
+import { CLASSES, MOVES } from '../data/classes.ts';
 import { ENEMY_MOVES } from '../data/enemies.ts';
 import type {
   Actor,
@@ -136,8 +136,28 @@ export function applyPullForce(
 }
 
 /**
- * Resolves a single hit from attacker to defender with DNF + Hades modifiers.
+ * Resolves a single hit from attacker to defender with crit / counter / back-attack and boon modifiers.
  */
+let moveElementCache: Map<string, ElementTag> | null = null;
+
+/** Element of a player move: skills use their slot's element, basic attacks the class's main element. */
+export function getPlayerMoveElement(moveId: string): ElementTag | null {
+  if (!moveElementCache) {
+    moveElementCache = new Map();
+    for (const cls of Object.values(CLASSES)) {
+      for (const sk of cls.skills) {
+        if (sk.elementHint) moveElementCache.set(sk.moveId, sk.elementHint);
+      }
+    }
+  }
+  const hit = moveElementCache.get(moveId);
+  if (hit) return hit;
+  if (moveId.startsWith('bsk_')) return 'blood';
+  if (moveId.startsWith('bm_')) return 'thunder';
+  if (moveId.startsWith('ele_')) return 'frost';
+  return null;
+}
+
 export function resolveAttackHit(
   ctx: CombatContext,
   attacker: Actor,
@@ -170,6 +190,10 @@ export function resolveAttackHit(
   let dmgMult = overrideDmgMult ?? move.dmgMult;
   if (isPlayerAttack && (move.kind === 'skill' || move.kind === 'awakening')) {
     dmgMult *= 1 + mods.skillDmgPct;
+  }
+  if (isPlayerAttack && mods.elementDmgPct) {
+    const el = getPlayerMoveElement(move.id);
+    if (el) dmgMult *= 1 + (mods.elementDmgPct[el] ?? 0);
   }
 
   // Juggle scaling for airborne targets
@@ -355,7 +379,7 @@ export function resolveAttackHit(
       );
     }
 
-    // 5. Epic Set Tianyu (天御之灾) meteor/elemental proc
+    // 5. Epic Set Tianyu (天穹灾厄) meteor/elemental proc
     const tianyuPieces = mods.activeSets.tianyu ?? 0;
     if (tianyuPieces >= 2) {
       const tianyuChance = tianyuPieces >= 3 ? 0.38 : 0.22;
@@ -364,7 +388,7 @@ export function resolveAttackHit(
       }
     }
 
-    // 6. Epic Set Mazhan (魔战无双) 3pc shockwave on skill
+    // 6. Epic Set Mazhan (战魂不灭) 3pc shockwave on skill
     if ((mods.activeSets.mazhan ?? 0) >= 3 && move.kind === 'skill' && ctx.rng() < 0.45) {
       ctx.emitVfx({
         kind: 'slash',

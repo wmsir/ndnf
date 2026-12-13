@@ -22,19 +22,20 @@ import {
 } from '../data/talents.ts';
 import { getDailyDateString } from '../systems/map.ts';
 import { getForgePreview, getSalvageSoulsValue, getWeaponAuraTier } from '../systems/loot-forge.ts';
-import { getEquippedItems } from '../systems/meta-save.ts';
+import { getActiveEquippedItems, isItemUsableByClass } from '../systems/meta-save.ts';
+import { renderStoreTab, wireStoreTab, type StoreHandlers, type StoreView } from './store-ui.ts';
 import { getAchievementProgress } from '../systems/achievements.ts';
 import { assets } from '../render/assets.ts';
 import { ICON_CRYSTAL, ICON_GOLD, ICON_HP_POT, ICON_SOUL } from './icons.ts';
 
-export type HubTabId = 'expedition' | 'forge' | 'armory' | 'talents' | 'achievements';
+export type HubTabId = 'expedition' | 'forge' | 'armory' | 'talents' | 'achievements' | 'store';
 
 function esc(s: string): string {
   return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function renderGlyph(icon: string): string {
@@ -47,12 +48,16 @@ export interface TitleScreenHandlers {
   onEnterHub: () => void;
   onQuickDaily: () => void;
   onToggleAudio: () => void;
+  onOpenSettings: () => void;
+  /** Present when an unfinished run was saved on this device. */
+  onResumeRun?: () => void;
 }
 
 export function mountTitleScreen(
   container: HTMLElement,
   save: SaveData,
   handlers: TitleScreenHandlers,
+  resumeLabel: string | null = null,
 ): void {
   const titleBg =
     assets.getUrl('title-bg') || './assets/backgrounds/title-bg.png';
@@ -64,22 +69,26 @@ export function mountTitleScreen(
       <div class="title-scrim"></div>
       <div class="title-topbar">
         <div style="display:flex;gap:8px;align-items:center">
-          <span class="badge-pill">VER 1.0 COMMERCIAL EDITION</span>
+          <span class="badge-pill">VER 1.1</span>
           <span class="badge-pill">已通关 ${save.stats.runsCleared} 次 · 无尽最高 ${save.stats.endlessBestDepth} 层</span>
         </div>
-        <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="title-audio-btn" type="button">
-          ${save.audioMode === 'flow' ? '🎵 Flow Music' : '🎹 Synth'}
-        </button>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="title-audio-btn" type="button">
+            ${save.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
+          </button>
+          <button class="iron-btn" id="title-settings-btn" type="button">⚙️ 设置</button>
+        </div>
       </div>
 
       <div class="title-center">
-        <div class="title-eyebrow">NDNF · DNF × HADES ROGUELIKE ACTION</div>
-        <h1 class="title-logo">NDNF · 深渊契约</h1>
+        <div class="title-eyebrow">2.5D ROGUELIKE ACTION · 破晓回响</div>
+        <h1 class="title-logo">深渊契约</h1>
         <p class="title-subtitle">
-          三大职业连招 × 20 枚元素祝福与双神协同 × +12 铁匠强化光效 × 深渊派对柱与无尽撤离抉择
+          三大职业连招 × 20 枚元素祝福与双生协同 × +12 铁匠强化光效 × 深渊狂宴柱与无尽撤离抉择
         </p>
         <div class="title-actions">
-          <button class="bronze-btn primary" id="title-enter-hub-btn" type="button">⚔️ 踏入艾尔文城镇</button>
+          ${resumeLabel && handlers.onResumeRun ? `<button class="bronze-btn primary" id="title-resume-btn" type="button">▶ 继续上次探索 · ${esc(resumeLabel)}</button>` : ''}
+          <button class="bronze-btn ${resumeLabel ? '' : 'primary'}" id="title-enter-hub-btn" type="button">⚔️ 进入破晓营地</button>
           <button class="bronze-btn violet" id="title-daily-btn" type="button">
             📅 每日深渊挑战 ${dailyDone ? '(今日已通关 ✓)' : ''}
           </button>
@@ -87,7 +96,7 @@ export function mountTitleScreen(
       </div>
 
       <div class="title-footer">
-        <span>快捷键：WASD 移动 · J 普攻 · K 跳跃 · Shift/L 闪避 · 1~5/A~G 技能 · Q/E 药水</span>
+        <span>快捷键：WASD 移动 · J 普攻 · K 跳跃 · Shift/L 闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
         <span>${ICON_GOLD} ${save.gold} · ${ICON_CRYSTAL} ${save.abyssCrystals} · ${ICON_SOUL} ${save.abyssSouls}</span>
       </div>
     </div>
@@ -96,6 +105,9 @@ export function mountTitleScreen(
   container.querySelector('#title-enter-hub-btn')?.addEventListener('click', handlers.onEnterHub);
   container.querySelector('#title-daily-btn')?.addEventListener('click', handlers.onQuickDaily);
   container.querySelector('#title-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
+  container.querySelector('#title-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  const resume = handlers.onResumeRun;
+  if (resume) container.querySelector('#title-resume-btn')?.addEventListener('click', resume);
 }
 
 export interface HubStateView {
@@ -105,6 +117,7 @@ export interface HubStateView {
   selectedForgeUid: string | null;
   lastForgeOutcome: ForgeOutcome | null;
   selectedTalentId: string;
+  store: StoreView;
 }
 
 export interface HubHandlers {
@@ -123,6 +136,8 @@ export interface HubHandlers {
   onClaimAllAchievements: () => void;
   onToggleAudio: () => void;
   onBackToTitle: () => void;
+  onOpenSettings: () => void;
+  store: StoreHandlers;
 }
 
 const SLOT_LABEL: Record<EquipSlot, string> = {
@@ -138,7 +153,7 @@ export function mountHubScreen(
 ): void {
   const { save } = view;
   const hubBg = assets.getUrl('bg-hub') || './assets/backgrounds/bg-hub.png';
-  const equippedItems = getEquippedItems(save);
+  const equippedItems = getActiveEquippedItems(save, save.selectedClass);
   const eqBonuses = computeEquipmentBonuses(equippedItems);
   const talentBonuses = computeTalentBonuses(save.talents);
   const achList = getAchievementProgress(save);
@@ -153,6 +168,7 @@ export function mountHubScreen(
       id: 'achievements',
       label: `🏆 成就图鉴${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
     },
+    { id: 'store', label: `🛍️ 商城·衣橱${view.store.daily.claimedToday ? '' : ' (1)'}` },
   ];
 
   const tabsHtml = tabs
@@ -307,9 +323,9 @@ export function mountHubScreen(
               ? `
             <div style="display:flex;flex-direction:column;gap:12px;">
               <div style="display:flex;justify-content:space-between;align-items:center;">
-                <div style="font-size:18px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🔨 赫顿铁匠强化炉</div>
+                <div style="font-size:18px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🔨 破晓铁匠强化炉</div>
                 <span class="badge-pill" style="border-color:${auraTier > 0 ? auraColor : '#4a415f'};color:${auraTier > 0 ? auraColor : '#b5adc4'}">
-                  ${auraTier === 12 ? '狱血红芒 +12' : auraTier === 10 ? '璀璨金光 +10' : auraTier === 7 ? '苍穹蓝光 +7' : '未激活光效 (+7解锁)'}
+                  ${auraTier === 12 ? '赤渊红芒 +12' : auraTier === 10 ? '璀璨金光 +10' : auraTier === 7 ? '苍穹蓝光 +7' : '未激活光效 (+7解锁)'}
                 </span>
               </div>
 
@@ -400,6 +416,8 @@ export function mountHubScreen(
     const invGrid = save.inventory
       .map((item) => {
         const isEquipped = save.equipped[item.slot] === item.uid;
+        const usable = isItemUsableByClass(item, save.selectedClass);
+        const restrictName = item.classRestriction ? CLASSES[item.classRestriction].name : '';
         const rMeta = RARITY_META[item.rarity];
         const affixesText = item.affixes
           .map((a) => `${a.label}+${a.isPercent ? Math.round(a.value * 100) + '%' : a.value}`)
@@ -410,11 +428,11 @@ export function mountHubScreen(
               <span style="font-size:13px;font-weight:800;color:${rMeta.color}">+${item.enhanceLevel} ${esc(item.name)}</span>
               <span class="badge-pill" style="font-size:10px">${SLOT_LABEL[item.slot]}</span>
             </div>
-            <div style="font-size:11px;color:#cfc7de">ATK+${item.baseAtk} HP+${item.baseHp} ${item.setId ? `· ${SET_META[item.setId].name}` : ''}</div>
+            <div style="font-size:11px;color:#cfc7de">ATK+${item.baseAtk} HP+${item.baseHp} ${item.setId ? `· ${SET_META[item.setId].name}` : ''}${restrictName ? ` · <span style="color:${usable ? '#8effb5' : '#ff8ea0'}">${esc(restrictName)}专用</span>` : ''}</div>
             <div style="font-size:11px;color:var(--text-secondary);min-height:16px">${affixesText || esc(item.desc)}</div>
             <div style="display:flex;gap:6px;margin-top:4px;">
-              <button class="bronze-btn ${isEquipped ? '' : 'primary'}" data-equip-uid="${item.uid}" ${isEquipped ? 'disabled' : ''} style="flex:1;padding:4px 8px;font-size:11px" type="button">
-                ${isEquipped ? '已穿戴' : '穿戴'}
+              <button class="bronze-btn ${isEquipped ? '' : 'primary'}" data-equip-uid="${item.uid}" ${isEquipped || !usable ? 'disabled' : ''} style="flex:1;padding:4px 8px;font-size:11px" type="button">
+                ${isEquipped ? (usable ? '已穿戴' : '已穿戴（当前职业无效）') : usable ? '穿戴' : '职业不符'}
               </button>
               <button class="iron-btn" data-salvage-uid="${item.uid}" ${isEquipped ? 'disabled' : ''} style="padding:4px 8px;font-size:11px;color:#8ce9ff" type="button">
                 分解 (+${getSalvageSoulsValue(item)}魂)
@@ -507,6 +525,8 @@ export function mountHubScreen(
         </div>
       </div>
     `;
+  } else if (view.activeTab === 'store') {
+    bodyHtml = renderStoreTab(view.store);
   } else {
     const cards = achList
       .map((a) => {
@@ -554,8 +574,9 @@ export function mountHubScreen(
           <span class="res-chip" title="深渊结晶">${ICON_CRYSTAL} ${save.abyssCrystals}</span>
           <span class="res-chip" title="深渊之魂">${ICON_SOUL} ${save.abyssSouls}</span>
           <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="hub-audio-btn" type="button">
-            ${save.audioMode === 'flow' ? '🎵 Flow Music' : '🎹 Synth'}
+            ${save.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
+          <button class="iron-btn" id="hub-settings-btn" type="button">⚙️</button>
           <button class="iron-btn" id="hub-title-btn" type="button">标题</button>
         </div>
       </div>
@@ -573,6 +594,8 @@ export function mountHubScreen(
 
   container.querySelector('#hub-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
   container.querySelector('#hub-title-btn')?.addEventListener('click', handlers.onBackToTitle);
+  container.querySelector('#hub-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  if (view.activeTab === 'store') wireStoreTab(container, view.store, handlers.store);
 
   container.querySelectorAll<HTMLElement>('[data-class-id]').forEach((el) => {
     el.addEventListener('click', () => {
