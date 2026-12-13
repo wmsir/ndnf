@@ -2,6 +2,7 @@ import './styles.css';
 import type {
   ActiveRunState,
   BoonCombatMods,
+  ChallengeKind,
   ClassId,
   CombatRoomClearPayload,
   DifficultyId,
@@ -69,6 +70,22 @@ import { FpsSampler, LOW_QUALITY_SCALE, renderQuality, setLowQuality } from './r
 import { mountConfirmModal, mountPauseModal, mountSettingsModal } from './ui/settings-ui.ts';
 import type { StoreView } from './ui/store-ui.ts';
 import {
+  STREAK_CAP,
+  getDailyModifier,
+  getDailySupply,
+  nextLoginStreak,
+} from './systems/daily-modifiers.ts';
+import {
+  CHALLENGES,
+  advanceChallenge,
+  applyChallengeResult,
+  createChallengeRun,
+  formatSeconds,
+  getStagePlan,
+} from './systems/challenge.ts';
+import { TutorialTracker } from './systems/tutorial.ts';
+import { mountChallengeResultModal } from './ui/challenge-ui.ts';
+import {
   claimAchievementReward,
   claimAllAchievements,
   evaluateAchievements,
@@ -100,7 +117,8 @@ import {
   detectTouchLayout,
 } from './ui/touch-controls.ts';
 
-const DAILY_SUPPLY = { gold: 120, crystals: 5 } as const;
+
+type BoonOrigin = 'combat' | 'altar' | 'endless' | 'challenge';
 
 class AbyssApp {
   private appRoot: HTMLElement;
@@ -131,7 +149,8 @@ class AbyssApp {
   private victoryCards: RewardCard[] = [];
   private victoryFlipsLeft = 2;
   private gameOverReason = '';
-  private boonOrigin: 'combat' | 'altar' | 'endless' = 'combat';
+  private boonOrigin: BoonOrigin = 'combat';
+  private tutorial: TutorialTracker | null = null;
 
   private keyInput: InputState = {
     left: false,
@@ -393,6 +412,12 @@ class AbyssApp {
       this.renderWorldFrame(this.world);
       const snap = this.world.getSnapshot('combat');
       this.hud?.update(snap);
+      this.hud?.setChallengeText(this.challengeHudText());
+      if (this.tutorial) {
+        const step = this.tutorial.update(this.world, effectiveInput, dt);
+        if (step === 'done') this.finishTutorial(false);
+        else this.hud?.setTutorial(step);
+      }
       this.touchControls?.update(snap);
       this.sampleFps(dt);
     } else if (this.world && (this.paused || this.scene === 'boon_draft' || this.scene === 'extract_decision' || this.scene === 'gameover')) {
@@ -490,6 +515,7 @@ class AbyssApp {
           audioMode: this.audio.getMode(),
           storagePersisted: this.storagePersisted,
           allowSaveTransfer: !inRun,
+          haptics: this.save.settings.haptics,
         },
         {
           onQuality: (q) => {
@@ -505,6 +531,13 @@ class AbyssApp {
           },
           onToggleAudioMode: () => {
             this.toggleAudioMode();
+            render();
+          },
+          onToggleHaptics: () => {
+            const haptics = !this.save.settings.haptics;
+            this.save = { ...this.save, settings: { ...this.save.settings, haptics } };
+            this.persist();
+            if (haptics) this.vibrate(30);
             render();
           },
           onExportSave: () => exportSaveCode(this.save),
@@ -575,12 +608,7 @@ class AbyssApp {
       redeemMessage: this.redeemMessage,
       storeUrl: monetizationConfig.storeUrl,
       onlineChannels: getOnlinePaymentProviders().map((p) => ({ channel: p.channel, label: p.label })),
-      daily: {
-        claimedToday: this.save.perks.dailySupplyDate === getDailyDateString(),
-        gold: DAILY_SUPPLY.gold,
-        crystals: DAILY_SUPPLY.crystals,
-        doubleMode: this.rewardedMode(),
-      },
+      daily: this.buildDailySupplyView(),
     };
   }
 
@@ -621,6 +649,22 @@ class AbyssApp {
     if (this.scene === 'hub') this.renderHub();
   }
 
+  private buildDailySupplyView(): StoreView['daily'] {
+    const today = getDailyDateString();
+    const claimedToday = this.save.perks.dailySupplyDate === today;
+    const streak = claimedToday
+      ? Math.max(1, this.save.perks.loginStreak)
+      : nextLoginStreak(this.save.perks.dailySupplyDate, today, this.save.perks.loginStreak);
+    const supply = getDailySupply(streak);
+    return {
+      claimedToday,
+      gold: supply.gold,
+      crystals: supply.crystals,
+      streak: Math.min(STREAK_CAP, streak),
+      doubleMode: this.rewardedMode(),
+    };
+  }
+
   private async claimDailySupply(double: boolean): Promise<void> {
     const today = getDailyDateString();
     if (this.save.perks.dailySupplyDate === today) return;
@@ -634,15 +678,22 @@ class AbyssApp {
       }
     }
     if (this.save.perks.dailySupplyDate === today) return;
+    const streak = nextLoginStreak(this.save.perks.dailySupplyDate, today, this.save.perks.loginStreak);
+    const supply = getDailySupply(streak);
     this.save = {
       ...this.save,
-      gold: this.save.gold + DAILY_SUPPLY.gold * mult,
-      abyssCrystals: this.save.abyssCrystals + DAILY_SUPPLY.crystals * mult,
-      perks: { ...this.save.perks, dailySupplyDate: today },
+      gold: this.save.gold + supply.gold * mult,
+      abyssCrystals: this.save.abyssCrystals + supply.crystals * mult,
+      perks: { ...this.save.perks, dailySupplyDate: today, loginStreak: streak },
+      stats: { ...this.save.stats, bestLoginStreak: Math.max(this.save.stats.bestLoginStreak, streak) },
     };
+    this.save = evaluateAchievements(this.save).save;
     this.persist();
     this.audio.playSfx('boon_pick');
-    this.showToast(`领取每日补给：+${DAILY_SUPPLY.gold * mult} 金币、+${DAILY_SUPPLY.crystals * mult} 结晶`, 'boon');
+    this.showToast(
+      `连续第 ${Math.min(STREAK_CAP, streak)} 天补给：+${supply.gold * mult} 金币、+${supply.crystals * mult} 结晶`,
+      'boon',
+    );
     if (this.scene === 'hub') this.renderHub();
   }
 
@@ -827,6 +878,10 @@ class AbyssApp {
         onStartRun: () => {
           this.audio.unlock();
           this.confirmDiscardPendingRun(() => this.startNewRun());
+        },
+        onStartChallenge: (kind) => {
+          this.audio.unlock();
+          this.startChallenge(kind);
         },
         onSelectForgeItem: (uid) => {
           this.selectedForgeUid = uid;
@@ -1258,6 +1313,8 @@ class AbyssApp {
     layer: number;
     bgKey?: string;
     endlessDepth?: number;
+    seed?: number;
+    bossPair?: boolean;
   }): void {
     if (!this.run) return;
     this.scene = 'combat';
@@ -1280,6 +1337,9 @@ class AbyssApp {
       endlessDepth: opts.endlessDepth ?? this.run.endlessDepth,
       bgKey: opts.bgKey,
       isDaily: this.run.isDaily,
+      seed: opts.seed,
+      bossPair: opts.bossPair,
+      modifier: this.run.isDaily ? this.currentDailyModifier().room : undefined,
       mods,
       playerBonuses: bonuses,
       initialHpRatio: this.run.hpRatio,
@@ -1298,8 +1358,12 @@ class AbyssApp {
         onAwakeningCutIn: (_cls, moveName) => {
           this.hud?.triggerCutIn(moveName);
         },
+        onPlayerHurt: (heavy) => this.vibrate(heavy ? 40 : 18),
       },
     });
+    this.tutorial = this.save.tutorial.combatDone || this.run.challenge
+      ? null
+      : new TutorialTracker(this.touchLayoutActive());
 
     const classDef = getClassDef(this.run.classId);
     this.hud = new CombatHudView(this.uiLayer, classDef, {
@@ -1313,6 +1377,7 @@ class AbyssApp {
       onToggleAudio: this.toggleAudioMode,
       onPause: () => this.openPauseMenu(),
       onToggleFullscreen: this.toggleFullscreen,
+      onSkipTutorial: () => this.finishTutorial(true),
     });
 
     this.touchControls = new TouchControlsView(this.touchDeck, classDef, {
@@ -1344,11 +1409,14 @@ class AbyssApp {
       const diff = DIFFICULTIES[this.run.difficultyId] ?? DIFFICULTIES.normal;
       const tal = computeTalentBonuses(this.save.talents);
       const mult = this.run.extractionMult;
-      this.run.gold += Math.round(payload.goldEarned * diff.goldMult * (1 + tal.goldMult));
-      this.run.crystalsEarned += Math.round(
-        payload.crystalsEarned * diff.crystalMult * (1 + tal.crystalMult) * mult,
+      const daily = this.run.isDaily ? this.currentDailyModifier().rewards : null;
+      this.run.gold += Math.round(
+        payload.goldEarned * diff.goldMult * (1 + tal.goldMult) * (daily?.goldMult ?? 1),
       );
-      this.run.soulsEarned += Math.round(payload.soulsEarned * mult);
+      this.run.crystalsEarned += Math.round(
+        payload.crystalsEarned * diff.crystalMult * (1 + tal.crystalMult) * mult * (daily?.crystalMult ?? 1),
+      );
+      this.run.soulsEarned += Math.round(payload.soulsEarned * mult * (daily?.soulMult ?? 1));
       this.run.itemsLooted.push(...payload.itemsLooted);
       this.run.kills += payload.kills;
       this.run.elitesKilled += payload.elitesKilled;
@@ -1363,6 +1431,13 @@ class AbyssApp {
   private handleRoomCleared(payload: CombatRoomClearPayload, isBoss: boolean): void {
     if (!this.run) return;
     this.syncRunFromWorld(payload);
+    if (isBoss) this.vibrate([30, 40, 60]);
+
+    if (this.run.challenge) {
+      if (isBoss) this.run.bossesKilled += 1;
+      this.handleChallengeStageCleared();
+      return;
+    }
 
     if (this.world?.roomMode === 'endless_abyss') {
       // Endless floors have no star-map node to return to: pick a boon, then the
@@ -1387,7 +1462,7 @@ class AbyssApp {
   // Boon Draft, Extract Decision, Victory Cards & Game Over
   // --------------------------------------------------------------------------
 
-  private openBoonDraft(origin: 'combat' | 'altar' | 'endless', excludeIds: string[] = []): void {
+  private openBoonDraft(origin: BoonOrigin, excludeIds: string[] = []): void {
     if (!this.run) return;
     this.scene = 'boon_draft';
     this.resetAllInputs();
@@ -1446,7 +1521,159 @@ class AbyssApp {
 
   private afterBoonDraft(): void {
     if (this.boonOrigin === 'endless') this.openExtractDecision();
+    else if (this.boonOrigin === 'challenge') this.startChallengeStage();
     else this.enterMap();
+  }
+
+  // --------------------------------------------------------------------------
+  // Challenge modes (Boss Rush / Time Trial)
+  // --------------------------------------------------------------------------
+
+  private currentDailyModifier() {
+    return getDailyModifier(this.run?.map.dailyDate ?? getDailyDateString());
+  }
+
+  private startChallenge(kind: ChallengeKind): void {
+    this.confirmDiscardPendingRun(() => {
+      clearRunSnapshot();
+      const talents = computeTalentBonuses(this.save.talents);
+      const potionMax = 3 + talents.potionMaxBonus;
+      this.save = {
+        ...this.save,
+        stats: { ...this.save.stats, runsStarted: this.save.stats.runsStarted + 1 },
+      };
+      this.persist();
+      this.run = {
+        map: generateRunMap({ seed: 1 }),
+        classId: this.save.selectedClass,
+        // Fixed difficulty so best times compare fairly between players.
+        difficultyId: 'normal',
+        isDaily: false,
+        hpRatio: 1,
+        mpRatio: 1,
+        awakeningCharge: 35,
+        potions: { hp: potionMax, mp: potionMax },
+        potionMax,
+        rerollsLeft: 1 + talents.rerolls,
+        // No revives in challenges: times and clears stay comparable.
+        reviveCoins: 0,
+        adReviveUsed: true,
+        gold: 0,
+        crystalsEarned: 0,
+        soulsEarned: 0,
+        itemsLooted: [],
+        boonIds: [],
+        duoIds: [],
+        campBonusAtkPct: 0,
+        endlessDepth: 0,
+        extractionMult: 1,
+        kills: 0,
+        elitesKilled: 0,
+        bossesKilled: 0,
+        pillarsCleared: 0,
+        treasureGoblinsKilled: 0,
+        maxCombo: 0,
+        duosTriggered: 0,
+        challenge: createChallengeRun(kind),
+      };
+      this.startChallengeStage();
+    });
+  }
+
+  private startChallengeStage(): void {
+    const ch = this.run?.challenge;
+    if (!this.run || !ch) return;
+    const plan = getStagePlan(ch);
+    if (!plan) {
+      this.finishChallenge();
+      return;
+    }
+    const def = CHALLENGES[ch.kind];
+    this.startCombatRoom({
+      roomMode: plan.roomMode,
+      act: plan.act,
+      layer: plan.layer,
+      bgKey: plan.bgKey,
+      seed: plan.seed,
+      bossPair: plan.bossPair,
+    });
+    this.showToast(`${def.name} · 第 ${ch.stage + 1}/${ch.stages} 关`, 'epic');
+  }
+
+  private handleChallengeStageCleared(): void {
+    const ch = this.run?.challenge;
+    if (!this.run || !ch || !this.world) return;
+    const def = CHALLENGES[ch.kind];
+    const res = advanceChallenge(ch, this.world.runTime);
+    this.run.challenge = res.state;
+    if (res.finished) {
+      this.finishChallenge();
+      return;
+    }
+    if (def.healBetween > 0) {
+      this.run.hpRatio = Math.min(1, this.run.hpRatio + def.healBetween);
+    }
+    this.showToast(`第 ${ch.stage + 1} 关完成 · 累计 ${formatSeconds(res.state.elapsed)}`, 'boon');
+    if (def.boonBetween) this.openBoonDraft('challenge');
+    else this.startChallengeStage();
+  }
+
+  private finishChallenge(): void {
+    const run = this.run;
+    const ch = run?.challenge;
+    if (!run || !ch) return;
+    const classId = run.classId;
+    const kind = ch.kind;
+    const seconds = ch.elapsed;
+    this.scene = 'victory_cards';
+    this.resetAllInputs();
+    this.syncViewportMode();
+    this.commitRunToSave(true);
+    const applied = applyChallengeResult(this.save, kind, classId, seconds, getDailyDateString());
+    this.save = evaluateAchievements(applied.save).save;
+    this.persist();
+    this.audio.playSfx('epic_fanfare');
+    mountChallengeResultModal(this.modalLayer, {
+      result: applied.result,
+      def: CHALLENGES[kind],
+      className: getClassDef(classId).name,
+      onDone: () => this.enterHub(),
+      onRetry: () => this.startChallenge(kind),
+    });
+  }
+
+  private challengeHudText(): string | null {
+    const ch = this.run?.challenge;
+    if (!ch || !this.world) return null;
+    const total = ch.elapsed + this.world.runTime;
+    return `${CHALLENGES[ch.kind].icon} ${ch.stage + 1}/${ch.stages} · ${formatSeconds(total)}`;
+  }
+
+  // --------------------------------------------------------------------------
+  // First-run tutorial & haptics
+  // --------------------------------------------------------------------------
+
+  private touchLayoutActive(): boolean {
+    return this.stageShell.classList.contains('touch-active');
+  }
+
+  private finishTutorial(skipped: boolean): void {
+    this.tutorial = null;
+    this.hud?.setTutorial(null);
+    if (this.save.tutorial.combatDone) return;
+    this.save = { ...this.save, tutorial: { combatDone: true } };
+    this.persist();
+    if (!skipped) this.showToast('引导完成！祝你在深渊里好运', 'boon');
+  }
+
+  private vibrate(pattern: number | number[]): void {
+    if (!this.save.settings.haptics) return;
+    if (!this.touchLayoutActive()) return;
+    try {
+      navigator.vibrate?.(pattern);
+    } catch {
+      /* unsupported */
+    }
   }
 
   private openExtractDecision(): void {
@@ -1674,7 +1901,8 @@ class AbyssApp {
       duosTriggered: this.run.duosTriggered,
       highestCombo: this.run.maxCombo,
       endlessDepth: this.run.endlessDepth,
-      cleared,
+      // Challenge clears are tracked separately and don't count as map clears.
+      cleared: cleared && !this.run.challenge,
       dailyClearedDate: dailyDate ?? null,
     });
 

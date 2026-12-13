@@ -50,6 +50,7 @@ export interface CombatHudHandlers {
   /** Opens the pause menu (resume / settings / abandon with confirm). */
   onPause: () => void;
   onToggleFullscreen?: () => void;
+  onSkipTutorial?: () => void;
 }
 
 export class CombatHudView {
@@ -103,7 +104,7 @@ export class CombatHudView {
       <div class="combat-hud" id="combat-hud-root">
         <div class="combat-hud-top">
           <div class="hud-player-box">
-            <img src="${esc(portraitUrl)}" alt="" style="width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" />
+            <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" />
             <div class="orb-pair">
               <div class="liquid-orb" title="生命值 HP">
                 <div class="liquid-orb-fill hp" id="hud-hp-fill" style="height:100%"></div>
@@ -146,6 +147,12 @@ export class CombatHudView {
         </div>
 
         <div class="hud-wave-banner ui-hidden" id="hud-wave-banner"></div>
+        <div class="hud-challenge-timer ui-hidden" id="hud-challenge"></div>
+        <div class="hud-tutorial ui-hidden" id="hud-tutorial">
+          <div class="hud-tutorial-step" id="hud-tutorial-step"></div>
+          <div class="hud-tutorial-text" id="hud-tutorial-text"></div>
+          <button class="iron-btn" id="hud-tutorial-skip" type="button">跳过引导</button>
+        </div>
 
         <div class="combat-hud-bottom">
           <div id="hud-bond-wrap" style="max-width:440px;pointer-events:auto;"></div>
@@ -172,7 +179,7 @@ export class CombatHudView {
 
         <div class="awakening-cutin ui-hidden" id="hud-cutin">
           <div class="awakening-cutin-strip">
-            <img src="${esc(portraitUrl)}" alt="" style="width:160px;height:160px;border-radius:12px;border:3px solid #ffe49e;object-fit:cover;box-shadow:0 0 30px rgba(255,215,100,0.6)" />
+            <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:160px;height:160px;border-radius:12px;border:3px solid #ffe49e;object-fit:cover;box-shadow:0 0 30px rgba(255,215,100,0.6)" />
             <div>
               <div style="font-size:14px;letter-spacing:0.28em;color:#fff2c6;font-weight:800">AWAKENING · 深渊觉醒奥义</div>
               <div id="hud-cutin-title" style="font-size:40px;font-weight:900;color:#ffffff;font-family:var(--font-display);text-shadow:0 4px 16px rgba(0,0,0,0.85)">${esc(this.classDef.skills[4]?.name ?? '觉醒奥义')}</div>
@@ -203,6 +210,37 @@ export class CombatHudView {
     this.root.querySelector('#hud-fullscreen-btn')?.addEventListener('click', () => {
       this.handlers.onToggleFullscreen?.();
     });
+    this.root.querySelector('#hud-tutorial-skip')?.addEventListener('click', () => {
+      this.handlers.onSkipTutorial?.();
+    });
+  }
+
+  /** Challenge-mode stopwatch / stage label; null hides it. */
+  setChallengeText(text: string | null): void {
+    const el = this.root.querySelector<HTMLElement>('#hud-challenge');
+    if (!el) return;
+    if (!text) {
+      el.classList.add('ui-hidden');
+      return;
+    }
+    if (el.textContent !== text) el.textContent = text;
+    el.classList.remove('ui-hidden');
+  }
+
+  /** First-run guidance card; null hides it. */
+  setTutorial(step: { index: number; total: number; text: string } | null): void {
+    const box = this.root.querySelector<HTMLElement>('#hud-tutorial');
+    if (!box) return;
+    if (!step) {
+      box.classList.add('ui-hidden');
+      return;
+    }
+    const stepEl = this.root.querySelector<HTMLElement>('#hud-tutorial-step');
+    const textEl = this.root.querySelector<HTMLElement>('#hud-tutorial-text');
+    const label = `新手引导 ${step.index + 1}/${step.total}`;
+    if (stepEl && stepEl.textContent !== label) stepEl.textContent = label;
+    if (textEl && textEl.textContent !== step.text) textEl.textContent = step.text;
+    box.classList.remove('ui-hidden');
   }
 
   update(snap: GameSnapshot): void {

@@ -21,6 +21,9 @@ import {
   TALENT_NODES,
 } from '../data/talents.ts';
 import { getDailyDateString } from '../systems/map.ts';
+import { getDailyModifier } from '../systems/daily-modifiers.ts';
+import { CHALLENGES, TRIAL_MEDALS, formatSeconds } from '../systems/challenge.ts';
+import type { ChallengeKind } from '../types.ts';
 import { getForgePreview, getSalvageSoulsValue, getWeaponAuraTier } from '../systems/loot-forge.ts';
 import { getActiveEquippedItems, isItemUsableByClass } from '../systems/meta-save.ts';
 import { renderStoreTab, wireStoreTab, type StoreHandlers, type StoreView } from './store-ui.ts';
@@ -126,6 +129,7 @@ export interface HubHandlers {
   onSelectDifficulty: (diffId: DifficultyId) => void;
   onToggleDaily: () => void;
   onStartRun: () => void;
+  onStartChallenge: (kind: ChallengeKind) => void;
   onSelectForgeItem: (uid: string) => void;
   onAttemptForge: (uid: string) => void;
   onEquipItem: (uid: string) => void;
@@ -181,7 +185,7 @@ export function mountHubScreen(
   let bodyHtml = '';
 
   if (view.activeTab === 'expedition') {
-    const classOrder: ClassId[] = ['berserker', 'blademaster', 'elementalist'];
+    const classOrder: ClassId[] = ['berserker', 'blademaster', 'elementalist', 'warden'];
     const classCards = classOrder
       .map((cid) => {
         const c = CLASSES[cid];
@@ -191,7 +195,7 @@ export function mountHubScreen(
         return `
           <div class="class-card ${isSel ? 'selected' : ''}" data-class-id="${cid}">
             <div class="class-portrait-wrap">
-              <img src="${esc(portraitUrl)}" alt="${esc(c.name)}" />
+              <img src="${esc(portraitUrl)}" alt="${esc(c.name)}"${c.portraitFilter ? ` style="filter:${esc(c.portraitFilter)}"` : ''} />
             </div>
             <div class="class-name-row">
               <span class="class-name">${esc(c.name)}</span>
@@ -232,6 +236,29 @@ export function mountHubScreen(
     const activeCls = CLASSES[save.selectedClass];
     const dailyDate = getDailyDateString();
     const dailyDone = save.dailyClearedDate === dailyDate;
+    const dailyMod = getDailyModifier(dailyDate);
+    const dailyRewardBits: string[] = [];
+    if (dailyMod.rewards.goldMult !== 1) dailyRewardBits.push(`金币 ×${dailyMod.rewards.goldMult}`);
+    if (dailyMod.rewards.crystalMult !== 1) dailyRewardBits.push(`结晶 ×${dailyMod.rewards.crystalMult}`);
+    if (dailyMod.rewards.soulMult !== 1) dailyRewardBits.push(`灵魂 ×${dailyMod.rewards.soulMult}`);
+
+    const medals = save.records.medals;
+    const medalIcons = TRIAL_MEDALS.filter((m) => medals.includes(`trial_${m.id}`))
+      .map((m) => ({ gold: '🥇', silver: '🥈', bronze: '🥉' })[m.id])
+      .join('');
+    const challengeCard = (kind: ChallengeKind) => {
+      const def = CHALLENGES[kind];
+      const best = (kind === 'boss_rush' ? save.records.bossRushBest : save.records.trialBest)[save.selectedClass];
+      const doneToday = medals.includes(`${kind}_day_${dailyDate}`);
+      return `
+        <button class="challenge-card" type="button" data-challenge="${kind}">
+          <div class="challenge-card-title">${def.icon} ${esc(def.name)}${kind === 'time_trial' && medalIcons ? ` <span>${medalIcons}</span>` : ''}</div>
+          <div style="font-size:11px;color:var(--text-secondary);text-align:left">${esc(def.desc)}</div>
+          <div style="font-size:11px;color:#ffe6aa;text-align:left">
+            ${esc(activeCls.name)} 最佳：${best !== undefined ? formatSeconds(best) : '未通关'}${doneToday ? ' · 今日已领首通奖励' : ` · 今日首通 +${def.firstClearBonusCrystals} 结晶`}
+          </div>
+        </button>`;
+    };
 
     bodyHtml = `
       <div class="expedition-grid">
@@ -249,6 +276,7 @@ export function mountHubScreen(
               <div>
                 <div style="font-size:13px;font-weight:800;color:#e5c8ff">📅 每日深渊挑战 (${dailyDate})</div>
                 <div style="font-size:11px;color:var(--text-secondary)">全服固定种子星图 · 首通额外奖励 +35 深渊结晶 ${dailyDone ? '· 今日已通关 ✓' : ''}</div>
+                <div class="daily-modifier-line">${dailyMod.icon} 今日词缀「${esc(dailyMod.name)}」：${esc(dailyMod.desc)}${dailyRewardBits.length ? ` · ${dailyRewardBits.join('、')}` : ''}</div>
               </div>
               <span class="badge-pill" style="border-color:${view.isDailySelected ? '#b46bff' : '#4a415f'}">${view.isDailySelected ? '已开启' : '未开启'}</span>
             </div>
@@ -257,6 +285,11 @@ export function mountHubScreen(
               <div style="font-weight:800;color:var(--gold)">出征战力预览 · ${esc(activeCls.name)}</div>
               <div>基础+装备+天赋 ATK: <strong>${activeCls.baseAtk + eqBonuses.flatAtk + talentBonuses.atk}</strong> · HP: <strong>${activeCls.maxHp + eqBonuses.flatHp + talentBonuses.hp}</strong></div>
               <div>武器强化光效: <strong>+${eqBonuses.weaponEnhanceLevel}</strong> · 初始复活币: <strong>${2 + talentBonuses.reviveCoins}</strong> · 重骰: <strong>${1 + talentBonuses.rerolls}</strong></div>
+            </div>
+
+            <div>
+              <div style="font-size:15px;font-weight:900;color:#ffe6aa;margin-bottom:6px">挑战模式 · 不消耗星图进度</div>
+              <div class="challenge-row">${challengeCard('boss_rush')}${challengeCard('time_trial')}</div>
             </div>
           </div>
 
@@ -613,6 +646,9 @@ export function mountHubScreen(
 
   container.querySelector('#hub-daily-toggle')?.addEventListener('click', handlers.onToggleDaily);
   container.querySelector('#hub-start-run-btn')?.addEventListener('click', handlers.onStartRun);
+  container.querySelectorAll<HTMLElement>('[data-challenge]').forEach((el) => {
+    el.addEventListener('click', () => handlers.onStartChallenge(el.dataset.challenge as ChallengeKind));
+  });
 
   container.querySelectorAll<HTMLButtonElement>('[data-forge-select]').forEach((btn) => {
     btn.addEventListener('click', () => {

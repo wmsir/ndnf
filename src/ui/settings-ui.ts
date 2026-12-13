@@ -18,12 +18,15 @@ export interface SettingsView {
   storagePersisted: boolean | null;
   /** Hide the save transfer section while a run is live (importing mid-run would be confusing). */
   allowSaveTransfer: boolean;
+  /** Vibration on hits / boss kills (touch devices only). */
+  haptics: boolean;
 }
 
 export interface SettingsHandlers {
   onQuality: (q: QualitySetting) => void;
   onVolumes: (bgm: number, sfx: number) => void;
   onToggleAudioMode: () => void;
+  onToggleHaptics: () => void;
   onExportSave: () => string;
   onImportSave: (code: string) => void;
   onClose: () => void;
@@ -63,6 +66,9 @@ export function mountSettingsModal(
           <label class="settings-slider">音效 <input type="range" min="0" max="100" step="5" id="settings-sfx" value="${Math.round(view.sfxVolume * 100)}" /></label>
           <button class="audio-toggle-btn ${view.audioMode === 'synth' ? 'is-synth' : ''}" id="settings-audio-mode" type="button">
             ${view.audioMode === 'flow' ? '🎵 当前：录制原声（点此切换为合成音轨）' : '🎹 当前：合成音轨（点此切换为录制原声）'}
+          </button>
+          <button class="audio-toggle-btn" id="settings-haptics" type="button">
+            ${view.haptics ? '📳 震动反馈：开（触屏设备受击、击杀首领时震动）' : '📴 震动反馈：关'}
           </button>
         </section>
 
@@ -106,6 +112,7 @@ export function mountSettingsModal(
   bgm?.addEventListener('input', pushVolumes);
   sfx?.addEventListener('input', pushVolumes);
   container.querySelector('#settings-audio-mode')?.addEventListener('click', handlers.onToggleAudioMode);
+  container.querySelector('#settings-haptics')?.addEventListener('click', handlers.onToggleHaptics);
 
   const exportBox = container.querySelector<HTMLTextAreaElement>('#settings-export-box');
   const copyBtn = container.querySelector<HTMLButtonElement>('#settings-copy');

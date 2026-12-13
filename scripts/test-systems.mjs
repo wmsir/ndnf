@@ -322,7 +322,7 @@ function runTests() {
   const reloaded = loadSave(mockStorage);
   assert.equal(reloaded.equipped.weapon, 'test_youhun_wpn');
 
-  assert.equal(ACHIEVEMENTS.length, 10);
+  assert.equal(ACHIEVEMENTS.length, 18);
   const evalRes = evaluateAchievements(reloaded);
   assert.ok(evalRes.newlyUnlocked.length >= 8);
   const claimOne = claimAchievementReward(evalRes.save, 'ach_first_blood');

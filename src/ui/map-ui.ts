@@ -1,3 +1,4 @@
+import { getDailyModifier } from '../systems/daily-modifiers.ts';
 import type {
   BoonCombatMods,
   ClassDef,
@@ -225,7 +226,7 @@ export function mountMapScreen(
           <span class="badge-pill" style="border-color:#ffd35c;color:#ffe6a1">
             ${esc(ACT_NAMES[viewAct] ?? `第 ${viewAct} 幕`)}
           </span>
-          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日深渊挑战 ${esc(state.runMap.dailyDate ?? '')}</span>` : ''}
+          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日深渊挑战 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
           ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 无尽深潜 层数 ${state.endlessDepth}</span>` : ''}
           <span class="badge-pill" style="border-color:#ff9d3b;color:#ffd19c">收益倍率 ×${state.extractionMult.toFixed(1)}</span>
         </div>
@@ -267,7 +268,7 @@ export function mountMapScreen(
 
         <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:12px;">
           <div style="display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
-            <img src="${esc(assets.getUrl(state.classDef.portrait) || `./assets/portraits/${state.classDef.portrait}.png`)}" alt="" style="width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" onerror="this.style.display='none'" />
+            <img src="${esc(assets.getUrl(state.classDef.portrait) || `./assets/portraits/${state.classDef.portrait}.png`)}" alt="" style="${state.classDef.portraitFilter ? `filter:${esc(state.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" onerror="this.style.display='none'" />
             <div>
               <div style="font-size:16px;font-weight:800;color:#fff3d6">${esc(state.classDef.name)} · ${esc(state.classDef.title)}</div>
               <div style="font-size:12px;color:var(--text-secondary)">药水 HP:${state.potions.hp} / MP:${state.potions.mp} · 重骰骰子:${state.rerollsLeft}</div>

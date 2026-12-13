@@ -1,7 +1,7 @@
 import type { AchievementDef, SaveData } from '../types.ts';
 
 // ============================================================================
-// 10 Achievements with Claimable Abyss Crystals
+// 18 Achievements with Claimable Abyss Crystals
 // ============================================================================
 
 export const ACHIEVEMENTS: AchievementDef[] = [
@@ -94,6 +94,78 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     rewardCrystals: 40,
     target: 60,
     statKey: 'highestCombo',
+  },
+  {
+    id: 'ach_first_clear',
+    name: '破晓之光',
+    desc: '首次通关一整张深渊星图。',
+    icon: '🌅',
+    rewardCrystals: 30,
+    target: 1,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_clear_10',
+    name: '深渊常客',
+    desc: '累计通关 10 张深渊星图。',
+    icon: '🗺️',
+    rewardCrystals: 60,
+    target: 10,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_endless_10',
+    name: '无尽回廊',
+    desc: '无尽深渊抵达第 10 层。',
+    icon: '🌀',
+    rewardCrystals: 45,
+    target: 10,
+    statKey: 'endlessBestDepth',
+  },
+  {
+    id: 'ach_daily_5',
+    name: '日日精进',
+    desc: '累计 5 天通关每日深渊挑战。',
+    icon: '📅',
+    rewardCrystals: 40,
+    target: 5,
+    statKey: 'dailyClearsTotal',
+  },
+  {
+    id: 'ach_boss_rush_1',
+    name: '王座踏破',
+    desc: '通关一次首领连战。',
+    icon: '👑',
+    rewardCrystals: 35,
+    target: 1,
+    statKey: 'bossRushClears',
+  },
+  {
+    id: 'ach_boss_rush_5',
+    name: '弑王者',
+    desc: '累计通关 5 次首领连战。',
+    icon: '🗡️',
+    rewardCrystals: 60,
+    target: 5,
+    statKey: 'bossRushClears',
+  },
+  {
+    id: 'ach_trial_3',
+    name: '疾风竞速',
+    desc: '累计完成 3 次深渊竞速。',
+    icon: '⏱️',
+    rewardCrystals: 30,
+    target: 3,
+    statKey: 'trialClears',
+  },
+  {
+    id: 'ach_streak_7',
+    name: '风雨无阻',
+    desc: '连续 7 天领取每日补给。',
+    icon: '🎁',
+    rewardCrystals: 50,
+    target: 7,
+    statKey: 'bestLoginStreak',
   },
 ];
 

@@ -9,7 +9,7 @@ import {
   resolveActiveCosmetics,
 } from '../monetization/entitlements.ts';
 import { assets } from '../render/assets.ts';
-import { getTintedSprite } from '../render/skins.ts';
+import { composeClassSkin, getTintedSprite } from '../render/skins.ts';
 import { ICON_CRYSTAL, ICON_GOLD } from './icons.ts';
 
 function esc(s: string): string {
@@ -24,6 +24,8 @@ export interface DailySupplyView {
   claimedToday: boolean;
   gold: number;
   crystals: number;
+  /** Consecutive-day streak this claim counts as (1-7) */
+  streak: number;
   /** Doubling exists only when an ad provider is live; supporters double without the ad. */
   doubleMode: 'none' | 'ad' | 'free';
 }
@@ -140,7 +142,8 @@ export function renderStoreTab(view: StoreView): string {
         <div class="store-daily">
           <div>
             <div style="font-size:14px;font-weight:900;color:#ffe6ab">🎁 每日补给</div>
-            <div class="settings-hint">每天一次：${ICON_GOLD} ${d.gold} · ${ICON_CRYSTAL} ${d.crystals}${d.doubleMode !== 'none' ? '（可加倍）' : ''}</div>
+            <div class="settings-hint">连续第 ${d.streak} 天：${ICON_GOLD} ${d.gold} · ${ICON_CRYSTAL} ${d.crystals}${d.doubleMode !== 'none' ? '（可加倍）' : ''}</div>
+            <div class="settings-hint">连续领取奖励逐日增加，第 7 天额外 +10 结晶；断签只会从第 1 天重新开始。</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">${dailyBtns}</div>
         </div>
@@ -218,7 +221,7 @@ export function wireStoreTab(container: HTMLElement, view: StoreView, handlers: 
     const skin = SKINS.find((s) => s.id === cv.dataset.skinPreview) ?? null;
     const c = cv.getContext('2d');
     if (!c || !asset || !asset.img.naturalWidth) return;
-    const src = getTintedSprite(asset.img, skin);
+    const src = getTintedSprite(asset.img, composeClassSkin(CLASSES[view.wardrobeClass], skin));
     const scale = Math.min(cv.width / asset.img.naturalWidth, cv.height / asset.img.naturalHeight);
     const w = asset.img.naturalWidth * scale;
     const h = asset.img.naturalHeight * scale;

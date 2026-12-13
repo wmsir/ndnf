@@ -12,7 +12,8 @@ import type { CombatWorld } from '../engine/world.ts';
 import { getWeaponAuraTier } from '../systems/loot-forge.ts';
 import { assets } from './assets.ts';
 import { glow } from './quality.ts';
-import { getTintedSprite, hslHex } from './skins.ts';
+import { composeClassSkin, getTintedSprite, hslHex } from './skins.ts';
+import { getClassDef } from '../data/classes.ts';
 import type { SkinDef } from '../monetization/catalog.ts';
 
 /** Player cosmetics chosen in the wardrobe (purely visual). */
@@ -322,7 +323,10 @@ function renderActor(
       superArmor: actor.superArmor || actor.superArmorTimer > 0,
       frozen: actor.freezeTimer > 0,
       simTime,
-      skin: actor.isPlayer ? playerLook.skin : null,
+      skin:
+        actor.isPlayer && actor.classId
+          ? composeClassSkin(getClassDef(actor.classId), playerLook.skin)
+          : null,
     },
   );
 
@@ -616,5 +620,30 @@ export function renderCombatWorld(
   renderFloatingTexts(ctx, world.floatingTexts, camX);
   renderAwakeningSpeedLines(ctx, world.awakeningCutInTimer, world.simTime);
 
+  ctx.restore();
+
+  renderDangerOverlay(ctx, world);
+}
+
+/** Red edge flash on taking damage, plus a slow pulsing vignette while HP is low. */
+function renderDangerOverlay(ctx: CanvasRenderingContext2D, world: CombatWorld): void {
+  const p = world.player;
+  const hpPct = p.maxHp > 0 ? p.hp / p.maxHp : 1;
+  let alpha = 0;
+  if (world.hurtFlashTimer > 0) alpha = Math.max(alpha, Math.min(0.55, world.hurtFlashTimer * 1.7));
+  if (p.hp > 0 && hpPct < 0.3) {
+    const pulse = 0.5 + 0.5 * Math.sin(world.simTime * 5);
+    alpha = Math.max(alpha, (0.3 - hpPct) / 0.3 * 0.28 + pulse * 0.1);
+  }
+  if (alpha <= 0.01) return;
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32, w / 2, h / 2, Math.max(w, h) * 0.72);
+  g.addColorStop(0, 'rgba(180,0,20,0)');
+  g.addColorStop(1, `rgba(200,10,30,${alpha.toFixed(3)})`);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
   ctx.restore();
 }

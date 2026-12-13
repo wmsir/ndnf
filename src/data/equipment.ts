@@ -222,6 +222,18 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     desc: '凝聚冰雷暗三系魔力的秘宝法杖。',
   },
   {
+    templateId: 'wpn_unique_frost_halberd',
+    name: '霜誓长戟',
+    slot: 'weapon',
+    rarity: 'unique',
+    classRestriction: 'warden',
+    baseAtk: 70,
+    baseHp: 120,
+    baseMp: 20,
+    baseCrit: 0.05,
+    desc: '戟刃上凝着永不融化的寒霜，守望者以它立下不退的誓言。',
+  },
+  {
     templateId: 'arm_unique_titan_mail',
     name: '泰坦深渊战袍',
     slot: 'armor',

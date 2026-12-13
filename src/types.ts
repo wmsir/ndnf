@@ -3,7 +3,7 @@
 // Owned by architect. Do not modify without coordinator approval.
 // ============================================================================
 
-export type ClassId = 'berserker' | 'blademaster' | 'elementalist';
+export type ClassId = 'berserker' | 'blademaster' | 'elementalist' | 'warden';
 
 export type ElementTag = 'blood' | 'thunder' | 'frost' | 'void';
 
@@ -303,12 +303,50 @@ export interface SaveStats {
   boonsCollectedTotal: number;
   duosTriggeredTotal: number;
   highestCombo: number;
+  dailyClearsTotal: number;
+  bossRushClears: number;
+  trialClears: number;
+  bestLoginStreak: number;
 }
 
 export type QualitySetting = 'auto' | 'high' | 'low';
 
 export interface SaveSettings {
   quality: QualitySetting;
+  /** Vibration feedback on touch devices (hits taken, boss kills) */
+  haptics: boolean;
+}
+
+/** Combat rule tweaks applied to one room (daily-challenge modifiers). */
+export interface RoomModifier {
+  enemyHpMult: number;
+  enemyAtkMult: number;
+  /** Added to the player's attack bonus (0.3 = +30%) */
+  playerAtkPct: number;
+  playerHpMult: number;
+  chillChance: number;
+  cdrPct: number;
+  lifestealPct: number;
+}
+
+export type ChallengeKind = 'boss_rush' | 'time_trial';
+
+/** Personal bests for the challenge modes (seconds, lower is better). */
+export interface ChallengeRecords {
+  bossRushBest: Partial<Record<ClassId, number>>;
+  trialBest: Partial<Record<ClassId, number>>;
+  /** One-time medal rewards already granted, e.g. `trial_gold` */
+  medals: string[];
+}
+
+/** Progress of a challenge-mode run (Boss Rush / Time Trial). Challenge runs skip the star map. */
+export interface ChallengeRunState {
+  kind: ChallengeKind;
+  /** Index of the stage being played (0-based) */
+  stage: number;
+  stages: number;
+  /** Combat time of the stages already cleared, in seconds */
+  elapsed: number;
 }
 
 /** Cosmetic choices. Only items backed by an owned entitlement are applied at runtime. */
@@ -345,8 +383,11 @@ export interface SaveData {
   /** Ids of redemption codes already used on this device (prevents double-redeeming) */
   redeemedCodeIds: string[];
   cosmetics: CosmeticLoadout;
-  /** Rewarded-perk bookkeeping (daily supply claim date) */
-  perks: { dailySupplyDate: string | null };
+  /** Rewarded-perk bookkeeping (daily supply claim date, consecutive-day streak) */
+  perks: { dailySupplyDate: string | null; loginStreak: number };
+  records: ChallengeRecords;
+  /** First-run guidance already completed or skipped */
+  tutorial: { combatDone: boolean };
 }
 
 /** In-progress run, persisted between rooms so a refresh/crash can resume from the map. */
@@ -380,6 +421,8 @@ export interface ActiveRunState {
   treasureGoblinsKilled: number;
   maxCombo: number;
   duosTriggered: number;
+  /** Set for Boss Rush / Time Trial runs; absent for normal expeditions */
+  challenge?: ChallengeRunState | null;
 }
 
 // ----------------------------------------------------------------------------
@@ -481,6 +524,12 @@ export interface ClassDef {
   airMove: string;
   evadeMove: string;
   skills: SkillSlotDef[];
+  /**
+   * Placeholder recolour for classes that borrow another class's sprites until their own
+   * art exists. Applied under any cosmetic skin; the portrait gets the CSS filter below.
+   */
+  spriteTint?: { hueDeg: number; saturation: number; brightness: number };
+  portraitFilter?: string;
 }
 
 export interface MoveDef {
@@ -843,6 +892,8 @@ export interface CombatCallbacks {
   onLootItem?: (item: EquipmentItem) => void;
   onPillarActivated?: () => void;
   onAwakeningCutIn?: (classId: ClassId, moveName: string) => void;
+  /** Player took damage (heavy = big hit or below 30% HP), used for haptics */
+  onPlayerHurt?: (heavy: boolean) => void;
 }
 
 export interface GameSnapshot {

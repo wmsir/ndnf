@@ -60,6 +60,7 @@ import type {
   Particle,
   ProjectileEntity,
   Rarity,
+  RoomModifier,
   RoomMode,
   SceneId,
   TelegraphZone,
@@ -87,6 +88,10 @@ export interface CombatWorldOptions {
   bgKey?: string;
   isDaily?: boolean;
   seed?: number;
+  /** Boss room spawns both act bosses together (Boss Rush finale) */
+  bossPair?: boolean;
+  /** Daily-challenge rule tweaks (see systems/daily-modifiers.ts) */
+  modifier?: RoomModifier;
   mods?: BoonCombatMods;
   playerBonuses?: PlayerBuildBonuses;
   initialHpRatio?: number;
@@ -120,6 +125,8 @@ export class CombatWorld {
   public readonly endlessDepth: number;
   public readonly extractionMult: number;
   public readonly isDaily: boolean;
+  public readonly bossPair: boolean;
+  public readonly modifier: RoomModifier | null;
   public readonly bgKey: string;
 
   public player: Actor;
@@ -145,6 +152,11 @@ export class CombatWorld {
   public cameraX = 0;
   public shakeTimer = 0;
   public hitstopTimer = 0;
+  /** Real-time seconds of slow motion left (final kill of a room, boss kills) */
+  public slowmoTimer = 0;
+  /** Red screen-edge flash after the player takes damage */
+  public hurtFlashTimer = 0;
+  private hurtHapticCooldown = 0;
   public awakeningCutInTimer = 0;
   public awakeningCutInMoveName = '';
 
@@ -207,6 +219,8 @@ export class CombatWorld {
         ? Math.pow(EXTRACT_CONFIG.descendMultiplier, this.endlessDepth)
         : 1;
     this.isDaily = Boolean(opts.isDaily);
+    this.bossPair = Boolean(opts.bossPair);
+    this.modifier = opts.modifier ?? null;
     this.bgKey =
       opts.bgKey ??
       (this.roomMode === 'endless_abyss' || this.act >= 3
@@ -220,6 +234,12 @@ export class CombatWorld {
       ((this.act * 9187 + this.layer * 1301 + this.endlessDepth * 547 + 424242) >>> 0);
     this.rng = createMulberry32(seed);
     this.mods = opts.mods ? { ...opts.mods, activeSets: { ...opts.mods.activeSets } } : createDefaultBoonMods();
+    if (this.modifier) {
+      this.mods.atkPct += this.modifier.playerAtkPct;
+      this.mods.chillChance += this.modifier.chillChance;
+      this.mods.cdrPct += this.modifier.cdrPct;
+      this.mods.lifestealPct += this.modifier.lifestealPct;
+    }
     this.boonIds = [...(opts.boonIds ?? [])];
     this.duoIds = [...(opts.duoIds ?? [])];
     this.elementCounts = opts.elementCounts
@@ -262,7 +282,10 @@ export class CombatWorld {
     const def = getClassDef(this.classId);
     const maxHp = Math.max(
       120,
-      Math.round(def.maxHp + (this.bonuses.flatHp ?? 0) + this.mods.maxHpBonus),
+      Math.round(
+        (def.maxHp + (this.bonuses.flatHp ?? 0) + this.mods.maxHpBonus) *
+          (this.modifier?.playerHpMult ?? 1),
+      ),
     );
     const maxMp = Math.max(
       80,
@@ -379,6 +402,23 @@ export class CombatWorld {
       this.spawnEnemy('lugaru', 1120, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
       this.spawnEnemy('goblin_thrower', 1240, FLOOR_MAX_Y - 46);
       this.announceWave('WAVE 1 / 2 · 摧毁深渊狂宴柱!', 2.0);
+      return;
+    }
+
+    if (this.roomMode === 'boss' && this.bossPair) {
+      // Boss Rush finale: both act bosses at once, each a little less durable.
+      this.totalWaves = 1;
+      this.waveIndex = 1;
+      const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
+      for (const [id, x, y] of [
+        ['boss_tau', 1040, midY - 40],
+        ['boss_abyss_lord', 1440, midY + 40],
+      ] as const) {
+        const boss = this.spawnEnemy(id, x, y);
+        boss.maxHp = Math.round(boss.maxHp * 0.7);
+        boss.hp = boss.maxHp;
+      }
+      this.announceWave('终章 · 双王同时降临!', 2.6);
       return;
     }
 
@@ -537,11 +577,16 @@ export class CombatWorld {
 
     const maxHp = Math.max(
       40,
-      Math.round(def.maxHp * diff.hpMult * actHpScale * layerHpScale * endlessHpScale),
+      Math.round(
+        def.maxHp * diff.hpMult * actHpScale * layerHpScale * endlessHpScale *
+          (this.modifier?.enemyHpMult ?? 1),
+      ),
     );
     const atk = Math.max(
       5,
-      Math.round(def.atk * diff.atkMult * actAtkScale * endlessAtkScale),
+      Math.round(
+        def.atk * diff.atkMult * actAtkScale * endlessAtkScale * (this.modifier?.enemyAtkMult ?? 1),
+      ),
     );
 
     const enemy: Actor = {
@@ -785,8 +830,34 @@ export class CombatWorld {
   }
 
   public step(rawDt: number, input: InputState): void {
-    const dt = clamp(sanitizeNumber(rawDt, 0), 0, 0.05);
-    if (dt <= 0) return;
+    const realDt = clamp(sanitizeNumber(rawDt, 0), 0, 0.05);
+    if (realDt <= 0) return;
+    let dt = realDt;
+    if (this.slowmoTimer > 0) {
+      this.slowmoTimer = Math.max(0, this.slowmoTimer - realDt);
+      dt = realDt * 0.35;
+    }
+    if (this.hurtFlashTimer > 0) this.hurtFlashTimer = Math.max(0, this.hurtFlashTimer - realDt);
+    if (this.hurtHapticCooldown > 0) this.hurtHapticCooldown = Math.max(0, this.hurtHapticCooldown - realDt);
+    const hpBefore = this.player.hp;
+    this.stepInner(dt, input);
+    const lost = hpBefore - this.player.hp;
+    if (lost > 0) {
+      const heavy = lost >= this.player.maxHp * 0.08 || this.player.hp < this.player.maxHp * 0.3;
+      this.hurtFlashTimer = Math.max(this.hurtFlashTimer, heavy ? 0.32 : 0.2);
+      if (this.hurtHapticCooldown <= 0) {
+        this.hurtHapticCooldown = 0.3;
+        this.callbacks.onPlayerHurt?.(heavy);
+      }
+    }
+  }
+
+  /** Starts a short slow-motion beat (no-op while one is already longer). */
+  public triggerSlowmo(seconds: number): void {
+    this.slowmoTimer = Math.max(this.slowmoTimer, seconds);
+  }
+
+  private stepInner(dt: number, input: InputState): void {
 
     this.simTime += dt;
     if (!this.roomCleared && !this.gameOverTriggered) {
@@ -1279,7 +1350,7 @@ export class CombatWorld {
         ? 'vfx-claw-slash'
         : actor.classId === 'berserker'
           ? 'vfx-crimson-slash'
-          : actor.classId === 'blademaster'
+          : actor.classId === 'blademaster' || actor.classId === 'warden'
             ? 'vfx-azure-slash'
             : undefined;
       this.emitVfx({
@@ -1329,7 +1400,9 @@ export class CombatWorld {
         actor.moveHitTargets.push(target.id);
         const res = resolveAttackHit(combatCtx, actor, target, move);
         if (res && move.hitstop > 0 && actor.isPlayer) {
-          this.hitstopTimer = Math.max(this.hitstopTimer, move.hitstop);
+          // Crits freeze a touch longer so they read as heavier.
+          const stop = res.isCrit ? move.hitstop * 1.5 + 0.015 : move.hitstop;
+          this.hitstopTimer = Math.max(this.hitstopTimer, Math.min(0.16, stop));
         }
       }
     }
@@ -1818,7 +1891,11 @@ export class CombatWorld {
     }
 
     if (this.clearDelayTimer < 0) {
-      this.clearDelayTimer = 0.65;
+      // Final kill of the room: brief slow motion so the last hit lands with weight.
+      // The delay is shortened so the total pause stays about as long as before (~0.7s).
+      this.clearDelayTimer = 0.5;
+      this.triggerSlowmo(0.35);
+      this.shakeTimer = Math.max(this.shakeTimer, 0.3);
       return;
     }
 

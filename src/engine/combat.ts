@@ -155,6 +155,7 @@ export function getPlayerMoveElement(moveId: string): ElementTag | null {
   if (moveId.startsWith('bsk_')) return 'blood';
   if (moveId.startsWith('bm_')) return 'thunder';
   if (moveId.startsWith('ele_')) return 'frost';
+  if (moveId.startsWith('wd_')) return 'frost';
   return null;
 }
 
@@ -184,6 +185,10 @@ export function resolveAttackHit(
     }
     if (mods.lowHpAtkPct > 0) {
       baseAtk *= 1 + missingHpRatio * mods.lowHpAtkPct;
+    }
+    // Warden passive: shatter-ready strikes against frozen targets
+    if (attacker.classId === 'warden' && defender.freezeTimer > 0) {
+      baseAtk *= 1.3;
     }
   }
 
@@ -236,7 +241,8 @@ export function resolveAttackHit(
 
   // Player defensive reduction
   if (defender.isPlayer) {
-    rawDmg *= Math.max(0.25, 1 - mods.dmgReductionPct);
+    const classReduction = defender.classId === 'warden' ? 0.12 : 0;
+    rawDmg *= Math.max(0.25, 1 - mods.dmgReductionPct - classReduction);
   }
 
   const finalDmg = Math.max(1, Math.round(sanitizeNumber(rawDmg, 1)));

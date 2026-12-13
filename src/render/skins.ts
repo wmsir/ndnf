@@ -4,6 +4,7 @@
  * dependency on ctx.filter (unsupported on older Safari).
  */
 import type { SkinDef } from '../monetization/catalog.ts';
+import type { ClassDef } from '../types.ts';
 
 const cache = new Map<string, HTMLCanvasElement | null>();
 
@@ -39,6 +40,35 @@ export function tintPixels(data: Uint8ClampedArray, skin: Pick<SkinDef, 'hueDeg'
     data[i + 1] = ng;
     data[i + 2] = nb;
   }
+}
+
+const composed = new Map<string, SkinDef | null>();
+
+/**
+ * Combines a class's placeholder recolour (classes that borrow another class's sprites)
+ * with the cosmetic skin chosen in the wardrobe. Returns null when no tint applies.
+ */
+export function composeClassSkin(
+  classDef: Pick<ClassDef, 'id' | 'spriteTint'>,
+  skin: SkinDef | null,
+): SkinDef | null {
+  const base = classDef.spriteTint;
+  const hasSkin = Boolean(skin && skin.id !== 'default');
+  if (!base) return hasSkin ? skin : null;
+  const key = `${classDef.id}|${hasSkin && skin ? skin.id : 'default'}`;
+  const hit = composed.get(key);
+  if (hit !== undefined) return hit;
+  const out: SkinDef = {
+    id: `class_${classDef.id}${hasSkin && skin ? `_${skin.id}` : ''}`,
+    name: skin?.name ?? '',
+    hueDeg: base.hueDeg + (hasSkin && skin ? skin.hueDeg : 0),
+    saturation: base.saturation * (hasSkin && skin ? skin.saturation : 1),
+    brightness: base.brightness * (hasSkin && skin ? skin.brightness : 1),
+    requires: null,
+    swatch: skin?.swatch ?? '#ffffff',
+  };
+  composed.set(key, out);
+  return out;
 }
 
 export function getTintedSprite(

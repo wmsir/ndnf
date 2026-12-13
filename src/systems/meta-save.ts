@@ -1,5 +1,6 @@
 import type {
   ActiveRunState,
+  ChallengeRecords,
   ClassId,
   CosmeticLoadout,
   EquipSlot,
@@ -56,7 +57,26 @@ export function createDefaultStats(): SaveStats {
     boonsCollectedTotal: 0,
     duosTriggeredTotal: 0,
     highestCombo: 0,
+    dailyClearsTotal: 0,
+    bossRushClears: 0,
+    trialClears: 0,
+    bestLoginStreak: 0,
   };
+}
+
+export function createDefaultRecords(): ChallengeRecords {
+  return { bossRushBest: {}, trialBest: {}, medals: [] };
+}
+
+function normalizeBestTimes(v: unknown): Partial<Record<ClassId, number>> {
+  const out: Partial<Record<ClassId, number>> = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [k, t] of Object.entries(v as Record<string, unknown>)) {
+    if (k in CLASSES && typeof t === 'number' && Number.isFinite(t) && t > 0) {
+      out[k as ClassId] = t;
+    }
+  }
+  return out;
 }
 
 export const SAVE_BACKUP_KEY = `${SAVE_STORAGE_KEY}:backup`;
@@ -64,7 +84,7 @@ export const SAVE_CORRUPT_KEY = `${SAVE_STORAGE_KEY}:corrupt`;
 export const RUN_STORAGE_KEY = `${SAVE_STORAGE_KEY}:run`;
 
 export function createDefaultSettings(): SaveSettings {
-  return { quality: 'auto' };
+  return { quality: 'auto', haptics: true };
 }
 
 export function createDefaultCosmetics(): CosmeticLoadout {
@@ -114,7 +134,9 @@ export function createDefaultSave(): SaveData {
     entitlements: [],
     redeemedCodeIds: [],
     cosmetics: createDefaultCosmetics(),
-    perks: { dailySupplyDate: null },
+    perks: { dailySupplyDate: null, loginStreak: 0 },
+    records: createDefaultRecords(),
+    tutorial: { combatDone: false },
   };
 }
 
@@ -137,6 +159,26 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),
   };
   if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
+  settings.haptics = settings.haptics !== false;
+  const stats: SaveStats = { ...base.stats };
+  if (parsed.stats && typeof parsed.stats === 'object') {
+    for (const key of Object.keys(stats) as (keyof SaveStats)[]) {
+      stats[key] = Math.max(0, asFiniteNumber((parsed.stats as Partial<SaveStats>)[key], 0));
+    }
+  }
+  const rawRecords = (parsed.records && typeof parsed.records === 'object'
+    ? parsed.records
+    : {}) as Partial<ChallengeRecords>;
+  const records: ChallengeRecords = {
+    bossRushBest: normalizeBestTimes(rawRecords.bossRushBest),
+    trialBest: normalizeBestTimes(rawRecords.trialBest),
+    medals: asStringArray(rawRecords.medals),
+  };
+  // Players from before the tutorial existed already know the controls.
+  const tutorialDone =
+    parsed.tutorial && typeof parsed.tutorial === 'object'
+      ? Boolean(parsed.tutorial.combatDone)
+      : stats.runsStarted > 0;
   const rawCos = (parsed.cosmetics && typeof parsed.cosmetics === 'object'
     ? parsed.cosmetics
     : {}) as Partial<CosmeticLoadout>;
@@ -166,10 +208,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
         : {},
     unlockedAchievements: asStringArray(parsed.unlockedAchievements),
     claimedAchievements: asStringArray(parsed.claimedAchievements),
-    stats: {
-      ...base.stats,
-      ...(parsed.stats ?? {}),
-    },
+    stats,
     settings,
     entitlements: asStringArray(parsed.entitlements),
     redeemedCodeIds: asStringArray(parsed.redeemedCodeIds),
@@ -179,7 +218,13 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
         parsed.perks && typeof parsed.perks.dailySupplyDate === 'string'
           ? parsed.perks.dailySupplyDate
           : null,
+      loginStreak: Math.max(
+        0,
+        Math.floor(asFiniteNumber(parsed.perks?.loginStreak, 0)),
+      ),
     },
+    records,
+    tutorial: { combatDone: tutorialDone },
   };
 }
 
@@ -358,6 +403,7 @@ export function loadRunSnapshot(storage?: StorageLike | null): ActiveRunState | 
     return {
       ...run,
       adReviveUsed: Boolean(run.adReviveUsed),
+      challenge: null,
       duoIds: Array.isArray(run.duoIds) ? run.duoIds : [],
     };
   } catch {
@@ -562,6 +608,9 @@ export function applyRunResultsToSaveDetailed(
         save.stats.highestCombo,
         summary.highestCombo ?? 0,
       ),
+      dailyClearsTotal:
+        save.stats.dailyClearsTotal +
+        (summary.dailyClearedDate && summary.dailyClearedDate !== save.dailyClearedDate ? 1 : 0),
     },
   };
 
