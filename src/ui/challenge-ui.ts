@@ -51,7 +51,7 @@ export function mountChallengeResultModal(
         </div>
         <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
           <button class="bronze-btn primary" id="btn-challenge-retry" type="button">再来一次</button>
-          <button class="iron-btn" id="btn-challenge-done" type="button">返回营地</button>
+          <button class="iron-btn" id="btn-challenge-done" type="button" data-back="1">返回营地</button>
         </div>
       </div>
     </div>

@@ -1,6 +1,11 @@
 {
   "name": "abyss-breaker",
   "version": "1.1.0",
+  "productName": "深渊契约",
+  "description": "深渊契约：破晓回响，横版动作 Roguelite（网页版、手机版、电脑版）",
+  "author": "wmsir",
+  "main": "electron/main.cjs",
+  "desktopName": "abyss-covenant.desktop",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -9,16 +14,125 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview --port 4174 --host 127.0.0.1",
-    "test": "node --experimental-strip-types scripts/test-systems.mjs && node --experimental-strip-types scripts/test-combat.mjs && node --experimental-strip-types scripts/test-monetization.mjs && node --experimental-strip-types scripts/test-modes.mjs && node --experimental-strip-types scripts/test-progression.mjs",
+    "test": "node --experimental-strip-types scripts/test-systems.mjs && node --experimental-strip-types scripts/test-combat.mjs && node --experimental-strip-types scripts/test-monetization.mjs && node --experimental-strip-types scripts/test-modes.mjs && node --experimental-strip-types scripts/test-progression.mjs && node --experimental-strip-types scripts/test-platform.mjs && node scripts/test-electron-policy.cjs",
     "assets:optimize": "node scripts/optimize-assets.mjs",
     "redeem:keygen": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs keygen",
     "redeem:issue": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs issue",
     "redeem:verify": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs verify",
     "redeem:products": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs products",
-    "playtest": "node --experimental-strip-types --no-warnings scripts/playtest.mjs"
+    "playtest": "node --experimental-strip-types --no-warnings scripts/playtest.mjs",
+    "icons": "node scripts/gen-app-icons.mjs",
+    "cap:sync": "npm run build && cap sync",
+    "android:open": "cap open android",
+    "android:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug",
+    "android:release": "npm run cap:sync && cd android && ./gradlew bundleRelease assembleRelease",
+    "ios:open": "cap open ios",
+    "desktop:dev": "npm run build && electron .",
+    "desktop:dist": "npm run build && electron-builder --publish never",
+    "desktop:win": "npm run build && electron-builder --win --publish never",
+    "desktop:mac": "npm run build && electron-builder --mac --publish never",
+    "desktop:linux": "npm run build && electron-builder --linux --publish never",
+    "smoke:desktop": "node scripts/run-desktop-smoke.mjs"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/ios": "^9.2.0",
+    "@capacitor/preferences": "^9.0.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
+  },
+  "build": {
+    "appId": "cn.fwpt.abyss",
+    "productName": "深渊契约",
+    "executableName": "AbyssCovenant",
+    "copyright": "Copyright (c) 2026 FWPT.CN (wmsir)",
+    "artifactName": "AbyssCovenant-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "electron/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "深渊契约",
+      "artifactName": "AbyssCovenant-${version}-win-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "AbyssCovenant-${version}-win-portable.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.action-games",
+      "icon": "electron/icon.png",
+      "hardenedRuntime": true
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Game",
+      "icon": "electron/icon.png",
+      "maintainer": "wmsir",
+      "synopsis": "横版动作 Roguelite",
+      "syncDesktopName": true
+    }
   }
 }

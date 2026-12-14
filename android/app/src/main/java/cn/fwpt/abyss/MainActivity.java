@@ -1,0 +1,17 @@
+package cn.fwpt.abyss;
+
+import android.os.Bundle;
+import android.view.WindowManager;
+import androidx.activity.EdgeToEdge;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
+        // Keep the screen on while the game is in the foreground; Android drops the flag when it is not.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+}

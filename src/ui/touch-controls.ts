@@ -8,9 +8,14 @@ export interface TouchControlsHandlers {
   onToggleFullscreen: () => void;
 }
 
-export function detectTouchLayout(): boolean {
+/**
+ * @param forced the platform's preference: the mobile apps always use the touch layout and the
+ *   desktop app never does (even in a small window). `null` = decide from the screen (browser).
+ */
+export function detectTouchLayout(forced: boolean | null = null): boolean {
   if (typeof window === 'undefined') return false;
   if (window.location.search.includes('touch=1')) return true;
+  if (forced !== null) return forced;
   if (window.matchMedia?.('(pointer: coarse)').matches) return true;
   if (window.innerWidth <= 900) return true;
   if (

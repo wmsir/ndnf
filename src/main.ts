@@ -62,7 +62,6 @@ import {
 } from './systems/meta-save.ts';
 import { AURAS, PRODUCT_MAP, SKINS, TITLES } from './monetization/catalog.ts';
 import { equipCosmetic, grantProduct, hasAdFreePerk, resolveActiveCosmetics } from './monetization/entitlements.ts';
-import { isRedeemEnabled, redeemCode } from './monetization/redeem-service.ts';
 import { getOnlinePaymentProviders, PAYMENT_PROVIDERS } from './monetization/payment.ts';
 import { createAdProvider, type RewardedPlacement } from './monetization/ads.ts';
 import { monetizationConfig } from './monetization/config.ts';
@@ -133,6 +132,12 @@ import {
   TouchControlsView,
   detectTouchLayout,
 } from './ui/touch-controls.ts';
+import { createPlatform, type Platform, type PlatformHooks } from './platform/platform.ts';
+import { decideBack, findBackTarget } from './platform/back-nav.ts';
+import { MirroredStorage, getLocalStorageOrMemory } from './platform/durable-storage.ts';
+import { getBrowserStorage, getPersistentKeys, setStorageBackend } from './systems/meta-save.ts';
+import { createLocalServices } from './services/local-services.ts';
+import type { GameServices } from './services/types.ts';
 
 
 type BoonOrigin = 'combat' | 'altar' | 'endless' | 'challenge' | 'start' | 'event';
@@ -204,9 +209,13 @@ class AbyssApp {
   private storagePersisted: boolean | null = null;
   private saveFailureWarned = false;
   private purchaseBusy = false;
+  private readonly platform: Platform;
+  private readonly services: GameServices;
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, platform: Platform) {
     this.appRoot = root;
+    this.platform = platform;
+    this.services = createLocalServices(getBrowserStorage(), () => this.save);
     this.buildDom();
     this.bindInputs();
     this.syncViewportMode();
@@ -267,7 +276,7 @@ class AbyssApp {
     if (!this.stageShell) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const useTouch = detectTouchLayout();
+    const useTouch = detectTouchLayout(this.platform.touchLayout);
     const isMobile = w <= 960 || h <= 540 || useTouch;
     const isPortrait = h > w;
     const inCombat = this.scene === 'combat';
@@ -295,6 +304,11 @@ class AbyssApp {
 
   private toggleFullscreen = (): void => {
     this.audio.unlock();
+    if (this.platform.kind !== 'web') {
+      // Desktop: native window fullscreen. Mobile apps are always fullscreen.
+      void this.platform.toggleFullscreen();
+      return;
+    }
     try {
       if (!document.fullscreenElement) {
         const req = document.documentElement.requestFullscreen?.();
@@ -363,21 +377,102 @@ class AbyssApp {
   }
 
   private installLifecycleHandlers(): void {
-    const goBackground = (): void => {
-      this.resetAllInputs();
-      if (this.scene === 'combat' && this.world && !this.paused) this.openPauseMenu();
-      this.audio.suspendForBackground();
-    };
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) goBackground();
-      else {
-        this.audio.resumeFromBackground();
-        this.lastFrameMs = performance.now();
-        this.fpsSampler.reset();
-      }
+      if (document.hidden) this.goBackground();
+      else this.comeToForeground();
     });
-    window.addEventListener('pagehide', goBackground);
+    window.addEventListener('pagehide', () => this.goBackground());
     window.addEventListener('blur', () => this.resetAllInputs());
+  }
+
+  private goBackground(): void {
+    this.resetAllInputs();
+    if (this.scene === 'combat' && this.world && !this.paused) this.openPauseMenu();
+    this.audio.suspendForBackground();
+  }
+
+  private comeToForeground(): void {
+    this.audio.resumeFromBackground();
+    this.lastFrameMs = performance.now();
+    this.fpsSampler.reset();
+  }
+
+  /** Callbacks the platform layer (Capacitor / Electron) calls into. */
+  platformHooks(): PlatformHooks {
+    return {
+      onBack: () => this.handleBack(),
+      onBackground: () => this.goBackground(),
+      onForeground: () => this.comeToForeground(),
+      onFullscreenChange: () => {
+        if (this.modalLayer.querySelector('[data-modal="settings"]')) {
+          this.modalLayer.querySelector<HTMLElement>('#settings-fullscreen')?.replaceWith(
+            ...this.fullscreenButtonFragment(),
+          );
+        }
+      },
+    };
+  }
+
+  private fullscreenButtonFragment(): Node[] {
+    // Re-render only the fullscreen button so the rest of the settings dialog keeps its state.
+    const tmp = document.createElement('div');
+    tmp.innerHTML = `<button class="audio-toggle-btn" id="settings-fullscreen" type="button">${
+      this.platform.isFullscreen()
+        ? '🖥️ 当前：全屏（点此切换为窗口，快捷键 F11 / Alt+Enter）'
+        : '🪟 当前：窗口（点此切换为全屏，快捷键 F11 / Alt+Enter）'
+    }</button>`;
+    tmp.querySelector('#settings-fullscreen')?.addEventListener('click', () => this.toggleFullscreen());
+    return Array.from(tmp.childNodes);
+  }
+
+  /** Android back button; also Esc outside combat. */
+  private handleBack(): void {
+    const modal = this.stageShell.querySelector('.modal-overlay');
+    const target = modal ? findBackTarget(this.stageShell) : null;
+    const decision = decideBack({
+      scene: this.scene,
+      paused: this.paused,
+      hasModal: Boolean(modal),
+      hasDismissTarget: Boolean(target),
+      canExit: this.platform.canExit,
+    });
+    switch (decision) {
+      case 'dismiss':
+        target?.click();
+        break;
+      case 'pause':
+        this.openPauseMenu();
+        break;
+      case 'to-title':
+        this.enterTitle();
+        break;
+      case 'exit-prompt':
+        this.confirmExit();
+        break;
+      default:
+        break;
+    }
+  }
+
+  private confirmExit(): void {
+    if (!this.platform.canExit) return;
+    mountConfirmModal(this.modalLayer, {
+      title: '退出游戏？',
+      body:
+        this.scene === 'map'
+          ? '本局进度已自动保存，下次打开可以从标题界面继续探索。'
+          : '进度已自动保存。',
+      confirmLabel: '退出',
+      cancelLabel: '再玩一会',
+      onConfirm: () => {
+        this.modalLayer.innerHTML = '';
+        this.persist();
+        this.platform.exitApp();
+      },
+      onCancel: () => {
+        this.modalLayer.innerHTML = '';
+      },
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -537,6 +632,10 @@ class AbyssApp {
           storagePersisted: this.storagePersisted,
           allowSaveTransfer: !inRun,
           haptics: this.save.settings.haptics,
+          saveLocationHint: this.platform.isApp
+            ? '存档保存在本机的游戏数据里，并自动多存一份备份；卸载游戏会删除存档。换设备或卸载前，先复制存档码保存好，到新设备粘贴导入即可。'
+            : undefined,
+          fullscreen: this.platform.kind === 'desktop' ? this.platform.isFullscreen() : undefined,
         },
         {
           onQuality: (q) => {
@@ -561,6 +660,8 @@ class AbyssApp {
             if (haptics) this.vibrate(30);
             render();
           },
+          onToggleFullscreen:
+            this.platform.kind === 'desktop' ? () => this.toggleFullscreen() : undefined,
           onExportSave: () => exportSaveCode(this.save),
           onImportSave: (code) => {
             const res = importSaveCode(code, this.save);
@@ -624,10 +725,12 @@ class AbyssApp {
     return {
       save: this.save,
       wardrobeClass: this.wardrobeClass,
-      redeemEnabled: isRedeemEnabled(),
+      redeemEnabled: this.services.redeem.isEnabled(),
       redeemBusy: this.redeemBusy,
       redeemMessage: this.redeemMessage,
-      storeUrl: monetizationConfig.storeUrl,
+      // App Store rules do not allow linking out to buy digital items from an iOS app, so the
+      // iOS build keeps code redemption but hides the "buy codes" link.
+      storeUrl: this.platform.kind === 'ios' ? '' : monetizationConfig.storeUrl,
       onlineChannels: getOnlinePaymentProviders().map((p) => ({ channel: p.channel, label: p.label })),
       daily: this.buildDailySupplyView(),
     };
@@ -638,7 +741,7 @@ class AbyssApp {
     this.redeemBusy = true;
     this.redeemMessage = null;
     this.renderHub();
-    const res = await redeemCode(this.save, code);
+    const res = await this.services.redeem.redeem(this.save, code);
     this.redeemBusy = false;
     if (res.ok) {
       this.save = res.save;
@@ -804,6 +907,7 @@ class AbyssApp {
               this.resumePendingRun();
             }
           : undefined,
+        onExit: this.platform.canExit ? () => this.confirmExit() : undefined,
       },
       resumeLabel,
     );
@@ -1845,6 +1949,9 @@ class AbyssApp {
     this.syncViewportMode();
     this.commitRunToSave(true);
     const applied = applyChallengeResult(this.save, kind, classId, seconds, getDailyDateString());
+    void this.services.leaderboard
+      .submit({ kind, classId }, { value: seconds, classId, date: getDailyDateString() })
+      .catch(() => undefined);
     this.save = evaluateAchievements(applied.save).save;
     this.persist();
     this.audio.playSfx('epic_fanfare');
@@ -1884,11 +1991,7 @@ class AbyssApp {
   private vibrate(pattern: number | number[]): void {
     if (!this.save.settings.haptics) return;
     if (!this.touchLayoutActive()) return;
-    try {
-      navigator.vibrate?.(pattern);
-    } catch {
-      /* unsupported */
-    }
+    this.platform.vibrate(pattern);
   }
 
   private openExtractDecision(): void {
@@ -2161,6 +2264,12 @@ class AbyssApp {
         date: getDailyDateString(),
       });
       next = w.save;
+      void this.services.leaderboard
+        .submit(
+          { kind: 'weekly', week: run.weekKey },
+          { value: Math.round(run.weeklySeconds * 10) / 10, classId: run.classId, date: getDailyDateString() },
+        )
+        .catch(() => undefined);
       notes.push([
         `每周挑战用时 ${formatSeconds(run.weeklySeconds)}，本机周榜第 ${w.rank || '-'} 名${w.newBest ? '（新纪录）' : ''}${w.crystals ? ` · 本周首通 +${w.crystals} 💎` : ''}`,
         'epic',
@@ -2202,10 +2311,27 @@ class AbyssApp {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
+      if (
+        this.platform.canToggleFullscreen &&
+        this.platform.kind === 'desktop' &&
+        (e.code === 'F11' || (e.code === 'Enter' && e.altKey))
+      ) {
+        e.preventDefault();
+        if (!e.repeat) this.toggleFullscreen();
+        return;
+      }
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (this.scene === 'combat' && this.world) {
-          if (this.paused) this.resumeFromPause();
-          else this.openPauseMenu();
+          if (this.paused) {
+            // Esc inside a sub-dialog of the pause menu (settings, abandon confirm) backs out of it first.
+            const target = findBackTarget(this.modalLayer);
+            if (target && target.id !== 'pause-resume') target.click();
+            else this.resumeFromPause();
+          } else this.openPauseMenu();
+        } else if (e.code === 'Escape') {
+          const modal = this.stageShell.querySelector('.modal-overlay');
+          const target = modal ? findBackTarget(this.stageShell) : null;
+          target?.click();
         }
         return;
       }
@@ -2237,6 +2363,39 @@ class AbyssApp {
 
     window.addEventListener('keyup', (e) => {
       this.setKeyInput(e.code, false);
+    });
+
+    this.bindMouseCombat();
+  }
+
+  /**
+   * Keyboard + mouse play on desktop: left button attacks (hold for combos), right button
+   * dodges. Only in combat with the keyboard layout, never when the click lands on a HUD button.
+   */
+  private bindMouseCombat(): void {
+    const viewport = this.appRoot.querySelector<HTMLElement>('.stage-viewport');
+    if (!viewport) return;
+    const mouseActive = (e: MouseEvent): boolean => {
+      if (this.scene !== 'combat' || !this.world || this.paused) return false;
+      if (this.touchLayoutActive()) return false;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest('button, a, input, select, textarea, [role="button"], .modal-overlay')) return false;
+      return true;
+    };
+    // Mouse events (not pointer events) so each button reports its own press and release.
+    viewport.addEventListener('mousedown', (e) => {
+      if (!mouseActive(e)) return;
+      if (e.button === 0) this.keyInput.attack = true;
+      else if (e.button === 2) this.keyInput.dash = true;
+      else return;
+      e.preventDefault();
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.keyInput.attack = false;
+      else if (e.button === 2) this.keyInput.dash = false;
+    });
+    viewport.addEventListener('contextmenu', (e) => {
+      if (this.scene === 'combat') e.preventDefault();
     });
   }
 
@@ -2312,8 +2471,37 @@ class AbyssApp {
   }
 }
 
-const root = document.getElementById('app');
-if (root) {
-  const app = new AbyssApp(root);
-  void app.start();
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([p, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
 }
+
+async function boot(root: HTMLElement): Promise<void> {
+  const platform = createPlatform();
+  const html = document.documentElement;
+  html.classList.add(`runtime-${platform.kind}`);
+  if (platform.isApp) html.classList.add('runtime-app');
+
+  // In the apps, saves are mirrored to native app storage and restored from it before the
+  // first loadSave() (which runs when AbyssApp is constructed).
+  const durable = platform.createDurableStore();
+  if (durable) {
+    const mirrored = new MirroredStorage(getLocalStorageOrMemory(), durable);
+    try {
+      await withTimeout(mirrored.hydrate(getPersistentKeys()), 4000);
+    } catch {
+      /* keep going with whatever the local copy has */
+    }
+    setStorageBackend(mirrored);
+  }
+
+  const app = new AbyssApp(root, platform);
+  try {
+    await withTimeout(platform.init(app.platformHooks()), 3000);
+  } catch {
+    /* native extras are optional; the game runs without them */
+  }
+  await app.start();
+}
+
+const root = document.getElementById('app');
+if (root) void boot(root);

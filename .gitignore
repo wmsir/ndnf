@@ -10,3 +10,7 @@ Thumbs.db
 
 # Redeem-code signing key and issued-code ledger: never commit
 keys/
+
+# app builds
+release/
+smoke-output/

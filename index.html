@@ -51,6 +51,14 @@
       <div class="boot-msg" id="boot-msg">首次加载约 3MB，之后会使用浏览器缓存</div>
     </div>
     <div id="app"></div>
+    <script>
+      // Packaged apps (Electron / Capacitor) load everything from the app itself: no download.
+      window.__ABYSS_IS_APP__ = !!(
+        window.abyssDesktop ||
+        (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())
+      );
+      if (window.__ABYSS_IS_APP__) document.getElementById('boot-msg').textContent = '正在载入游戏资源…';
+    </script>
     <script nomodule>
       document.getElementById('boot-msg').innerHTML =
         '当前浏览器版本过旧，无法运行本游戏。<br/>请升级系统浏览器，或改用 Chrome / Safari / Edge 最新版打开。';
@@ -62,8 +70,9 @@
         if (window.__ABYSS_BOOTED__) return;
         var msg = document.getElementById('boot-msg');
         if (!msg) return;
-        msg.innerHTML =
-          '加载时间较长：可能是网络较慢，或浏览器版本过旧。<br/>可以稍等片刻，或点击下方按钮重试；仍不行请换用 Chrome / Safari 最新版。<br/><button type="button" onclick="location.reload()">重新加载</button>';
+        msg.innerHTML = window.__ABYSS_IS_APP__
+          ? '加载时间较长，请稍等片刻或点击下方按钮重试。<br/>如果一直停在这里，请把系统的 Android System WebView / 系统版本更新到最新后再打开。<br/><button type="button" onclick="location.reload()">重新加载</button>'
+          : '加载时间较长：可能是网络较慢，或浏览器版本过旧。<br/>可以稍等片刻，或点击下方按钮重试；仍不行请换用 Chrome / Safari 最新版。<br/><button type="button" onclick="location.reload()">重新加载</button>';
       }, 20000);
     </script>
     <script type="module" src="/src/main.ts"></script>

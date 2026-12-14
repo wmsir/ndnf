@@ -34,7 +34,7 @@ export function mountEventModal(
         </div>
         <div class="modal-two-col" style="display:grid;grid-template-columns:${view.options.length > 2 ? "1fr 1fr" : "1fr"};gap:12px;">${choices}</div>
         <div style="text-align:center">
-          <button class="iron-btn" type="button" data-event-option="leave">离开</button>
+          <button class="iron-btn" type="button" data-event-option="leave" data-back="1">离开</button>
         </div>
       </div>
     </div>`;

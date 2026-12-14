@@ -1,0 +1,150 @@
+# Builds the game for every platform and checks the desktop app actually plays.
+# Each job uploads its build as a downloadable artifact on the workflow run page.
+# Nothing here signs or publishes: store certificates and accounts stay with the owner
+# (see docs/CLIENTS.md).
+name: clients
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '24'
+  # Optional repository variables (Settings > Secrets and variables > Actions > Variables).
+  # The redeem public key is public by design; never store the private key in GitHub.
+  VITE_REDEEM_PUBLIC_KEY: ${{ vars.VITE_REDEEM_PUBLIC_KEY }}
+  VITE_STORE_URL: ${{ vars.VITE_STORE_URL }}
+
+jobs:
+  web:
+    name: Web (tests + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+          retention-days: 14
+
+  android:
+    name: Android APK (debug)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      # The ubuntu runner image ships the Android SDK (ANDROID_HOME); Gradle fetches any missing platform.
+      - run: echo "ANDROID_HOME=$ANDROID_HOME" && ls "$ANDROID_HOME/platforms"
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+  ios:
+    name: iOS (simulator build, unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: xcodebuild -version
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync ios
+      - name: Build for the iOS simulator
+        run: >
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath ios-build CODE_SIGNING_ALLOWED=NO build
+      - name: Zip the app
+        run: cd ios-build/Build/Products/Debug-iphonesimulator && zip -qry "$GITHUB_WORKSPACE/AbyssCovenant-ios-simulator.zip" App.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-app
+          path: AbyssCovenant-ios-simulator.zip
+          retention-days: 14
+
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: --linux
+            unpacked: release/linux-unpacked/AbyssCovenant
+          - os: windows-latest
+            target: --win
+            unpacked: release/win-unpacked/AbyssCovenant.exe
+          - os: macos-latest
+            target: --mac
+            unpacked: ''
+    env:
+      # Unsigned builds; signing is set up by the owner (docs/CLIENTS.md)
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder ${{ matrix.target }} --publish never
+      - name: Install a virtual display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Play the packaged app (keyboard/mouse, phone touch layout, save restore)
+        if: matrix.unpacked != ''
+        run: node scripts/run-desktop-smoke.mjs --app ${{ matrix.unpacked }} --out smoke-output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-smoke-${{ runner.os }}
+          path: smoke-output
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+          retention-days: 14

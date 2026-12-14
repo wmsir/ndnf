@@ -2362,3 +2362,70 @@ textarea,
     grid-template-columns: 1fr;
   }
 }
+
+/* --------------------------------------------------------------------------
+ * Packaged apps (Capacitor / Electron), see src/platform/
+ * ------------------------------------------------------------------------ */
+
+/* Keep the 16:9 picture undistorted on wide phones (19.5:9, 20:9…) and odd window sizes:
+   the canvas is letterboxed and the touch controls sit over the side bars. */
+.stage-shell.is-mobile.is-landscape #game-canvas {
+  object-fit: contain;
+  background: #000;
+}
+
+/* Landscape notch / punch-hole / rounded corners: keep HUD and dialogs out of them. */
+.stage-shell.is-mobile.is-landscape .stage-viewport {
+  left: env(safe-area-inset-left, 0px);
+  right: env(safe-area-inset-right, 0px);
+}
+
+.stage-shell.is-mobile.is-landscape #modal-layer .modal-overlay {
+  padding-left: max(12px, env(safe-area-inset-left, 0px));
+  padding-right: max(12px, env(safe-area-inset-right, 0px));
+}
+
+/* The apps are always fullscreen (mobile) or have their own switch (desktop settings). */
+.runtime-app .touch-fs-btn,
+.runtime-app #hud-fullscreen-btn {
+  display: none !important;
+}
+
+/* Keyboard shortcuts mean nothing on a touch screen. */
+.stage-shell.touch-active .title-kb-hint {
+  display: none;
+}
+
+/* Desktop app: the window is the frame, no extra bezel. */
+.runtime-desktop .stage-shell {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* No text selection / callouts when holding buttons in the apps. */
+.runtime-app body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.runtime-app input,
+.runtime-app textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Apps: thin dark scrollbars instead of the system's light ones */
+.runtime-app * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(180, 107, 255, 0.45) transparent;
+}
+.runtime-app ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+  background: transparent;
+}
+.runtime-app ::-webkit-scrollbar-thumb {
+  background: rgba(180, 107, 255, 0.45);
+  border-radius: 3px;
+}
