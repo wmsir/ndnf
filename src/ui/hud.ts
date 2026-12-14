@@ -173,7 +173,7 @@ export class CombatHudView {
           </div>
 
           <div class="badge-pill hud-kb-hint" style="font-size:11px;color:#c9c1d9;pointer-events:auto;">
-            WASD移动 · J普攻 · K跳 · Shift闪避 · 1-5技能
+            WASD移动 · J/左键普攻 · K跳 · Shift/右键闪避 · 1-5技能
           </div>
         </div>
 

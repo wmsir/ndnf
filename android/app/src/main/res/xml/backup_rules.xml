@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 8 to 11: include the saved game (WebView storage and Capacitor Preferences) in the device backup. -->
+<full-backup-content>
+    <include domain="sharedpref" path="." />
+    <include domain="root" path="app_webview/" />
+</full-backup-content>

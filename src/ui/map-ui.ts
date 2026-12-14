@@ -411,7 +411,7 @@ export function mountAltarModal(
           </button>
         </div>
         <div style="text-align:center">
-          <button class="iron-btn" id="altar-leave-btn" type="button">保持警惕，直接离开</button>
+          <button class="iron-btn" id="altar-leave-btn" type="button" data-back="1">保持警惕，直接离开</button>
         </div>
       </div>
     </div>
@@ -464,7 +464,7 @@ export function mountGoblinShopModal(
           ${rowsHtml}
         </div>
         <div style="display:flex;justify-content:flex-end;">
-          <button class="bronze-btn" id="shop-leave-btn" type="button">离开黑市，继续下潜 →</button>
+          <button class="bronze-btn" id="shop-leave-btn" type="button" data-back="1">离开黑市，继续下潜 →</button>
         </div>
       </div>
     </div>

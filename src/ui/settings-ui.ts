@@ -20,6 +20,10 @@ export interface SettingsView {
   allowSaveTransfer: boolean;
   /** Vibration on hits / boss kills (touch devices only). */
   haptics: boolean;
+  /** Where saves live, shown above the save-code tools. Defaults to the browser wording. */
+  saveLocationHint?: string;
+  /** Desktop app only: windowed / fullscreen switch. */
+  fullscreen?: boolean;
 }
 
 export interface SettingsHandlers {
@@ -27,6 +31,7 @@ export interface SettingsHandlers {
   onVolumes: (bgm: number, sfx: number) => void;
   onToggleAudioMode: () => void;
   onToggleHaptics: () => void;
+  onToggleFullscreen?: () => void;
   onExportSave: () => string;
   onImportSave: (code: string) => void;
   onClose: () => void;
@@ -45,7 +50,7 @@ export function mountSettingsModal(
       <div class="gothic-panel settings-panel">
         <div class="settings-head">
           <div style="font-size:20px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">⚙️ 设置</div>
-          <button class="iron-btn" id="settings-close" type="button">关闭</button>
+          <button class="iron-btn" id="settings-close" type="button" data-back="1">关闭</button>
         </div>
 
         <section class="settings-section">
@@ -59,6 +64,18 @@ export function mountSettingsModal(
             自动模式会在帧率偏低时切到流畅画质${view.quality === 'auto' ? `，当前为「${view.effectiveLow ? '流畅' : '高画质'}」` : ''}。旧手机建议选流畅。
           </div>
         </section>
+
+        ${
+          view.fullscreen !== undefined && handlers.onToggleFullscreen
+            ? `
+        <section class="settings-section">
+          <div class="settings-label">显示</div>
+          <button class="audio-toggle-btn" id="settings-fullscreen" type="button">
+            ${view.fullscreen ? '🖥️ 当前：全屏（点此切换为窗口，快捷键 F11 / Alt+Enter）' : '🪟 当前：窗口（点此切换为全屏，快捷键 F11 / Alt+Enter）'}
+          </button>
+        </section>`
+            : ''
+        }
 
         <section class="settings-section">
           <div class="settings-label">声音</div>
@@ -78,7 +95,7 @@ export function mountSettingsModal(
         <section class="settings-section">
           <div class="settings-label">存档转移 / 备份</div>
           <div class="settings-hint">
-            存档保存在本浏览器里。换手机、换浏览器或清理缓存前，先复制存档码保存好，到新设备粘贴导入即可。
+            ${esc(view.saveLocationHint ?? '存档保存在本浏览器里。换手机、换浏览器或清理缓存前，先复制存档码保存好，到新设备粘贴导入即可。')}
             ${view.storagePersisted === false ? '<br/><span style="color:#ffb86b">提示：本浏览器可能会在长期不玩时清理存档，建议定期备份存档码。</span>' : ''}
             <br/>已兑换的外观绑定在设备上，不随存档码转移，在新设备重新输入兑换码即可（在线兑换模式下请联系客服）。
           </div>
@@ -113,6 +130,8 @@ export function mountSettingsModal(
   sfx?.addEventListener('input', pushVolumes);
   container.querySelector('#settings-audio-mode')?.addEventListener('click', handlers.onToggleAudioMode);
   container.querySelector('#settings-haptics')?.addEventListener('click', handlers.onToggleHaptics);
+  const onToggleFullscreen = handlers.onToggleFullscreen;
+  if (onToggleFullscreen) container.querySelector('#settings-fullscreen')?.addEventListener('click', onToggleFullscreen);
 
   const exportBox = container.querySelector<HTMLTextAreaElement>('#settings-export-box');
   const copyBtn = container.querySelector<HTMLButtonElement>('#settings-copy');
@@ -163,14 +182,14 @@ export function mountPauseModal(
       <div class="gothic-panel" style="width:420px;max-width:100%;padding:24px;display:flex;flex-direction:column;gap:12px;text-align:center">
         <div style="font-size:24px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">⏸ 已暂停</div>
         <div style="font-size:12px;color:var(--text-secondary)">${esc(info.roomLabel)}</div>
-        <button class="bronze-btn primary" id="pause-resume" type="button">继续战斗</button>
+        <button class="bronze-btn primary" id="pause-resume" type="button" data-back="1">继续战斗</button>
         <button class="iron-btn" id="pause-settings" type="button">⚙️ 设置</button>
         <button class="iron-btn" id="pause-abandon" type="button" style="color:#ff8ea0">放弃本局</button>
         <div id="pause-confirm" class="ui-hidden" style="font-size:12px;color:#ffd1d8;background:rgba(60,18,28,0.75);border:1px solid #7a2a3a;border-radius:6px;padding:10px;line-height:1.6">
           放弃后按失败结算：保留 ${info.goldRetained} 金币、${info.crystalsRetained} 结晶，本局拾取的 ${info.itemsCount} 件装备会丢失。
           <div style="display:flex;gap:8px;justify-content:center;margin-top:8px">
             <button class="bronze-btn" id="pause-abandon-yes" type="button">确认放弃</button>
-            <button class="iron-btn" id="pause-abandon-no" type="button">再想想</button>
+            <button class="iron-btn" id="pause-abandon-no" type="button" data-back="2">再想想</button>
           </div>
         </div>
       </div>
@@ -199,7 +218,7 @@ export function mountConfirmModal(
         <div style="font-size:13px;color:#d8cfe6;line-height:1.6">${esc(opts.body)}</div>
         <div style="display:flex;gap:10px;justify-content:center">
           <button class="bronze-btn" id="confirm-yes" type="button">${esc(opts.confirmLabel)}</button>
-          <button class="iron-btn" id="confirm-no" type="button">${esc(opts.cancelLabel ?? '取消')}</button>
+          <button class="iron-btn" id="confirm-no" type="button" data-back="1">${esc(opts.cancelLabel ?? '取消')}</button>
         </div>
       </div>
     </div>

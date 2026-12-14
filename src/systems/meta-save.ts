@@ -29,7 +29,23 @@ export interface StorageLike {
   removeItem?(key: string): void;
 }
 
-function getBrowserStorage(): StorageLike | null {
+let storageBackend: StorageLike | null = null;
+
+/**
+ * Replaces the default `localStorage` backend. The packaged apps install a storage that also
+ * mirrors every write to native app storage (see platform/durable-storage.ts).
+ */
+export function setStorageBackend(storage: StorageLike | null): void {
+  storageBackend = storage;
+}
+
+/** Storage keys that hold player progress; the apps mirror these to native storage. */
+export function getPersistentKeys(): string[] {
+  return [SAVE_STORAGE_KEY, SAVE_BACKUP_KEY, RUN_STORAGE_KEY, PROFILE_STORAGE_KEY];
+}
+
+export function getBrowserStorage(): StorageLike | null {
+  if (storageBackend) return storageBackend;
   try {
     if (
       typeof globalThis !== 'undefined' &&
@@ -87,6 +103,8 @@ function normalizeBestTimes(v: unknown): Partial<Record<ClassId, number>> {
 export const SAVE_BACKUP_KEY = `${SAVE_STORAGE_KEY}:backup`;
 export const SAVE_CORRUPT_KEY = `${SAVE_STORAGE_KEY}:corrupt`;
 export const RUN_STORAGE_KEY = `${SAVE_STORAGE_KEY}:run`;
+/** Local player profile (guest id), see services/local-services.ts */
+export const PROFILE_STORAGE_KEY = `${SAVE_STORAGE_KEY}:profile`;
 
 export function createDefaultSettings(): SaveSettings {
   return { quality: 'auto', haptics: true };

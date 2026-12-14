@@ -80,6 +80,8 @@ export interface TitleScreenHandlers {
   onOpenSettings: () => void;
   /** Present when an unfinished run was saved on this device. */
   onResumeRun?: () => void;
+  /** Present in the Android and desktop apps, which can quit themselves. */
+  onExit?: () => void;
 }
 
 export function mountTitleScreen(
@@ -106,6 +108,7 @@ export function mountTitleScreen(
             ${save.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
           <button class="iron-btn" id="title-settings-btn" type="button">⚙️ 设置</button>
+          ${handlers.onExit ? '<button class="iron-btn" id="title-exit-btn" type="button">退出游戏</button>' : ''}
         </div>
       </div>
 
@@ -113,7 +116,7 @@ export function mountTitleScreen(
         <div class="title-eyebrow">2.5D ROGUELIKE ACTION · 破晓回响</div>
         <h1 class="title-logo">深渊契约</h1>
         <p class="title-subtitle">
-          三大职业连招 × 20 枚元素祝福与双生协同 × +12 铁匠强化光效 × 深渊狂宴柱与无尽撤离抉择
+          四大职业连招 × 20 枚元素祝福与双生协同 × +12 铁匠强化光效 × 深渊狂宴柱与无尽撤离抉择
         </p>
         <div class="title-actions">
           ${resumeLabel && handlers.onResumeRun ? `<button class="bronze-btn primary" id="title-resume-btn" type="button">▶ 继续上次探索 · ${esc(resumeLabel)}</button>` : ''}
@@ -125,7 +128,7 @@ export function mountTitleScreen(
       </div>
 
       <div class="title-footer">
-        <span>快捷键：WASD 移动 · J 普攻 · K 跳跃 · Shift/L 闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
+        <span class="title-kb-hint">快捷键：WASD 移动 · J/鼠标左键 普攻 · K 跳跃 · Shift/L/鼠标右键 闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
         <span>${ICON_GOLD} ${save.gold} · ${ICON_CRYSTAL} ${save.abyssCrystals} · ${ICON_SOUL} ${save.abyssSouls}</span>
       </div>
     </div>
@@ -135,6 +138,8 @@ export function mountTitleScreen(
   container.querySelector('#title-daily-btn')?.addEventListener('click', handlers.onQuickDaily);
   container.querySelector('#title-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
   container.querySelector('#title-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  const onExit = handlers.onExit;
+  if (onExit) container.querySelector('#title-exit-btn')?.addEventListener('click', onExit);
   const resume = handlers.onResumeRun;
   if (resume) container.querySelector('#title-resume-btn')?.addEventListener('click', resume);
 }
