@@ -363,15 +363,18 @@ body {
   position: relative;
   z-index: 2;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px;
-  gap: 12px;
+  gap: 8px 12px;
 }
 
 .hub-nav {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .hub-tab-btn {
@@ -402,7 +405,8 @@ body {
 .hub-resources {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .res-chip {
@@ -699,8 +703,10 @@ body {
 
 .map-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px 12px;
   padding: 10px 16px;
 }
 
@@ -2350,6 +2356,7 @@ textarea,
 @media (max-width: 900px), (max-height: 540px) {
   .covenant-layout {
     grid-template-columns: 1fr;
+    flex: none;
   }
   .covenant-grid {
     grid-template-columns: 1fr;

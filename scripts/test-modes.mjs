@@ -71,9 +71,28 @@ function testEveryClassBotSmoke() {
 
 function testBossPair() {
   const w = new CombatWorld({ seed: 5, classId: 'warden', difficultyId: 'normal', roomMode: 'boss', act: 3, layer: 5, bossPair: true, callbacks: noop });
-  const bosses = w.enemies.filter((e) => e.isBoss);
-  assert.equal(bosses.length, 2, 'two bosses at once');
+  const firstBosses = w.enemies.filter((e) => e.isBoss);
+  assert.deepEqual(firstBosses.map((b) => b.enemyId), ['boss_tau'], 'the Minotaur King opens the finale alone');
+  // The Abyss Lord joins once the King drops to half HP.
+  const tau = firstBosses[0];
+  tau.hp = Math.floor(tau.maxHp * 0.5);
+  w.step(FIXED_DT, neutral);
+  const bosses = w.enemies.filter((e) => e.isBoss && e.hp > 0);
+  assert.equal(bosses.length, 2, 'both bosses fight together in the second half');
   assert.deepEqual(new Set(bosses.map((b) => b.enemyId)), new Set(['boss_tau', 'boss_abyss_lord']));
+  // Killing the King before the Lord arrives must not end the room early.
+  const early = new CombatWorld({ seed: 6, classId: 'warden', difficultyId: 'normal', roomMode: 'boss', act: 3, layer: 5, bossPair: true, callbacks: noop });
+  for (const e of early.enemies) e.hp = 0;
+  for (let i = 0; i < 5; i++) early.step(FIXED_DT, neutral);
+  assert.ok(early.enemies.some((e) => e.enemyId === 'boss_abyss_lord' && e.hp > 0), 'the Lord still arrives');
+  assert.equal(early.roomCleared, false, 'room not cleared before the Lord falls');
+  // And it comes on a timer even if the King is never touched.
+  const timed = new CombatWorld({ seed: 7, classId: 'warden', difficultyId: 'normal', roomMode: 'boss', act: 3, layer: 5, bossPair: true, callbacks: noop });
+  for (let i = 0; i < Math.ceil(21 / FIXED_DT); i++) {
+    timed.player.hp = timed.player.maxHp;
+    timed.step(FIXED_DT, neutral);
+  }
+  assert.ok(timed.enemies.some((e) => e.enemyId === 'boss_abyss_lord'), 'the Lord arrives after 20 seconds');
   const solo = new CombatWorld({ seed: 5, classId: 'warden', difficultyId: 'normal', roomMode: 'boss', act: 3, layer: 5, callbacks: noop });
   const soloLord = solo.enemies.find((e) => e.enemyId === 'boss_abyss_lord');
   const pairLord = bosses.find((e) => e.enemyId === 'boss_abyss_lord');
@@ -102,6 +121,8 @@ function testChallengeFlow() {
   // Time trial stages are fixed layouts.
   assert.ok(CHALLENGES.time_trial.stages.every((s) => Number.isFinite(s.seed)));
   assert.ok(CHALLENGES.boss_rush.stages.at(-1).bossPair, 'boss rush ends on the pair');
+  assert.ok(CHALLENGES.boss_rush.boonAtStart, 'boss rush opens with a boon pick');
+  assert.ok(!CHALLENGES.time_trial.boonAtStart, 'time trial has no boons');
 
   assert.equal(getTrialMedal(60), 'gold');
   assert.equal(getTrialMedal(TRIAL_MEDALS[1].maxSeconds), 'silver');

@@ -58,7 +58,7 @@ console.log(
 );
 
 // ---------------------------------------------------------------------------
-// Challenge modes: starter gear only, one boon per cleared Boss Rush stage.
+// Challenge modes: starter gear only; Boss Rush adds one boon at the start and one per cleared stage.
 // ---------------------------------------------------------------------------
 const { CHALLENGES } = await import('../src/systems/challenge.ts');
 console.log('\n挑战模式（初始装备，固定普通难度）· 通关率 / 平均总用时');
@@ -81,7 +81,7 @@ for (const kind of ['time_trial', 'boss_rush']) {
           layer: stage.layer,
           seed: stage.seed ?? seed + i,
           bossPair: stage.bossPair,
-          ...makeLoadout(classId, stage.act, def.boonBetween ? i : 0),
+          ...makeLoadout(classId, stage.act, (def.boonBetween ? i : 0) + (def.boonAtStart ? 1 : 0)),
         });
         if (!r.cleared) ok = false;
         secs += r.seconds;

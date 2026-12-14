@@ -1051,6 +1051,11 @@ class AbyssApp {
   }
 
   /** Covenants in force for the current run (weekly runs use the week's fixed pair). */
+  /** Max HP as combat will see it, so map, campfire and altar numbers match the fight. */
+  private runMaxHp(base: number): number {
+    return Math.round(base * (this.currentRoomModifier()?.playerHpMult ?? 1));
+  }
+
   private runCovenantEffect() {
     const camp = computeCampBonuses(this.save.camp);
     return computeCovenantEffect(this.run?.covenants ?? [], camp.covenantRewardPct);
@@ -1145,7 +1150,8 @@ class AbyssApp {
 
     this.startDraftsLeft = camp.startDrafts;
     if (this.startDraftsLeft > 0) {
-      saveRunSnapshot(this.run);
+      // Show the map behind the opening drafts so the player sees where the run starts.
+      this.enterMap();
       this.openBoonDraft('start');
       return;
     }
@@ -1206,7 +1212,7 @@ class AbyssApp {
     const equipped = this.activeEquipped();
     const mods = this.computeCurrentMods();
     const bonuses = this.computeBuildBonuses();
-    const maxHp = Math.round(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
+    const maxHp = this.runMaxHp(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
     const maxMp = Math.round(classDef.maxMp + (bonuses.flatMp ?? 0) + mods.maxMpBonus);
 
     mountMapScreen(
@@ -1296,17 +1302,19 @@ class AbyssApp {
     const classDef = getClassDef(this.run.classId);
     const mods = this.computeCurrentMods();
     const bonuses = this.computeBuildBonuses();
-    const maxHp = Math.round(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
+    const maxHp = this.runMaxHp(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
     const maxMp = Math.round(classDef.maxMp + (bonuses.flatMp ?? 0) + mods.maxMpBonus);
 
+    const restHeal = 0.45 * this.runCovenantEffect().campHealMult + computeCampBonuses(this.save.camp).campRestBonus;
     mountCampfireModal(this.modalLayer, {
+      restHealPct: restHeal,
       hp: maxHp * this.run.hpRatio,
       maxHp,
       mp: maxMp * this.run.mpRatio,
       maxMp,
       onRest: () => {
         if (!this.run) return;
-        const heal = 0.45 * this.runCovenantEffect().campHealMult + computeCampBonuses(this.save.camp).campRestBonus;
+        const heal = restHeal;
         this.run.hpRatio = Math.min(1, this.run.hpRatio + heal);
         this.run.mpRatio = Math.min(1, this.run.mpRatio + 0.55);
         this.run.potions.hp = Math.min(this.run.potionMax, this.run.potions.hp + 1);
@@ -1334,7 +1342,7 @@ class AbyssApp {
     const classDef = getClassDef(this.run.classId);
     const mods = this.computeCurrentMods();
     const bonuses = this.computeBuildBonuses();
-    const maxHp = Math.round(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
+    const maxHp = this.runMaxHp(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
 
     mountAltarModal(this.modalLayer, {
       hp: maxHp * this.run.hpRatio,
@@ -1419,8 +1427,13 @@ class AbyssApp {
           this.run.itemsLooted.push(item);
           this.showToast(`获得遗物：${item.name}`, 'epic');
         }
-        if (out.followUp === 'boon_draft') this.openBoonDraft('event');
-        else this.enterMap();
+        if (out.followUp === 'boon_draft') {
+          // Not saved until the draft is picked: a reload re-opens this event, and
+          // the seeded roll gives the same result, so nothing is lost or re-rolled.
+          this.openBoonDraft('event');
+        } else {
+          this.enterMap();
+        }
       },
     });
   }
@@ -1772,6 +1785,10 @@ class AbyssApp {
         duosTriggered: 0,
         challenge: createChallengeRun(kind),
       };
+      if (CHALLENGES[kind].boonAtStart) {
+        this.openBoonDraft('challenge');
+        return;
+      }
       this.startChallengeStage();
     });
   }
@@ -1808,6 +1825,8 @@ class AbyssApp {
     }
     if (def.healBetween > 0) {
       this.run.hpRatio = Math.min(1, this.run.hpRatio + def.healBetween);
+      // MP refills between bosses: the caster's mana shield shouldn't start the next fight empty.
+      this.run.mpRatio = 1;
     }
     this.showToast(`第 ${ch.stage + 1} 关完成 · 累计 ${formatSeconds(res.state.elapsed)}`, 'boon');
     if (def.boonBetween) this.openBoonDraft('challenge');

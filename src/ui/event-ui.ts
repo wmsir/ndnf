@@ -32,7 +32,7 @@ export function mountEventModal(
           <div style="font-size:22px;font-weight:900;color:#bff5e6;font-family:var(--font-display)">${esc(view.name)}</div>
           <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">${esc(view.text)}</div>
         </div>
-        <div class="modal-two-col" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">${choices}</div>
+        <div class="modal-two-col" style="display:grid;grid-template-columns:${view.options.length > 2 ? "1fr 1fr" : "1fr"};gap:12px;">${choices}</div>
         <div style="text-align:center">
           <button class="iron-btn" type="button" data-event-option="leave">离开</button>
         </div>

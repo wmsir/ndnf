@@ -232,17 +232,17 @@ export function mountMapScreen(
   container.innerHTML = `
     <div class="map-screen">
       <div class="gothic-panel map-header">
-        <div style="display:flex;align-items:center;gap:12px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
           <span class="badge-pill" style="border-color:#ffd35c;color:#ffe6a1">
             ${esc(ACT_NAMES[viewAct] ?? `第 ${viewAct} 幕`)}
           </span>
-          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日深渊挑战 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
-          ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周种子挑战 ${esc(state.runMap.weekKey)}</span>` : ''}
+          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日挑战 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
+          ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周挑战 ${esc(state.runMap.weekKey)}</span>` : ''}
           ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join('、'))}">📜 契约热度 🔥${state.covenantHeat}</span>` : ''}
           ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 无尽深潜 层数 ${state.endlessDepth}</span>` : ''}
           <span class="badge-pill" style="border-color:#ff9d3b;color:#ffd19c">收益倍率 ×${state.extractionMult.toFixed(1)}</span>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">
           <span class="res-chip">❤️ ${Math.round(state.hp)}/${Math.round(state.maxHp)}</span>
           <span class="res-chip">💧 ${Math.round(state.mp)}/${Math.round(state.maxMp)}</span>
           <span class="res-chip">${ICON_GOLD} ${state.gold}</span>
@@ -332,6 +332,8 @@ export function mountMapScreen(
 export function mountCampfireModal(
   container: HTMLElement,
   opts: {
+    /** Fraction of max HP restored by resting, after covenants and camp upgrades. */
+    restHealPct?: number;
     hp: number;
     maxHp: number;
     mp: number;
@@ -352,7 +354,7 @@ export function mountCampfireModal(
           <button class="boon-card" id="camp-rest-btn" style="min-height:150px;border-color:#52e088" type="button">
             <div>
               <div style="font-size:18px;font-weight:800;color:#8effb5">${ICON_HP_POT} 休整复苏</div>
-              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">立即恢复 45% 最大生命与 55% 最大魔法值，并补充 +1 生命药剂。</div>
+              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">立即恢复 ${Math.round((opts.restHealPct ?? 0.45) * 100)}% 最大生命与 55% 最大魔法值，并补充 +1 生命药剂。</div>
             </div>
             <div style="font-size:12px;color:#8effb5;font-weight:700">安全稳健 →</div>
           </button>

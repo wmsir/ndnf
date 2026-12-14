@@ -10,8 +10,8 @@ import type {
 /**
  * Challenge modes: short, replayable runs that skip the star map.
  *
- * - Boss Rush (首领连战): the three act bosses back to back. HP carries over, a boon is
- *   picked and 30% HP restored between bosses. No revive coins.
+ * - Boss Rush (首领连战): the bosses back to back. HP carries over, a boon is picked at
+ *   the start and between bosses, and 30% HP is restored between bosses. No revive coins.
  * - Time Trial (深渊竞速): three fixed-seed combat rooms (acts 1→3) against the clock.
  *   Same layout every time, so times are comparable; medals pay out once each.
  *
@@ -40,6 +40,8 @@ export interface ChallengeDef {
   healBetween: number;
   /** Offer a boon draft between stages */
   boonBetween: boolean;
+  /** Offer one boon draft before the first stage */
+  boonAtStart?: boolean;
   clearReward: { gold: number; crystals: number };
   /** First clear of the day pays extra */
   firstClearBonusCrystals: number;
@@ -50,14 +52,17 @@ export const CHALLENGES: Record<ChallengeKind, ChallengeDef> = {
     kind: 'boss_rush',
     name: '首领连战',
     icon: '👑',
-    desc: '固定普通难度，连续挑战首领，终章两位首领同时登场，中途无法复活。每击败一关可选一个祝福并恢复 30% 生命。',
+    desc: '固定普通难度，连续挑战首领，终章牛头王先登场、魔君随后赶到，中途无法复活。开局和每击败一关各选一个祝福，过关恢复 30% 生命并回满魔力。',
     stages: [
       { roomMode: 'boss', act: 1, layer: 5, bgKey: 'bg-ruins' },
       { roomMode: 'boss', act: 2, layer: 5, bgKey: 'bg-abyss' },
-      { roomMode: 'boss', act: 3, layer: 5, bgKey: 'bg-abyss', bossPair: true },
+      // The finale fields two bosses, so they use second-act strength; at third-act
+      // strength light classes with only a few boons could not survive it.
+      { roomMode: 'boss', act: 2, layer: 5, bgKey: 'bg-abyss', bossPair: true },
     ],
     healBetween: 0.3,
     boonBetween: true,
+    boonAtStart: true,
     clearReward: { gold: 360, crystals: 30 },
     firstClearBonusCrystals: 20,
   },

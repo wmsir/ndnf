@@ -29,7 +29,7 @@ import { getActiveEquippedItems, isItemUsableByClass } from '../systems/meta-sav
 import { renderStoreTab, wireStoreTab, type StoreHandlers, type StoreView } from './store-ui.ts';
 import { getAchievementProgress } from '../systems/achievements.ts';
 import { assets } from '../render/assets.ts';
-import { ICON_CRYSTAL, ICON_GOLD, ICON_HP_POT, ICON_SOUL } from './icons.ts';
+import { ICON_CRYSTAL, ICON_GOLD, ICON_HP_POT, ICON_MP_POT, ICON_SOUL } from './icons.ts';
 import {
   ICON_SHARD,
   renderCampTab,
@@ -39,7 +39,14 @@ import {
   type AbyssTabHandlers,
 } from './abyss-ui.ts';
 import { computeCovenantEffect } from '../systems/covenants.ts';
-import { CAMP_COSTS, computeCampBonuses, type CodexCategory } from '../systems/progression.ts';
+import {
+  CAMP_COSTS,
+  computeCampBonuses,
+  getIsoWeekKey,
+  weeklyCovenants,
+  type CodexCategory,
+} from '../systems/progression.ts';
+import { EXTRACT_CONFIG } from '../data/constants.ts';
 
 export type HubTabId =
   | 'expedition'
@@ -187,24 +194,37 @@ export function mountHubScreen(
   const campUpgradable = Object.values(save.camp).some((lv) => lv < CAMP_COSTS.length && save.abyssShards >= CAMP_COSTS[lv]);
 
   const tabs: Array<{ id: HubTabId; label: string }> = [
-    { id: 'expedition', label: '⚔️ 出征选人' },
-    { id: 'covenant', label: `📜 契约·周赛${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
+    { id: 'expedition', label: '⚔️ 出征' },
+    { id: 'covenant', label: `📜 契约${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
     { id: 'camp', label: `🏕️ 营地${campUpgradable ? ' (!)' : ''}` },
     { id: 'codex', label: '📖 图鉴' },
-    { id: 'forge', label: '🔨 铁匠强化炉' },
-    { id: 'armory', label: '🛡️ 装备库' },
-    { id: 'talents', label: '✨ 深渊天赋树' },
+    { id: 'forge', label: '🔨 强化' },
+    { id: 'armory', label: '🛡️ 装备' },
+    { id: 'talents', label: '✨ 天赋' },
     {
       id: 'achievements',
       label: `🏆 成就${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
     },
-    { id: 'store', label: `🛍️ 商城·衣橱${view.store.daily.claimedToday ? '' : ' (1)'}` },
+    { id: 'store', label: `🛍️ 商城${view.store.daily.claimedToday ? '' : ' (1)'}` },
   ];
 
+  // Short labels keep all nine tabs and the resource bar on one row at 1280px wide;
+  // the full name sits in the tooltip.
+  const tabTitles: Record<HubTabId, string> = {
+    expedition: '出征选人',
+    covenant: '深渊契约与每周挑战',
+    camp: '深渊营地',
+    codex: '深渊图鉴',
+    forge: '铁匠强化炉',
+    armory: '装备库',
+    talents: '深渊天赋树',
+    achievements: '成就',
+    store: '商城与衣橱',
+  };
   const tabsHtml = tabs
     .map(
       (t) =>
-        `<button class="hub-tab-btn ${view.activeTab === t.id ? 'active' : ''}" data-hub-tab="${t.id}" type="button">${t.label}</button>`,
+        `<button class="hub-tab-btn ${view.activeTab === t.id ? 'active' : ''}" data-hub-tab="${t.id}" title="${tabTitles[t.id]}" type="button">${t.label}</button>`,
     )
     .join('');
 
@@ -260,7 +280,18 @@ export function mountHubScreen(
       .join('');
 
     const activeCls = CLASSES[save.selectedClass];
-    const covEff = computeCovenantEffect(save.covenant.selected, computeCampBonuses(save.camp).covenantRewardPct);
+    const campEff = computeCampBonuses(save.camp);
+    const covEff = computeCovenantEffect(save.covenant.selected, campEff.covenantRewardPct);
+    // What the next run will actually start with, matching startNewRun().
+    const previewCov =
+      view.isWeeklySelected && !view.isDailySelected
+        ? computeCovenantEffect(weeklyCovenants(getIsoWeekKey()), campEff.covenantRewardPct)
+        : covEff;
+    const previewPotionBase = 3 + talentBonuses.potionMaxBonus;
+    const previewHpPots = Math.max(0, previewPotionBase + campEff.extraHpPotions + previewCov.potionDelta);
+    const previewMpPots = Math.max(0, previewPotionBase + campEff.extraMpPotions + previewCov.potionDelta);
+    const previewRevives = previewCov.noRevive ? 0 : EXTRACT_CONFIG.baseReviveCoins + talentBonuses.reviveCoins;
+    const previewRerolls = 1 + talentBonuses.rerolls + campEff.extraRerolls;
     const dailyDate = getDailyDateString();
     const dailyDone = save.dailyClearedDate === dailyDate;
     const dailyMod = getDailyModifier(dailyDate);
@@ -317,7 +348,8 @@ export function mountHubScreen(
             <div style="background:rgba(17,14,26,0.85);border:1px solid #3c344f;border-radius:6px;padding:10px;font-size:12px;display:flex;flex-direction:column;gap:4px;">
               <div style="font-weight:800;color:var(--gold)">出征战力预览 · ${esc(activeCls.name)}</div>
               <div>基础+装备+天赋 ATK: <strong>${activeCls.baseAtk + eqBonuses.flatAtk + talentBonuses.atk}</strong> · HP: <strong>${activeCls.maxHp + eqBonuses.flatHp + talentBonuses.hp}</strong></div>
-              <div>武器强化光效: <strong>+${eqBonuses.weaponEnhanceLevel}</strong> · 初始复活币: <strong>${2 + talentBonuses.reviveCoins}</strong> · 重骰: <strong>${1 + talentBonuses.rerolls}</strong></div>
+              <div>武器强化光效: <strong>+${eqBonuses.weaponEnhanceLevel}</strong> · 初始复活币: <strong>${previewRevives}</strong>${previewCov.noRevive ? '（契约禁用）' : ''} · 重骰: <strong>${previewRerolls}</strong></div>
+              <div>开局药剂: <strong>${ICON_HP_POT}${previewHpPots} · ${ICON_MP_POT}${previewMpPots}</strong>${campEff.startDrafts ? ` · 开局祝福: <strong>${campEff.startDrafts}</strong> 次` : ''}${campEff.startAwakening ? ` · 觉醒预充: <strong>${Math.min(100, 35 + campEff.startAwakening)}%</strong>` : ''}</div>
             </div>
 
             <div>

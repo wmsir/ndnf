@@ -126,6 +126,13 @@ function createMulberry32(seed: number): () => number {
   };
 }
 
+/** Boss Rush finale: each boss of the pair has this share of its solo HP. */
+const PAIR_BOSS_HP_MULT = 0.7;
+/** The Abyss Lord joins when the Minotaur King drops to this HP share… */
+const PAIR_LORD_JOIN_HP = 0.5;
+/** …or after this many seconds, whichever comes first. */
+const PAIR_LORD_JOIN_SECONDS = 20;
+
 export class CombatWorld {
   public readonly classId: ClassId;
   public readonly difficultyId: DifficultyId;
@@ -136,6 +143,8 @@ export class CombatWorld {
   public readonly extractionMult: number;
   public readonly isDaily: boolean;
   public readonly bossPair: boolean;
+  /** Boss Rush finale: the Abyss Lord has not arrived yet. */
+  private pairLordPending = false;
   public readonly modifier: RoomModifier | null;
   public readonly bgKey: string;
 
@@ -427,16 +436,12 @@ export class CombatWorld {
       // Boss Rush finale: both act bosses at once, each a little less durable.
       this.totalWaves = 1;
       this.waveIndex = 1;
-      const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
-      for (const [id, x, y] of [
-        ['boss_tau', 1040, midY - 40],
-        ['boss_abyss_lord', 1440, midY + 40],
-      ] as const) {
-        const boss = this.spawnEnemy(id, x, y);
-        boss.maxHp = Math.round(boss.maxHp * 0.7);
-        boss.hp = boss.maxHp;
-      }
-      this.announceWave('终章 · 双王同时降临!', 2.6);
+      // The Abyss Lord joins once the first king is worn down (or after a while),
+      // so the two bosses overlap for the second half instead of the whole fight.
+      // Light classes were being pinned between both bosses from the first second.
+      this.spawnPairBoss('boss_tau');
+      this.pairLordPending = true;
+      this.announceWave('终章 · 牛头王先行降临，魔君随后赶到!', 2.6);
       return;
     }
 
@@ -478,6 +483,28 @@ export class CombatWorld {
     this.totalWaves = 3;
     this.waveIndex = 1;
     this.spawnCombatWave(1);
+  }
+
+  /** Boss Rush finale boss: each of the pair is a little less durable than solo. */
+  private spawnPairBoss(id: 'boss_tau' | 'boss_abyss_lord'): Actor {
+    const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
+    const x = id === 'boss_tau' ? 1040 : Math.min(WORLD_ROOM_W - 160, Math.max(this.player.x + 420, 1440));
+    const boss = this.spawnEnemy(id, x, id === 'boss_tau' ? midY - 40 : midY + 40);
+    boss.maxHp = Math.round(boss.maxHp * PAIR_BOSS_HP_MULT);
+    boss.hp = boss.maxHp;
+    return boss;
+  }
+
+  /** Brings in the second Boss Rush finale boss when its cue is met. */
+  private updatePairBossArrival(): void {
+    if (!this.pairLordPending) return;
+    const tau = this.enemies.find((e) => e.enemyId === 'boss_tau');
+    const worn = !tau || tau.hp <= 0 || tau.hp / tau.maxHp <= PAIR_LORD_JOIN_HP;
+    if (!worn && this.runTime < PAIR_LORD_JOIN_SECONDS) return;
+    this.pairLordPending = false;
+    this.spawnPairBoss('boss_abyss_lord');
+    this.announceWave('深渊魔君·阿撒托斯 加入战场!', 2.2);
+    this.shakeTimer = Math.max(this.shakeTimer, 0.35);
   }
 
   private spawnCombatWave(wave: number): void {
@@ -703,6 +730,8 @@ export class CombatWorld {
       this.emitDecal('scorch', b.x, b.y, b.radius * 0.7, '#ff8a3d');
       this.shakeTimer = Math.max(this.shakeTimer, 0.25);
       const p = this.player;
+      // Once the last enemy is down the room is won, so a leftover blast only shows.
+      if (this.clearDelayTimer >= 0 || this.roomCleared) continue;
       if (p.hp <= 0 || p.invulnTimer > 0 || p.z >= 65) continue;
       if (Math.hypot(p.x - b.x, (p.y - b.y) * 1.4) > b.radius) continue;
       const mitigation = 100 / (100 + p.def * 2.2);
@@ -1942,6 +1971,7 @@ export class CombatWorld {
 
   private checkRoomClear(dt: number): void {
     if (this.roomCleared || this.gameOverTriggered) return;
+    this.updatePairBossArrival();
 
     const aliveEnemies = this.enemies.filter((e) => e.state !== 'dead' && e.hp > 0);
     if (aliveEnemies.length > 0) return;

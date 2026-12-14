@@ -106,6 +106,13 @@ function testEvents() {
   assert.ok(resolveEvent('abyss_spring', 'drink', broke, 1, 'n'));
   assert.equal(resolveEvent('wandering_merchant', 'revive', { ...ctx, noRevive: true }, 1, 'n'), null);
 
+  // Nothing is sold or offered that can't be used: full potions and full HP grey options out.
+  const stocked = { ...ctx, hpRatio: 1, potions: { hp: 5, mp: 5 }, potionMax: 3 };
+  assert.equal(resolveEvent('wandering_merchant', 'potions', stocked, 1, 'n'), null, 'no potion sale when full');
+  assert.equal(resolveEvent('abyss_spring', 'fill', stocked, 1, 'n'), null, 'no refill when both full');
+  assert.equal(resolveEvent('abyss_spring', 'drink', stocked, 1, 'n'), null, 'no drink at full HP');
+  assert.ok(resolveEvent('abyss_spring', 'fill', { ...stocked, potions: { hp: 5, mp: 2 } }, 1, 'n'), 'refill allowed if one kind has room');
+
   // Merchant hall discount reaches the event merchant.
   const disc = resolveEvent('wandering_merchant', 'potions', { ...ctx, shopDiscount: 0.2 }, 1, 'n');
   assert.equal(disc.gold, -discountedPrice(120, 0.2));
@@ -321,6 +328,31 @@ const { describeEvent: dEv } = await import('../src/systems/events.ts');
   assert.ok(renderCovenantTab(full, true).includes('5:21') || renderCovenantTab(full, true).includes('321'), 'weekly board shows the time');
   for (const id of MAP_EVENT_IDS) assert.ok(!JSON.stringify(dEv(id, { act: 1, gold: 0, hpRatio: 1, potions: { hp: 0, mp: 0 }, potionMax: 3, shopDiscount: 0 })).includes('undefined'));
 }
+// The campfire card states the heal the player will actually get.
+{
+  const { mountCampfireModal } = await import('../src/ui/map-ui.ts');
+  const box = { innerHTML: '', querySelector: () => null };
+  mountCampfireModal(box, { restHealPct: 0.225, hp: 10, maxHp: 100, mp: 10, maxMp: 100, onRest() {}, onTemper() {} });
+  assert.ok(box.innerHTML.includes('恢复 23% 最大生命'), 'campfire text follows the real heal');
+  mountCampfireModal(box, { hp: 10, maxHp: 100, mp: 10, maxMp: 100, onRest() {}, onTemper() {} });
+  assert.ok(box.innerHTML.includes('恢复 45% 最大生命'), 'default heal text');
+}
+
+// A volatile elite's blast can't hurt the player once the room is already won.
+{
+  const { CombatWorld } = await import('../src/engine/world.ts');
+  const { FIXED_DT } = await import('../src/data/constants.ts');
+  const idle = { left: false, right: false, up: false, down: false, jump: false, attack: false, dash: false };
+  const w = new CombatWorld({ seed: 3, classId: 'warden', difficultyId: 'normal', roomMode: 'combat', act: 1, layer: 2, callbacks: { onRoomCleared() {}, onBossCleared() {}, onGameOver() {}, onToast() {} } });
+  w.totalWaves = 1;
+  for (const e of w.enemies) e.hp = 0;
+  w.pendingBlasts.push({ x: w.player.x, y: w.player.y, timer: 0.05, radius: 400, dmg: 99999 });
+  w.player.invulnTimer = 0;
+  const hp = w.player.hp;
+  for (let i = 0; i < 10; i++) w.step(FIXED_DT, idle);
+  assert.equal(w.player.hp, hp, 'leftover blast after the last kill deals no damage');
+}
+
 console.log(
   `[test-progression] ALL PASS: ${COVENANT_IDS.length} covenants, ${MAP_EVENT_IDS.length} events, ${CAMP_FACILITY_IDS.length} camp facilities, codex milestones, weekly seed board, ${ELITE_AFFIX_IDS.length} elite affixes, save migration.`,
 );

@@ -116,7 +116,12 @@ export function describeEvent(id: MapEventId, ctx: EventContext): EventView {
         icon: '🧳',
         text: '一个背着巨大行囊的商人在岔路口歇脚，见你走来便摊开了货物。',
         options: opts([
-          { id: 'potions', label: `买 2 瓶生命药剂（${p.potions} 金币）`, desc: '药剂数可以超过上限 2 瓶。', disabled: needGold(ctx, p.potions) },
+          {
+            id: 'potions',
+            label: `买 2 瓶生命药剂（${p.potions} 金币）`,
+            desc: '药剂数可以超过上限 2 瓶。',
+            disabled: ctx.potions.hp >= ctx.potionMax + 2 ? '生命药剂已经带满了' : needGold(ctx, p.potions),
+          },
           { id: 'revive', label: `买 1 枚复活币（${p.revive} 金币）`, desc: '倒下时可原地满血复活。', disabled: ctx.noRevive ? '绝路之契：本局不能获得复活币' : needGold(ctx, p.revive) },
         ]),
       };
@@ -168,8 +173,13 @@ export function describeEvent(id: MapEventId, ctx: EventContext): EventView {
         icon: '⛲',
         text: '幽蓝的泉水静静流淌，散发着让人安心的气息。',
         options: opts([
-          { id: 'drink', label: '饮下泉水', desc: '恢复 40% 生命。' },
-          { id: 'fill', label: '灌满药瓶', desc: '生命、魔力药剂各 +1。' },
+          { id: 'drink', label: '饮下泉水', desc: '恢复 40% 生命。', disabled: ctx.hpRatio >= 0.999 ? '生命已满' : null },
+          {
+            id: 'fill',
+            label: '灌满药瓶',
+            desc: '生命、魔力药剂各 +1。',
+            disabled: ctx.potions.hp >= ctx.potionMax + 2 && ctx.potions.mp >= ctx.potionMax + 2 ? '药剂已经带满了' : null,
+          },
         ]),
       };
   }
