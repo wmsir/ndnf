@@ -56,7 +56,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
+      # The ubuntu runner image ships the Android SDK (ANDROID_HOME); Gradle fetches any missing platform.
+      - run: echo "ANDROID_HOME=$ANDROID_HOME" && ls "$ANDROID_HOME/platforms"
       - run: npm ci
       - run: npm run build
       - run: npx cap sync android
