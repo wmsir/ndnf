@@ -750,6 +750,8 @@ export interface Actor {
   walkDistAccum: number;
   walkPhase: 0 | 1 | 2 | 3;
   animTime: number;
+  jumpTakeoffTimer?: number;
+  landSquashTimer?: number;
   spriteKey: string;
   flashTimer: number;
   weaponEnhanceLevel: number;
@@ -870,7 +872,29 @@ export interface VfxEvent {
     | 'level_beam'
     | 'awakening'
     | 'footstep'
-    | 'wave_portal';
+    | 'wave_portal'
+    | 'jump_dust'
+    | 'land_dust'
+    | 'evade_burst'
+    | 'thrust'
+    | 'ground_slam'
+    | 'vortex_slash'
+    | 'blood_eruption'
+    | 'cross_slash'
+    | 'rising_dragon'
+    | 'iaido_flash'
+    | 'thunder_pierce'
+    | 'phantom_flurry'
+    | 'ice_bloom'
+    | 'sky_thunder'
+    | 'void_singularity'
+    | 'arcane_beam'
+    | 'frost_whirlwind'
+    | 'glacier_fissure'
+    | 'awakening_blood'
+    | 'awakening_sword'
+    | 'awakening_meteor'
+    | 'awakening_frost';
   x: number;
   y: number;
   z: number;
@@ -880,6 +904,9 @@ export interface VfxEvent {
   points?: Array<{ x: number; y: number; z: number }>;
   radius?: number;
   facing?: 1 | -1;
+  angle?: number;
+  variant?: number;
+  scale?: number;
   color: string;
   spriteKey?: string;
   duration: number;

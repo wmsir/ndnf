@@ -23,8 +23,8 @@ export const GRAVITY = 1950;
 export const FIXED_DT = 1 / 60;
 
 // Distance-driven walk / dash animation cadence
-export const WALK_CADENCE_PX = 90;
-export const DASH_CADENCE_PX = 140;
+export const WALK_CADENCE_PX = 64;
+export const DASH_CADENCE_PX = 96;
 export const COMBO_DECAY_SEC = 3.4;
 
 // Pool caps for deterministic 60fps performance

@@ -12,7 +12,7 @@ import {
 import type { CombatWorld } from '../engine/world.ts';
 import { getWeaponAuraTier } from '../systems/loot-forge.ts';
 import { assets } from './assets.ts';
-import { glow } from './quality.ts';
+import { glow, renderQuality } from './quality.ts';
 import { composeClassSkin, getTintedSprite, hslHex } from './skins.ts';
 import { getClassDef } from '../data/classes.ts';
 import type { SkinDef } from '../monetization/catalog.ts';
@@ -52,6 +52,53 @@ type RenderableEntry =
   | { kind: 'loot'; y: number; loot: LootDrop }
   | { kind: 'proj'; y: number; proj: ProjectileEntity };
 
+const panoramaCache = new Map<string, HTMLCanvasElement>();
+
+function getRoomPanorama(
+  bgKey: string,
+  img: HTMLImageElement,
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || !img.naturalWidth || !img.naturalHeight) {
+    return null;
+  }
+  const cacheKey = `${bgKey}:${img.currentSrc || img.src}`;
+  const cached = panoramaCache.get(cacheKey);
+  if (cached) return cached;
+
+  const pano = document.createElement('canvas');
+  pano.width = WORLD_ROOM_W;
+  pano.height = STAGE_H;
+  const pCtx = pano.getContext('2d');
+  if (!pCtx) return null;
+
+  // Base tile covers 0..STAGE_W seamlessly
+  pCtx.drawImage(img, 0, 0, STAGE_W, STAGE_H);
+
+  // Feathered second tile covers 1020..1920 with uniform lighting direction and zero cut seam
+  const overlap = 260;
+  const extStart = STAGE_W - overlap;
+  const extCanvas = document.createElement('canvas');
+  extCanvas.width = STAGE_W;
+  extCanvas.height = STAGE_H;
+  const eCtx = extCanvas.getContext('2d');
+  if (eCtx) {
+    eCtx.drawImage(img, 0, 0, STAGE_W, STAGE_H);
+    eCtx.globalCompositeOperation = 'destination-in';
+    const mask = eCtx.createLinearGradient(0, 0, overlap, 0);
+    mask.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    mask.addColorStop(0.5, 'rgba(0, 0, 0, 0.52)');
+    mask.addColorStop(1, 'rgba(0, 0, 0, 1)');
+    eCtx.fillStyle = mask;
+    eCtx.fillRect(0, 0, STAGE_W, STAGE_H);
+    pCtx.drawImage(extCanvas, extStart, 0);
+  } else {
+    pCtx.drawImage(img, extStart, 0, STAGE_W, STAGE_H);
+  }
+
+  panoramaCache.set(cacheKey, pano);
+  return pano;
+}
+
 function drawSpriteCentered(
   ctx: CanvasRenderingContext2D,
   spriteKey: string,
@@ -64,6 +111,8 @@ function drawSpriteCentered(
   opts?: {
     tiltRad?: number;
     bobY?: number;
+    scaleX?: number;
+    scaleY?: number;
     flash?: boolean;
     auraColor?: string;
     auraTier?: 0 | 7 | 10 | 12;
@@ -114,7 +163,7 @@ function drawSpriteCentered(
     const ay = asset.meta.anchorY ?? 0.96;
 
     const flipFactor = asset.meta.flipDefault ? -facing : facing;
-    ctx.scale(flipFactor, 1);
+    ctx.scale(flipFactor * (opts?.scaleX ?? 1), opts?.scaleY ?? 1);
 
     if (opts?.superArmor) {
       ctx.shadowColor = '#ffb038';
@@ -175,54 +224,17 @@ function drawBackground(
   ctx: CanvasRenderingContext2D,
   bgKey: string,
   camX: number,
+  simTime: number,
 ): void {
   const bg = assets.get(bgKey) ?? assets.get('bg-forest') ?? assets.get('bg-ruins');
-  const horizonY = FLOOR_MIN_Y - 24;
+  const floorX = -Math.round(camX);
   if (bg) {
-    const imgW = bg.img.naturalWidth || STAGE_W;
-    const imgH = bg.img.naturalHeight || STAGE_H;
-
-    // 1) Upper sky/ruins backdrop keeps subtle atmospheric parallax
-    const maxCam = Math.max(1, WORLD_ROOM_W - STAGE_W);
-    const scrollRatio = Math.max(0, Math.min(1, camX / maxCam));
-    const overhang = 180;
-    const drawW = STAGE_W + overhang;
-    const offsetX = -scrollRatio * overhang;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, STAGE_W, horizonY + 6);
-    ctx.clip();
-    ctx.drawImage(bg.img, offsetX, 0, drawW, STAGE_H);
-    ctx.restore();
-
-    // 2) Playable cobblestone floor locked 1:1 to world camera so props/loot never slide
-    const srcY = Math.floor(imgH * (horizonY / STAGE_H));
-    const srcH = Math.max(1, imgH - srcY);
-    const dstH = STAGE_H - horizonY;
-    const floorX = -Math.round(camX);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, horizonY, STAGE_W, dstH);
-    ctx.clip();
-    ctx.drawImage(bg.img, 0, srcY, imgW, srcH, floorX, horizonY, STAGE_W, dstH);
-    ctx.save();
-    ctx.translate(floorX + STAGE_W * 2, horizonY);
-    ctx.scale(-1, 1);
-    ctx.drawImage(bg.img, 0, srcY, imgW, srcH, 0, 0, STAGE_W, dstH);
-    ctx.restore();
-    ctx.restore();
-
-    // Soft atmospheric blend across the horizon split
-    ctx.save();
-    const seamGrad = ctx.createLinearGradient(0, horizonY - 14, 0, horizonY + 14);
-    seamGrad.addColorStop(0, 'rgba(10, 8, 16, 0)');
-    seamGrad.addColorStop(0.5, 'rgba(10, 8, 16, 0.38)');
-    seamGrad.addColorStop(1, 'rgba(10, 8, 16, 0)');
-    ctx.fillStyle = seamGrad;
-    ctx.fillRect(0, horizonY - 14, STAGE_W, 28);
-    ctx.restore();
+    const pano = getRoomPanorama(bgKey, bg.img);
+    if (pano) {
+      ctx.drawImage(pano, floorX, 0);
+    } else {
+      ctx.drawImage(bg.img, floorX, 0, STAGE_W, STAGE_H);
+    }
   } else {
     const grad = ctx.createLinearGradient(0, 0, 0, STAGE_H);
     grad.addColorStop(0, '#160f24');
@@ -232,24 +244,32 @@ function drawBackground(
     ctx.fillRect(0, 0, STAGE_W, STAGE_H);
   }
 
-  // Subtle floor boundary depth vignette
+  // Subtle ambient atmosphere motes strictly in upper air (never over ground tiles)
   ctx.save();
-  const floorGrad = ctx.createLinearGradient(0, FLOOR_MIN_Y - 12, 0, STAGE_H);
-  floorGrad.addColorStop(0, 'rgba(10, 8, 16, 0.18)');
-  floorGrad.addColorStop(0.2, 'rgba(10, 8, 16, 0)');
-  floorGrad.addColorStop(1, 'rgba(5, 4, 9, 0.42)');
-  ctx.fillStyle = floorGrad;
-  ctx.fillRect(0, FLOOR_MIN_Y - 12, STAGE_W, STAGE_H - FLOOR_MIN_Y + 12);
+  const bottomFade = ctx.createLinearGradient(0, STAGE_H - 70, 0, STAGE_H);
+  bottomFade.addColorStop(0, 'rgba(5, 4, 9, 0)');
+  bottomFade.addColorStop(1, 'rgba(5, 4, 9, 0.34)');
+  ctx.fillStyle = bottomFade;
+  ctx.fillRect(0, STAGE_H - 70, STAGE_W, 70);
 
-  // Subtle lane horizon highlight
-  ctx.strokeStyle = 'rgba(217, 167, 74, 0.16)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(0, FLOOR_MIN_Y);
-  ctx.lineTo(STAGE_W, FLOOR_MIN_Y);
-  ctx.moveTo(0, FLOOR_MAX_Y + 6);
-  ctx.lineTo(STAGE_W, FLOOR_MAX_Y + 6);
-  ctx.stroke();
+  if (!renderQuality.low) {
+    // Upper drifting atmosphere motes (above foliage/floor transition band)
+    const isAbyss = bgKey === 'bg-abyss';
+    const isRuins = bgKey === 'bg-ruins';
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 14; i++) {
+      const worldX = ((i * 157 + simTime * (12 + (i % 4) * 5)) % WORLD_ROOM_W);
+      const sx = worldX - Math.round(camX);
+      if (sx < -20 || sx > STAGE_W + 20) continue;
+      const sy = 64 + ((i * 89 + Math.sin(simTime * 1.1 + i) * 16) % 240);
+      const pulse = 0.22 + 0.25 * (0.5 + 0.5 * Math.sin(simTime * 2.2 + i * 1.7));
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = isAbyss ? '#c98aff' : isRuins ? '#ffe094' : '#9ee5a6';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 1.5 + (i % 3) * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
   ctx.restore();
 }
 
@@ -267,19 +287,78 @@ function renderActor(
 
   drawGroundShadow(ctx, sx, groundY, actor.z, actor.isBoss ? 68 : 34);
 
-  // 4-phase alternating walk stride modulation
+  // Ground landing ring indicator when airborne player jumps
+  if (actor.isPlayer && actor.z > 18) {
+    ctx.save();
+    const ringScale = Math.max(0.45, 1 - actor.z / 300);
+    ctx.strokeStyle = 'rgba(255, 224, 138, 0.42)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(sx, groundY, 32 * ringScale, 11 * ringScale, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Continuous walk/dash stride + jump/land squash-and-stretch kinematics
   let bobY = 0;
   let tiltRad = 0;
-  if (actor.state === 'walk' || actor.state === 'dash') {
-    if (actor.walkPhase === 1) {
-      bobY = -4;
-      tiltRad = actor.facing * 0.035;
-    } else if (actor.walkPhase === 3) {
-      bobY = -4;
-      tiltRad = actor.facing * -0.035;
+  let scaleX = 1;
+  let scaleY = 1;
+
+  if (actor.z > 2) {
+    if (actor.state === 'attack' || actor.state === 'skill') {
+      tiltRad = actor.facing * 0.12;
+      scaleX = 1.06;
+      scaleY = 0.95;
+    } else if (actor.vz > 140) {
+      // Rising takeoff stretch
+      scaleX = 0.90;
+      scaleY = 1.12;
+      tiltRad = actor.facing * 0.09;
+    } else if (actor.vz > -140) {
+      // Apex mid-air tuck
+      scaleX = 1.05;
+      scaleY = 0.94;
+      tiltRad = actor.facing * (Math.abs(actor.vx) > 20 ? 0.13 : 0.04);
+    } else {
+      // Descending brace
+      scaleX = 0.94;
+      scaleY = 1.07;
+      tiltRad = actor.facing * -0.06;
     }
+  } else if (actor.state === 'walk' || actor.state === 'dash') {
+    const strideStep = actor.state === 'dash' ? 96 : 64;
+    const stride = (actor.walkPhase + Math.min(1, actor.walkDistAccum / strideStep)) * (Math.PI * 0.5);
+    const stepArc = Math.abs(Math.sin(stride));
+    if (actor.state === 'dash') {
+      bobY = -stepArc * 7.5;
+      tiltRad = actor.facing * 0.14;
+      scaleX = 1.07;
+      scaleY = 0.94;
+    } else {
+      bobY = -stepArc * 6.5;
+      tiltRad = actor.facing * (0.045 + Math.cos(stride) * 0.032);
+      scaleY = 1 + (stepArc - 0.45) * 0.055;
+      scaleX = 1 / scaleY;
+    }
+  } else if (actor.state === 'attack' || actor.state === 'skill') {
+    tiltRad = actor.facing * 0.075;
+    scaleX = 1.06;
+    scaleY = 0.95;
   } else if (actor.state === 'idle') {
-    bobY = Math.sin(simTime * 3.2 + actor.id) * 1.5;
+    // Keep feet planted cleanly on shadow while breathing gently
+    scaleY = 1 + Math.sin(simTime * 3.0 + actor.id) * 0.022;
+    scaleX = 1 / scaleY;
+  }
+
+  if ((actor.landSquashTimer ?? 0) > 0 && actor.z <= 2) {
+    const k = Math.min(1, (actor.landSquashTimer ?? 0) / 0.16);
+    scaleX *= 1 + 0.18 * k;
+    scaleY *= 1 - 0.16 * k;
+  } else if ((actor.jumpTakeoffTimer ?? 0) > 0 && actor.z <= 18) {
+    const k = Math.min(1, (actor.jumpTakeoffTimer ?? 0) / 0.14);
+    scaleX *= 1 - 0.08 * k;
+    scaleY *= 1 + 0.10 * k;
   }
 
   let auraTier: 0 | 7 | 10 | 12 = actor.isPlayer ? getWeaponAuraTier(actor.weaponEnhanceLevel) : 0;
@@ -318,6 +397,8 @@ function renderActor(
     {
       bobY,
       tiltRad,
+      scaleX,
+      scaleY,
       flash: actor.flashTimer > 0,
       auraTier,
       auraColor,
@@ -517,16 +598,59 @@ function renderProjectile(
   ctx: CanvasRenderingContext2D,
   proj: ProjectileEntity,
   camX: number,
+  simTime: number,
 ): void {
   const sx = proj.x - camX;
   const sy = proj.y - proj.z - 42;
   const speed = Math.hypot(proj.vx, proj.vy);
   const dirX = speed > 1 ? proj.vx / speed : proj.vx >= 0 ? 1 : -1;
   const dirY = speed > 1 ? proj.vy / speed : 0;
-  const tailLen = Math.max(proj.radius * 2.2, 34);
+  const ang = Math.atan2(dirY, dirX);
+  const tailLen = Math.max(proj.radius * 2.5, 42);
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
+
+  // Piercing Frost Lance (霜狼投枪) renders as sculpted ice spear with frost wake
+  if (proj.element === 'frost' && proj.pierce) {
+    ctx.translate(sx, sy);
+    ctx.rotate(ang);
+    const wakeGrad = ctx.createLinearGradient(0, 0, -tailLen * 1.6, 0);
+    wakeGrad.addColorStop(0, 'rgba(180, 246, 255, 0.92)');
+    wakeGrad.addColorStop(1, 'rgba(140, 233, 255, 0)');
+    ctx.strokeStyle = wakeGrad;
+    ctx.lineWidth = proj.radius * 0.72;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-tailLen * 1.6, 0);
+    ctx.stroke();
+
+    // Lance head & frost fins
+    const L = proj.radius * 1.75;
+    const W = proj.radius * 0.48;
+    ctx.fillStyle = '#bff4ff';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(L, 0);
+    ctx.lineTo(-L * 0.2, -W);
+    ctx.lineTo(-L * 0.8, 0);
+    ctx.lineTo(-L * 0.2, W);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(L * 0.85, 0);
+    ctx.lineTo(-L * 0.35, -W * 0.4);
+    ctx.lineTo(-L * 0.35, W * 0.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
 
   // Directional comet energy trail
   const tailGrad = ctx.createLinearGradient(
@@ -546,22 +670,41 @@ function renderProjectile(
   ctx.stroke();
 
   // Outer flare
-  const grad = ctx.createRadialGradient(sx, sy, 2, sx, sy, proj.radius * 1.6);
+  const grad = ctx.createRadialGradient(sx, sy, 2, sx, sy, proj.radius * 1.75);
   grad.addColorStop(0, '#ffffff');
   grad.addColorStop(0.35, proj.color);
   grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.arc(sx, sy, proj.radius * 1.6, 0, Math.PI * 2);
+  ctx.arc(sx, sy, proj.radius * 1.75, 0, Math.PI * 2);
   ctx.fill();
+
+  // Void orb orbiting halo / Frost 6-point crystal star core
+  if (proj.element === 'void') {
+    ctx.strokeStyle = '#e7b8ff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, proj.radius * 1.25, proj.radius * 0.55, simTime * 7, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (proj.element === 'frost') {
+    ctx.strokeStyle = '#d6f8ff';
+    ctx.lineWidth = 2;
+    for (let k = 0; k < 3; k++) {
+      const a = simTime * 4 + (k * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.moveTo(sx - Math.cos(a) * proj.radius * 0.9, sy - Math.sin(a) * proj.radius * 0.9);
+      ctx.lineTo(sx + Math.cos(a) * proj.radius * 0.9, sy + Math.sin(a) * proj.radius * 0.9);
+      ctx.stroke();
+    }
+  }
 
   // Bright star core
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.ellipse(sx, sy, proj.radius * 0.72, proj.radius * 0.24, Math.atan2(dirY, dirX), 0, Math.PI * 2);
+  ctx.ellipse(sx, sy, proj.radius * 0.72, proj.radius * 0.24, ang, 0, Math.PI * 2);
   ctx.fill();
   ctx.beginPath();
-  ctx.ellipse(sx, sy, proj.radius * 0.24, proj.radius * 0.72, Math.atan2(dirY, dirX), 0, Math.PI * 2);
+  ctx.ellipse(sx, sy, proj.radius * 0.24, proj.radius * 0.72, ang, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.restore();
@@ -603,7 +746,7 @@ export function renderCombatWorld(
   ctx.translate(shakeX, shakeY);
 
   const camX = Math.round(world.cameraX);
-  drawBackground(ctx, world.bgKey, camX);
+  drawBackground(ctx, world.bgKey, camX, world.simTime);
 
   renderFloorDecals(ctx, world.decals, camX);
   renderTelegraphs(ctx, world.telegraphs, camX);
@@ -624,7 +767,7 @@ export function renderCombatWorld(
     if (entry.kind === 'prop') renderProp(ctx, entry.prop, camX, world.simTime);
     else if (entry.kind === 'loot') renderLoot(ctx, entry.loot, camX, world.simTime);
     else if (entry.kind === 'actor') renderActor(ctx, entry.actor, camX, world.simTime);
-    else renderProjectile(ctx, entry.proj, camX);
+    else renderProjectile(ctx, entry.proj, camX, world.simTime);
   }
 
   renderAfterimages(ctx, world.afterimages, camX);

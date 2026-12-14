@@ -100,7 +100,7 @@ export function mountTitleScreen(
       <div class="title-scrim"></div>
       <div class="title-topbar">
         <div style="display:flex;gap:8px;align-items:center">
-          <span class="badge-pill">VER 1.1</span>
+          <span class="badge-pill">VER 1.1.1</span>
           <span class="badge-pill">已通关 ${save.stats.runsCleared} 次 · 无尽最高 ${save.stats.endlessBestDepth} 层</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">

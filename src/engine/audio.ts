@@ -275,6 +275,16 @@ export class AudioEngine {
         this.noiseBurst(now, 0.045, 220, 0.08 * v);
         break;
       }
+      case 'jump': {
+        this.sweepTone(now, 'sine', 220, 520, 0.11, 0.12 * v);
+        this.noiseBurst(now, 0.07, 1100, 0.06 * v);
+        break;
+      }
+      case 'land': {
+        this.sweepTone(now, 'triangle', 125, 52, 0.09, 0.14 * v);
+        this.noiseBurst(now, 0.08, 320, 0.1 * v);
+        break;
+      }
       case 'dash': {
         this.sweepTone(now, 'sine', 420, 140, 0.14, 0.14 * v);
         this.noiseBurst(now, 0.1, 900, 0.09 * v);

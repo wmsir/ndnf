@@ -1199,6 +1199,18 @@ export class CombatWorld {
           if (jumpPressed && p.z <= 2) {
             p.vz = classDef.jumpVz;
             p.state = 'jump';
+            p.jumpTakeoffTimer = 0.14;
+            this.emitVfx({
+              kind: 'jump_dust',
+              x: p.x,
+              y: p.y,
+              z: 0,
+              radius: 44,
+              color: 'rgba(220, 206, 182, 0.72)',
+              duration: 0.28,
+            });
+            this.emitParticles(p.x, p.y, 4, 'rgba(215, 200, 175, 0.85)', 5, 110, false);
+            this.audio?.playSfx('jump');
           }
 
           // Horizontal & Lane movement
@@ -1266,16 +1278,44 @@ export class CombatWorld {
     if (move.sfx && actor.isPlayer) {
       this.audio?.playSfx(move.sfx);
     }
-    if (move.kind === 'awakening') {
+    const moveColor = !actor.isPlayer
+      ? '#ff5c40'
+      : move.element === 'blood'
+        ? '#ff3b56'
+        : move.element === 'thunder'
+          ? '#4fd2ff'
+          : move.element === 'frost'
+            ? '#8ce9ff'
+            : move.element === 'void'
+              ? '#b46bff'
+              : '#ffd24c';
+
+    if (move.kind === 'evade' && actor.isPlayer) {
+      this.emitAfterimage(actor, moveColor);
       this.emitVfx({
-        kind: 'awakening',
+        kind: 'evade_burst',
+        x: actor.x,
+        y: actor.y,
+        z: actor.z + 44,
+        facing: actor.facing,
+        radius: 56,
+        color: moveColor,
+        duration: 0.28,
+      });
+    } else if (move.kind === 'awakening') {
+      this.emitAfterimage(actor, moveColor);
+      this.emitVfx({
+        kind: (move.vfxKind as VfxEvent['kind']) ?? 'awakening',
         x: actor.x,
         y: actor.y,
         z: 30,
+        facing: actor.facing,
         radius: move.rangeX,
-        color: '#ffd24c',
-        duration: 0.7,
+        color: moveColor,
+        duration: 1.05,
       });
+    } else if (actor.isPlayer && move.kind === 'skill' && (move.lungeVx || move.vfxKind === 'phantom_flurry' || move.vfxKind === 'frost_whirlwind')) {
+      this.emitAfterimage(actor, moveColor);
     }
   }
 
@@ -1387,14 +1427,39 @@ export class CombatWorld {
       FLOOR_MAX_Y,
     );
 
+    // Decay transient squash/stretch timers
+    if ((actor.jumpTakeoffTimer ?? 0) > 0) {
+      actor.jumpTakeoffTimer = Math.max(0, (actor.jumpTakeoffTimer ?? 0) - dt);
+    }
+    if ((actor.landSquashTimer ?? 0) > 0) {
+      actor.landSquashTimer = Math.max(0, (actor.landSquashTimer ?? 0) - dt);
+    }
+
     // Z vertical gravity
     if (actor.z > 0 || actor.vz !== 0) {
+      const prevZ = actor.z;
       actor.z += actor.vz * dt;
       actor.vz -= GRAVITY * dt;
       if (actor.z <= 0) {
         actor.z = 0;
         actor.vz = 0;
         actor.juggleHits = 0;
+        if (prevZ > 8) {
+          actor.landSquashTimer = 0.16;
+          this.emitVfx({
+            kind: 'land_dust',
+            x: actor.x,
+            y: actor.y,
+            z: 0,
+            radius: actor.isBoss ? 86 : 52,
+            color: 'rgba(215, 200, 175, 0.72)',
+            duration: 0.3,
+          });
+          this.emitParticles(actor.x, actor.y, 4, 'rgba(215, 200, 175, 0.85)', 6, 130, false);
+          if (actor.isPlayer) {
+            this.audio?.playSfx('land');
+          }
+        }
         if (actor.state === 'jump') actor.state = 'idle';
       }
     }
@@ -1431,8 +1496,20 @@ export class CombatWorld {
     move: MoveDef,
     combatCtx: CombatContext,
   ): void {
-    // Emit melee slash arc VFX
-    if (!move.projectile) {
+    const vfxColor = !actor.isPlayer
+      ? '#ff5c40'
+      : move.element === 'blood'
+        ? '#ff3b56'
+        : move.element === 'thunder'
+          ? '#4fd2ff'
+          : move.element === 'frost'
+            ? '#8ce9ff'
+            : move.element === 'void'
+              ? '#b46bff'
+              : '#ffd24c';
+
+    // Emit signature attack / skill VFX (also fire muzzle flash or beam on projectile skills)
+    if (!move.projectile || move.kind !== 'normal') {
       const slashSprite = !actor.isPlayer
         ? 'vfx-claw-slash'
         : actor.classId === 'berserker'
@@ -1440,26 +1517,63 @@ export class CombatWorld {
           : actor.classId === 'blademaster' || actor.classId === 'warden'
             ? 'vfx-azure-slash'
             : undefined;
+      const isFissure = move.vfxKind === 'glacier_fissure';
+      const vfxX = isFissure
+        ? actor.x + actor.facing * (70 + (actor.moveHitTick - 1) * 58)
+        : actor.x + actor.facing * (move.offsetX * 0.65);
+
+      let angle = 0;
+      let scale = 1;
+      if (move.id.endsWith('_n1')) angle = -0.28;
+      else if (move.id.endsWith('_n2')) angle = 0.34;
+      else if (move.id.endsWith('_n3')) scale = 1.32;
+      else if (move.kind === 'air') angle = 0.55;
+
+      const evKind: VfxEvent['kind'] = (move.vfxKind as VfxEvent['kind']) ?? 'slash';
+      const evDur =
+        move.kind === 'awakening'
+          ? 0.48
+          : move.kind === 'skill'
+            ? 0.36
+            : 0.24;
+
       this.emitVfx({
-        kind: (move.vfxKind as VfxEvent['kind']) ?? 'slash',
-        x: actor.x + actor.facing * (move.offsetX * 0.65),
+        kind: evKind,
+        x: vfxX,
         y: actor.y,
-        z: actor.z + actor.height * 0.3,
+        z: isFissure ? 0 : actor.z + actor.height * 0.3,
         facing: actor.facing,
         radius: Math.max(70, move.rangeX * 0.55),
-        spriteKey: move.vfxKind === 'slash' ? slashSprite : undefined,
-        color: actor.isPlayer
-          ? move.element
-            ? move.element === 'blood'
-              ? '#ff3b56'
-              : move.element === 'thunder'
-                ? '#4fd2ff'
-                : move.element === 'frost'
-                  ? '#8ce9ff'
-                  : '#b46bff'
-            : '#ffd24c'
-          : '#ff5c40',
-        duration: 0.22,
+        angle,
+        variant: actor.moveHitTick,
+        scale,
+        spriteKey: evKind === 'slash' ? slashSprite : undefined,
+        color: vfxColor,
+        duration: evDur,
+      });
+
+      if (evKind === 'ground_slam') {
+        this.emitDecal(move.element === 'blood' ? 'blood' : 'scorch', vfxX, actor.y, 110, vfxColor);
+        this.emitParticles(vfxX, actor.y, 12, vfxColor, 10, 260, true);
+      } else if (isFissure) {
+        this.emitDecal('frost', vfxX, actor.y, 64, '#8ce9ff');
+        this.emitParticles(vfxX, actor.y, 16, '#bff4ff', 8, 220, true);
+      } else if (move.kind === 'skill' || move.kind === 'awakening') {
+        this.emitParticles(vfxX, actor.y, actor.z + 45, vfxColor, 6, 210, true);
+        if (actor.isPlayer && (move.lungeVx || evKind === 'phantom_flurry' || evKind === 'cross_slash')) {
+          this.emitAfterimage(actor, vfxColor);
+        }
+      }
+    } else {
+      // Elementalist normal wand cast muzzle burst
+      this.emitVfx({
+        kind: 'impact',
+        x: actor.x + actor.facing * 42,
+        y: actor.y,
+        z: actor.z + actor.height * 0.45,
+        radius: 34,
+        color: vfxColor,
+        duration: 0.16,
       });
     }
 
@@ -2119,6 +2233,8 @@ export class CombatWorld {
         actor.spriteKey = sprites.attack;
       } else if (actor.state === 'skill') {
         actor.spriteKey = sprites.skill;
+      } else if (actor.state === 'jump' || actor.z > 4) {
+        actor.spriteKey = actor.vz > 120 ? sprites.walk1 : sprites.walk2;
       } else if (actor.state === 'walk' || actor.state === 'dash') {
         if (actor.walkPhase === 1) actor.spriteKey = sprites.walk1;
         else if (actor.walkPhase === 3) actor.spriteKey = sprites.walk2;
