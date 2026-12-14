@@ -2197,3 +2197,161 @@ textarea,
 .low-hp-hint {
   color: #ff8699;
 }
+
+/* ==========================================================================
+   Round 3: covenants, weekly board, camp, codex, events
+   ========================================================================== */
+.covenant-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+}
+.covenant-main,
+.covenant-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.covenant-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.covenant-reward-line {
+  font-size: 12px;
+  color: #ffd19c;
+  background: rgba(60, 28, 12, 0.55);
+  border: 1px solid #7a4422;
+  border-radius: 6px;
+  padding: 8px 10px;
+  line-height: 1.5;
+}
+.covenant-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.covenant-card {
+  appearance: none;
+  text-align: left;
+  background: rgba(22, 18, 31, 0.9);
+  border: 1px solid #3c344f;
+  border-radius: 6px;
+  padding: 10px;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: inherit;
+}
+.covenant-card:hover {
+  border-color: #a5663a;
+}
+.covenant-card.active {
+  border-color: #ff7a3d;
+  background: linear-gradient(180deg, rgba(92, 36, 14, 0.85), rgba(40, 16, 10, 0.9));
+  box-shadow: 0 0 12px rgba(255, 122, 61, 0.25);
+}
+.covenant-card-head {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 800;
+  font-size: 14px;
+  color: #ffe8b8;
+}
+.covenant-heat {
+  color: #ff9d5c;
+}
+.covenant-card-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.covenant-card-state {
+  font-size: 11px;
+  color: #ffb27a;
+  font-weight: 700;
+}
+.covenant-link-card {
+  appearance: none;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffd19c;
+  background: rgba(60, 28, 12, 0.55);
+  border: 1px solid #7a4422;
+  border-radius: 6px;
+  padding: 9px 10px;
+  cursor: pointer;
+}
+.covenant-link-card.weekly {
+  color: #bfe9ff;
+  background: rgba(14, 40, 60, 0.6);
+  border-color: #2f6f96;
+}
+.weekly-board {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.weekly-row {
+  display: grid;
+  grid-template-columns: 34px 1fr 64px 86px;
+  gap: 6px;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(17, 14, 26, 0.85);
+  border: 1px solid #2f2a3d;
+}
+.camp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+.camp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.camp-level {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.camp-level.done {
+  color: #9cffb5;
+}
+.codex-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+.codex-entry {
+  font-size: 12px;
+  padding: 8px;
+  border-radius: 4px;
+  border: 1px dashed #3c344f;
+  color: #6f6684;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.codex-entry.found {
+  border-style: solid;
+  border-color: #6d5a2f;
+  color: #ffe8b8;
+  background: rgba(40, 30, 14, 0.5);
+}
+@media (max-width: 900px), (max-height: 540px) {
+  .covenant-layout {
+    grid-template-columns: 1fr;
+  }
+  .covenant-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview --port 4174 --host 127.0.0.1",
-    "test": "node --experimental-strip-types scripts/test-systems.mjs && node --experimental-strip-types scripts/test-combat.mjs && node --experimental-strip-types scripts/test-monetization.mjs && node --experimental-strip-types scripts/test-modes.mjs",
+    "test": "node --experimental-strip-types scripts/test-systems.mjs && node --experimental-strip-types scripts/test-combat.mjs && node --experimental-strip-types scripts/test-monetization.mjs && node --experimental-strip-types scripts/test-modes.mjs && node --experimental-strip-types scripts/test-progression.mjs",
     "assets:optimize": "node scripts/optimize-assets.mjs",
     "redeem:keygen": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs keygen",
     "redeem:issue": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs issue",

@@ -23,6 +23,14 @@ import { getClassDef } from '../data/classes.ts';
 import { getEnemyDef } from '../data/enemies.ts';
 import { generateEquipmentDrop } from '../data/equipment.ts';
 import { updateEnemiesAi } from './ai.ts';
+import {
+  ELITE_AFFIXES,
+  SHIELD_PCT,
+  VOLATILE_ATK_MULT,
+  VOLATILE_DELAY,
+  VOLATILE_RADIUS,
+  rollEliteAffixes,
+} from '../systems/elite-affixes.ts';
 import { AudioEngine } from './audio.ts';
 import {
   applyPullForce,
@@ -31,6 +39,7 @@ import {
   computeComboRank,
   getAnyMoveDef,
   resolveAttackHit,
+  absorbWithManaBarrier,
   sanitizeNumber,
   spawnParticleInPool,
   spawnVoidRift,
@@ -48,6 +57,7 @@ import type {
   ComboRank,
   DestructibleProp,
   DifficultyId,
+  EliteAffixId,
   ElementTag,
   EnemyId,
   EquipmentItem,
@@ -180,6 +190,14 @@ export class CombatWorld {
 
   public kills = 0;
   public elitesKilled = 0;
+  /** Kills per enemy type this room (feeds the bestiary) */
+  public killsByEnemy: Partial<Record<EnemyId, number>> = {};
+  /** Elites with affixes killed this room */
+  public affixKills = 0;
+  /** Distinct elite affixes defeated this room (feeds the codex) */
+  public affixesDefeated: EliteAffixId[] = [];
+  /** Pending blasts from volatile elites */
+  public pendingBlasts: { x: number; y: number; timer: number; radius: number; dmg: number }[] = [];
   public goldEarned = 0;
   public crystalsEarned = 0;
   public soulsEarned = 0;
@@ -616,8 +634,8 @@ export class CombatWorld {
       def: def.def,
       critRate: def.isBoss ? 0.12 : 0.05,
       critDmg: 1.45,
-      moveSpeedX: def.moveSpeedX,
-      moveSpeedY: def.moveSpeedY,
+      moveSpeedX: def.moveSpeedX * (this.modifier?.enemySpeedMult ?? 1),
+      moveSpeedY: def.moveSpeedY * (this.modifier?.enemySpeedMult ?? 1),
       state: 'idle',
       stateTimer: 0,
       moveId: null,
@@ -654,8 +672,47 @@ export class CombatWorld {
       hasToken: false,
     };
 
+    // Boss rooms keep plain adds so the boss stays the focus of the fight.
+    if (def.isElite && !def.isBoss && !def.isTreasure && this.roomMode !== 'boss') {
+      const affixes = rollEliteAffixes(this.rng, this.act, this.modifier?.eliteAffixBonus ?? 0);
+      if (affixes.length > 0) {
+        enemy.eliteAffixes = affixes;
+        enemy.name = `${affixes.map((a) => ELITE_AFFIXES[a].name).join('·')} ${def.name}`;
+        if (affixes.includes('swift')) {
+          enemy.moveSpeedX *= 1.35;
+          enemy.moveSpeedY *= 1.35;
+        }
+        if (affixes.includes('shielded')) {
+          enemy.shieldMax = Math.round(maxHp * SHIELD_PCT);
+          enemy.shieldHp = enemy.shieldMax;
+        }
+      }
+    }
+
     this.enemies.push(enemy);
     return enemy;
+  }
+
+  private updatePendingBlasts(dt: number): void {
+    for (let i = this.pendingBlasts.length - 1; i >= 0; i--) {
+      const b = this.pendingBlasts[i];
+      b.timer -= dt;
+      if (b.timer > 0) continue;
+      this.pendingBlasts.splice(i, 1);
+      this.emitVfx({ kind: 'blood_nova', x: b.x, y: b.y, z: 18, radius: b.radius, color: '#ff8a3d', duration: 0.4 });
+      this.emitDecal('scorch', b.x, b.y, b.radius * 0.7, '#ff8a3d');
+      this.shakeTimer = Math.max(this.shakeTimer, 0.25);
+      const p = this.player;
+      if (p.hp <= 0 || p.invulnTimer > 0 || p.z >= 65) continue;
+      if (Math.hypot(p.x - b.x, (p.y - b.y) * 1.4) > b.radius) continue;
+      const mitigation = 100 / (100 + p.def * 2.2);
+      const classReduction = p.classId === 'warden' ? 0.12 : 0;
+      const reduction = Math.max(0.25, 1 - this.mods.dmgReductionPct - classReduction);
+      const dmg = Math.max(1, Math.round(b.dmg * mitigation * reduction));
+      p.hp = Math.max(0, p.hp - absorbWithManaBarrier(p, dmg));
+      p.flashTimer = 0.11;
+      this.emitText(p.x, p.y, p.height + 20, `${dmg}`, '#ff8a3d', true);
+    }
   }
 
   public updateBoonMods(
@@ -782,7 +839,7 @@ export class CombatWorld {
       this.player.mp = Math.min(this.player.maxMp, this.player.mp + refund);
     }
 
-    const cdrScale = clamp(1 - this.mods.cdrPct, 0.35, 1);
+    const cdrScale = clamp(1 - this.mods.cdrPct, 0.35, 1.5);
     this.player.skillCooldowns[slot.moveId] = Number((slot.cd * cdrScale).toFixed(2));
 
     if (slot.requiresAwakening) {
@@ -979,6 +1036,7 @@ export class CombatWorld {
 
     // Update Telegraphs, Void Rifts, Projectiles, Props, Loots
     this.updateTelegraphs(dt, combatCtx);
+    this.updatePendingBlasts(dt);
     tickVoidRifts(combatCtx, this.player, dt);
     this.updateProjectiles(dt, combatCtx);
     this.updateProps(dt);
@@ -1805,6 +1863,47 @@ export class CombatWorld {
 
     this.kills += 1;
     if (victim.isElite || victim.isBoss) this.elitesKilled += 1;
+    if (victim.enemyId) {
+      this.killsByEnemy[victim.enemyId] = (this.killsByEnemy[victim.enemyId] ?? 0) + 1;
+    }
+    const affixes = victim.eliteAffixes ?? [];
+    if (affixes.length > 0) this.affixKills += 1;
+    for (const a of affixes) if (!this.affixesDefeated.includes(a)) this.affixesDefeated.push(a);
+    if (affixes.includes('splitting') && !victim.isSplitChild) {
+      for (const side of [-1, 1]) {
+        const child = this.spawnWaveEnemy('goblin', victim.x + side * 60, victim.y + side * 20);
+        child.isSplitChild = true;
+        child.name = '分裂魔物';
+        child.maxHp = Math.max(40, Math.round(victim.maxHp * 0.22));
+        child.hp = child.maxHp;
+      }
+    }
+    if (affixes.includes('volatile')) {
+      const blast = {
+        x: victim.x,
+        y: victim.y,
+        timer: VOLATILE_DELAY,
+        radius: VOLATILE_RADIUS,
+        dmg: victim.atk * VOLATILE_ATK_MULT,
+      };
+      this.pendingBlasts.push(blast);
+      // Drawn as a warning circle; sourceId -1 matches no enemy, so the telegraph itself deals nothing.
+      this.telegraphs.push({
+        id: this.allocId(),
+        kind: 'circle',
+        x: blast.x,
+        y: blast.y,
+        radius: blast.radius,
+        width: 0,
+        height: 0,
+        timer: VOLATILE_DELAY,
+        duration: VOLATILE_DELAY,
+        color: '#ff8a3d',
+        dmgMult: 0,
+        sourceId: -1,
+        triggered: false,
+      });
+    }
 
     const gold = Math.round(def.goldReward * diff.goldMult * this.extractionMult);
     const crystals = Math.max(1, Math.round(def.crystalReward * diff.crystalMult * this.extractionMult));

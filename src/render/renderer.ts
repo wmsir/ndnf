@@ -1,4 +1,5 @@
 import type { Actor, DestructibleProp, LootDrop, ProjectileEntity } from '../types.ts';
+import { ELITE_AFFIXES } from '../systems/elite-affixes.ts';
 import {
   FLOOR_MAX_Y,
   FLOOR_MIN_Y,
@@ -360,6 +361,11 @@ function renderActor(
         ? '#b46bff'
         : '#ff425e';
     ctx.fillRect(bx, by, barW * pct, barH);
+    if ((actor.shieldHp ?? 0) > 0 && (actor.shieldMax ?? 0) > 0) {
+      const spct = Math.min(1, (actor.shieldHp ?? 0) / (actor.shieldMax ?? 1));
+      ctx.fillStyle = '#7fd4ff';
+      ctx.fillRect(bx, by - 4, barW * spct, 3);
+    }
 
     // Status pills
     const tags: string[] = [];
@@ -373,7 +379,14 @@ function renderActor(
       ctx.font = '700 11px Inter, "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = actor.isTreasure ? '#ffe484' : '#f5efe6';
-      const prefix = actor.isTreasure ? '★宝藏哥布林 ' : actor.isElite ? '★精英 ' : '';
+      const affixTags = (actor.eliteAffixes ?? []).map((a) => ELITE_AFFIXES[a].tag).join('');
+      const prefix = actor.isTreasure
+        ? '★宝藏哥布林 '
+        : actor.isElite
+          ? affixTags
+            ? `★精英【${affixTags}】 `
+            : '★精英 '
+          : '';
       ctx.fillText(`${prefix}${tags.join(' ')}`, sx, by - 5);
     }
     ctx.restore();

@@ -9,6 +9,7 @@ import type {
   SaveSettings,
   SaveStats,
 } from '../types.ts';
+import { createDefaultCamp, createDefaultCodex, createDefaultWeekly, normalizeProgression } from './progression.ts';
 import {
   MAX_INVENTORY_SIZE,
   RARITY_META,
@@ -61,6 +62,10 @@ export function createDefaultStats(): SaveStats {
     bossRushClears: 0,
     trialClears: 0,
     bestLoginStreak: 0,
+    bestCovenantHeat: 0,
+    eventsResolved: 0,
+    weeklyClears: 0,
+    affixElitesKilled: 0,
   };
 }
 
@@ -137,6 +142,11 @@ export function createDefaultSave(): SaveData {
     perks: { dailySupplyDate: null, loginStreak: 0 },
     records: createDefaultRecords(),
     tutorial: { combatDone: false },
+    abyssShards: 0,
+    covenant: { selected: [], bestHeatCleared: 0 },
+    camp: createDefaultCamp(),
+    codex: createDefaultCodex(),
+    weekly: createDefaultWeekly(),
   };
 }
 
@@ -225,6 +235,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     },
     records,
     tutorial: { combatDone: tutorialDone },
+    ...normalizeProgression(parsed),
   };
 }
 

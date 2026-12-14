@@ -228,9 +228,11 @@ function testHellPillarAndTreasureGoblin() {
   // Kill Hell Wave + Treasure Goblin -> verify guaranteed Unique/Epic loot + room clear
   world.player.hp = world.player.maxHp;
   world.player.invulnTimer = 10;
-  for (const e of world.enemies) {
+  // Elite affixes may add shields or split children, so sweep until nothing is left.
+  for (let pass = 0; pass < 4 && world.enemies.some((e) => e.hp > 0); pass++) for (const e of [...world.enemies]) {
     if (e.hp > 0) {
       e.hp = 1;
+      e.shieldHp = 0;
       e.vx = 0;
       e.vy = 0;
       e.freezeTimer = 0.5;

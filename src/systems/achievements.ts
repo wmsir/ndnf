@@ -1,7 +1,7 @@
 import type { AchievementDef, SaveData } from '../types.ts';
 
 // ============================================================================
-// 18 Achievements with Claimable Abyss Crystals
+// 23 Achievements with Claimable Abyss Crystals
 // ============================================================================
 
 export const ACHIEVEMENTS: AchievementDef[] = [
@@ -166,6 +166,51 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     rewardCrystals: 50,
     target: 7,
     statKey: 'bestLoginStreak',
+  },
+  {
+    id: 'ach_covenant_4',
+    name: '立契者',
+    desc: '在深渊契约热度 4 以上打通三幕。',
+    icon: '📜',
+    rewardCrystals: 40,
+    target: 4,
+    statKey: 'bestCovenantHeat',
+  },
+  {
+    id: 'ach_covenant_10',
+    name: '深渊之主',
+    desc: '在深渊契约热度 10 以上打通三幕。',
+    icon: '🔥',
+    rewardCrystals: 80,
+    target: 10,
+    statKey: 'bestCovenantHeat',
+  },
+  {
+    id: 'ach_events_10',
+    name: '见多识广',
+    desc: '处理 10 次未知事件。',
+    icon: '❓',
+    rewardCrystals: 25,
+    target: 10,
+    statKey: 'eventsResolved',
+  },
+  {
+    id: 'ach_affix_30',
+    name: '词缀克星',
+    desc: '击败 30 只带词缀的精英。',
+    icon: '★',
+    rewardCrystals: 35,
+    target: 30,
+    statKey: 'affixElitesKilled',
+  },
+  {
+    id: 'ach_weekly_1',
+    name: '周赛选手',
+    desc: '完成一次每周种子挑战。',
+    icon: '🗓️',
+    rewardCrystals: 30,
+    target: 1,
+    statKey: 'weeklyClears',
   },
 ];
 

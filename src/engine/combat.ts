@@ -2,6 +2,7 @@ import {
   COMBO_RANK_THRESHOLDS,
   ELEMENT_META,
 } from '../data/constants.ts';
+import { VAMPIRIC_HEAL_PCT, absorbWithShield } from '../systems/elite-affixes.ts';
 import { CLASSES, MOVES } from '../data/classes.ts';
 import { ENEMY_MOVES } from '../data/enemies.ts';
 import type {
@@ -246,8 +247,12 @@ export function resolveAttackHit(
   }
 
   const finalDmg = Math.max(1, Math.round(sanitizeNumber(rawDmg, 1)));
-  defender.hp = Math.max(0, defender.hp - finalDmg);
+  const hpDmg = absorbWithManaBarrier(defender, absorbWithShield(defender, finalDmg));
+  defender.hp = Math.max(0, defender.hp - hpDmg);
   defender.flashTimer = 0.11;
+  if (defender.isPlayer && attacker.eliteAffixes?.includes('vampiric') && attacker.hp > 0) {
+    attacker.hp = Math.min(attacker.maxHp, attacker.hp + Math.round(finalDmg * VAMPIRIC_HEAL_PCT));
+  }
 
   // Hitstun / knockback / juggle if not super-armored
   const hasSuperArmor =
@@ -706,6 +711,17 @@ function triggerTianyuStrike(
   if (picked === 'blood') applyBleed(target, ctx.mods.bleedDps, 3.0);
 }
 
+/** 法力护盾: the elementalist pays this share of incoming damage with MP while MP lasts. */
+export const MANA_BARRIER_PCT = 0.4;
+
+export function absorbWithManaBarrier(defender: Actor, dmg: number): number {
+  if (!defender.isPlayer || defender.classId !== 'elementalist' || dmg <= 0) return dmg;
+  const absorbed = Math.min(Math.round(dmg * MANA_BARRIER_PCT), Math.floor(defender.mp));
+  if (absorbed <= 0) return dmg;
+  defender.mp -= absorbed;
+  return dmg - absorbed;
+}
+
 export function applyRawElementDamage(
   ctx: CombatContext,
   attacker: Actor,
@@ -715,7 +731,7 @@ export function applyRawElementDamage(
 ): void {
   if (defender.state === 'dead' || defender.hp <= 0) return;
   const safeDmg = Math.max(1, Math.round(sanitizeNumber(dmg, 1)));
-  defender.hp = Math.max(0, defender.hp - safeDmg);
+  defender.hp = Math.max(0, defender.hp - absorbWithShield(defender, safeDmg));
   defender.flashTimer = 0.08;
   ctx.emitText(
     defender.x + (ctx.rng() - 0.5) * 18,

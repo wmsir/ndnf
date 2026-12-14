@@ -37,6 +37,7 @@ const NODE_LABELS: Record<MapNodeType, string> = {
   campfire: '营地篝火',
   altar: '祝福祭坛',
   shop: '哥布林黑市',
+  event: '未知事件',
   boss: '领主殿堂',
 };
 
@@ -72,12 +73,12 @@ function pickMiddleLayerTypes(
   };
 
   const l1Pool: MapNodeType[] = ['combat', 'hell_pillar', 'altar'];
-  const l2Pool: MapNodeType[] = ['combat', 'combat', 'shop'];
+  const l2Pool: MapNodeType[] = ['combat', 'event', 'shop'];
   const l3Pool: MapNodeType[] = ['hell_pillar', 'combat', 'campfire'];
   const l4Pool: MapNodeType[] = [
     'combat',
     'altar',
-    act >= 2 ? 'hell_pillar' : 'campfire',
+    act >= 2 ? 'hell_pillar' : 'event',
   ];
 
   return [shuffle(l1Pool), shuffle(l2Pool), shuffle(l3Pool), shuffle(l4Pool)];
@@ -85,6 +86,7 @@ function pickMiddleLayerTypes(
 
 export interface GenerateRunMapOptions {
   seed?: number;
+  weekKey?: string;
   isDaily?: boolean;
   dailyDate?: string;
 }

@@ -84,6 +84,23 @@ import {
   getStagePlan,
 } from './systems/challenge.ts';
 import { TutorialTracker } from './systems/tutorial.ts';
+import { computeCovenantEffect, covenantClearShards, mergeModifiers, COVENANTS } from './systems/covenants.ts';
+import {
+  SHARDS_PER_AFFIX_ELITE,
+  SHARDS_PER_BOSS,
+  applyWeeklyResult,
+  computeCampBonuses,
+  discountedPrice,
+  getIsoWeekKey,
+  mergeCodex,
+  upgradeCampFacility,
+  weeklyCovenants,
+  weeklySeed,
+  type CodexCategory,
+} from './systems/progression.ts';
+import { applyEventOutcome, describeEvent, pickEvent, resolveEvent, type EventContext } from './systems/events.ts';
+import { mountEventModal } from './ui/event-ui.ts';
+import type { CovenantId, RoomModifier } from './types.ts';
 import { mountChallengeResultModal } from './ui/challenge-ui.ts';
 import {
   claimAchievementReward,
@@ -118,7 +135,7 @@ import {
 } from './ui/touch-controls.ts';
 
 
-type BoonOrigin = 'combat' | 'altar' | 'endless' | 'challenge';
+type BoonOrigin = 'combat' | 'altar' | 'endless' | 'challenge' | 'start' | 'event';
 
 class AbyssApp {
   private appRoot: HTMLElement;
@@ -135,6 +152,10 @@ class AbyssApp {
   private scene: SceneId = 'title';
   private hubTab: HubTabId = 'expedition';
   private isDailySelected = false;
+  private isWeeklySelected = false;
+  private codexCategory: CodexCategory = 'enemies';
+  /** Training-yard drafts still to pick before the first map node */
+  private startDraftsLeft = 0;
   private selectedForgeUid: string | null = null;
   private lastForgeOutcome: ForgeOutcome | null = null;
   private selectedTalentId = 'talent_crimson_vitality';
@@ -769,6 +790,7 @@ class AbyssApp {
           this.audio.unlock();
           this.confirmDiscardPendingRun(() => {
             this.isDailySelected = true;
+            this.isWeeklySelected = false;
             this.startNewRun();
           });
         },
@@ -796,6 +818,7 @@ class AbyssApp {
     }
     this.run = pending;
     this.isDailySelected = pending.isDaily;
+    this.isWeeklySelected = Boolean(pending.weekKey);
     this.showToast('已恢复上次的探索进度', 'boon');
     this.enterMap();
   }
@@ -849,6 +872,8 @@ class AbyssApp {
         save: this.save,
         activeTab: this.hubTab,
         isDailySelected: this.isDailySelected,
+        isWeeklySelected: this.isWeeklySelected,
+        codexCategory: this.codexCategory,
         selectedForgeUid: this.selectedForgeUid,
         lastForgeOutcome: this.lastForgeOutcome,
         selectedTalentId: this.selectedTalentId,
@@ -873,6 +898,7 @@ class AbyssApp {
         },
         onToggleDaily: () => {
           this.isDailySelected = !this.isDailySelected;
+          if (this.isDailySelected) this.isWeeklySelected = false;
           this.renderHub();
         },
         onStartRun: () => {
@@ -985,8 +1011,58 @@ class AbyssApp {
           },
           onClaimDaily: (double) => void this.claimDailySupply(double),
         },
+        abyss: {
+          onToggleCovenant: (id) => {
+            const sel = this.save.covenant.selected;
+            const next = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id];
+            this.save = { ...this.save, covenant: { ...this.save.covenant, selected: next } };
+            this.persist();
+            this.renderHub();
+          },
+          onClearCovenants: () => {
+            this.save = { ...this.save, covenant: { ...this.save.covenant, selected: [] } };
+            this.persist();
+            this.renderHub();
+          },
+          onToggleWeekly: () => {
+            this.isWeeklySelected = !this.isWeeklySelected;
+            if (this.isWeeklySelected) this.isDailySelected = false;
+            this.renderHub();
+          },
+          onUpgradeCamp: (id) => {
+            const res = upgradeCampFacility(this.save, id);
+            if (!res.ok) {
+              this.showToast(res.error ?? '无法升级', 'warn');
+              return;
+            }
+            this.save = res.save;
+            this.persist();
+            this.audio.playSfx('forge_hammer');
+            this.showToast('营地设施升级完成', 'epic');
+            this.renderHub();
+          },
+          onSelectCodexCategory: (cat) => {
+            this.codexCategory = cat;
+            this.renderHub();
+          },
+        },
       },
     );
+  }
+
+  /** Covenants in force for the current run (weekly runs use the week's fixed pair). */
+  private runCovenantEffect() {
+    const camp = computeCampBonuses(this.save.camp);
+    return computeCovenantEffect(this.run?.covenants ?? [], camp.covenantRewardPct);
+  }
+
+  /** Room rule changes from the daily modifier and the run's covenants combined. */
+  private currentRoomModifier(): RoomModifier | undefined {
+    if (!this.run) return undefined;
+    const daily = this.run.isDaily ? this.currentDailyModifier().room : null;
+    const cov = (this.run.covenants ?? []).length ? this.runCovenantEffect().room : null;
+    if (!daily && !cov) return undefined;
+    return mergeModifiers(daily, cov);
   }
 
   // --------------------------------------------------------------------------
@@ -995,10 +1071,18 @@ class AbyssApp {
 
   private startNewRun(): void {
     const talents = computeTalentBonuses(this.save.talents);
-    const map = generateRunMap({
-      isDaily: this.isDailySelected,
-      dailyDate: this.isDailySelected ? getDailyDateString() : undefined,
-    });
+    const camp = computeCampBonuses(this.save.camp);
+    const weekKey = this.isWeeklySelected && !this.isDailySelected ? getIsoWeekKey() : null;
+    const map = weekKey
+      ? { ...generateRunMap({ seed: weeklySeed(weekKey) }), weekKey }
+      : generateRunMap({
+          isDaily: this.isDailySelected,
+          dailyDate: this.isDailySelected ? getDailyDateString() : undefined,
+        });
+    // Weekly runs use the week's covenants so every player faces the same rules;
+    // challenge runs and the daily seed keep their own rules plus any signed covenants.
+    const covenants: CovenantId[] = weekKey ? weeklyCovenants(weekKey) : [...this.save.covenant.selected];
+    const cov = computeCovenantEffect(covenants, camp.covenantRewardPct);
 
     this.save = {
       ...this.save,
@@ -1013,15 +1097,19 @@ class AbyssApp {
     this.run = {
       map,
       classId: this.save.selectedClass,
-      difficultyId: this.save.selectedDifficulty,
-      isDaily: this.isDailySelected,
+      // The weekly race is always on normal so times compare.
+      difficultyId: weekKey ? 'normal' : this.save.selectedDifficulty,
+      isDaily: this.isDailySelected && !weekKey,
       hpRatio: 1,
       mpRatio: 1,
-      awakeningCharge: 35,
-      potions: { hp: potionMax, mp: potionMax },
-      potionMax,
-      rerollsLeft: 1 + talents.rerolls,
-      reviveCoins: EXTRACT_CONFIG.baseReviveCoins + talents.reviveCoins,
+      awakeningCharge: Math.min(100, 35 + camp.startAwakening),
+      potions: {
+        hp: Math.max(0, potionMax + camp.extraHpPotions + cov.potionDelta),
+        mp: Math.max(0, potionMax + camp.extraMpPotions + cov.potionDelta),
+      },
+      potionMax: potionMax + Math.max(camp.extraHpPotions, camp.extraMpPotions),
+      rerollsLeft: 1 + talents.rerolls + camp.extraRerolls,
+      reviveCoins: cov.noRevive ? 0 : EXTRACT_CONFIG.baseReviveCoins + talents.reviveCoins,
       gold: talents.startGold,
       crystalsEarned: 0,
       soulsEarned: 0,
@@ -1038,9 +1126,29 @@ class AbyssApp {
       treasureGoblinsKilled: 0,
       maxCombo: 0,
       duosTriggered: 0,
-      adReviveUsed: false,
+      adReviveUsed: cov.noRevive,
+      covenants,
+      shardsEarned: 0,
+      weekKey,
+      combatSeconds: 0,
+      killsByEnemy: {},
+      affixesSeen: [],
+      eventsResolved: 0,
     };
 
+    if (cov.heat > 0) {
+      this.showToast(
+        `${weekKey ? '本周契约' : '深渊契约'}生效：${covenants.map((id) => COVENANTS[id].name).join('、')} · 热度 🔥${cov.heat}`,
+        'epic',
+      );
+    }
+
+    this.startDraftsLeft = camp.startDrafts;
+    if (this.startDraftsLeft > 0) {
+      saveRunSnapshot(this.run);
+      this.openBoonDraft('start');
+      return;
+    }
     this.enterMap();
   }
 
@@ -1123,6 +1231,9 @@ class AbyssApp {
         equippedItems: equipped,
         mods,
         audioMode: this.audio.getMode(),
+        covenantNames: (this.run.covenants ?? []).map((id) => COVENANTS[id].name),
+        covenantHeat: this.runCovenantEffect().heat,
+        shardsEarned: this.run.shardsEarned ?? 0,
       },
       {
         onSelectNode: (nodeId) => this.handleSelectMapNode(nodeId),
@@ -1156,6 +1267,8 @@ class AbyssApp {
       this.openAltar();
     } else if (node.type === 'shop') {
       this.openShop();
+    } else if (node.type === 'event') {
+      this.openEvent(nodeId);
     } else {
       const roomMode =
         node.type === 'boss'
@@ -1193,12 +1306,13 @@ class AbyssApp {
       maxMp,
       onRest: () => {
         if (!this.run) return;
-        this.run.hpRatio = Math.min(1, this.run.hpRatio + 0.45);
+        const heal = 0.45 * this.runCovenantEffect().campHealMult + computeCampBonuses(this.save.camp).campRestBonus;
+        this.run.hpRatio = Math.min(1, this.run.hpRatio + heal);
         this.run.mpRatio = Math.min(1, this.run.mpRatio + 0.55);
         this.run.potions.hp = Math.min(this.run.potionMax, this.run.potions.hp + 1);
         this.run.map = markNodeCleared(this.run.map);
         this.audio.playSfx('potion');
-        this.showToast('营地休整完成：恢复生命/魔力并补充 +1 生命药剂', 'boon');
+        this.showToast(`营地休整完成：恢复 ${Math.round(heal * 100)}% 生命、魔力并补充 +1 生命药剂`, 'boon');
         this.enterMap();
       },
       onTemper: () => {
@@ -1252,12 +1366,63 @@ class AbyssApp {
     if (!this.run) return;
     this.scene = 'shop';
     this.syncViewportMode();
+    const discount = computeCampBonuses(this.save.camp).shopDiscount;
+    const noRevive = this.runCovenantEffect().noRevive;
     this.shopListings = generateShopInventory({
       act: this.run.map.currentAct,
       difficulty: this.run.difficultyId,
       classId: this.run.classId,
-    });
+    })
+      .filter((l) => !(noRevive && l.kind === 'revive_coin'))
+      .map((l) => (discount > 0 ? { ...l, goldCost: discountedPrice(l.goldCost, discount) } : l));
     this.renderShopModal();
+  }
+
+  private eventContext(): EventContext | null {
+    if (!this.run) return null;
+    return {
+      act: this.run.map.currentAct,
+      gold: this.run.gold,
+      hpRatio: this.run.hpRatio,
+      potions: { ...this.run.potions },
+      potionMax: this.run.potionMax,
+      shopDiscount: computeCampBonuses(this.save.camp).shopDiscount,
+      noRevive: this.runCovenantEffect().noRevive,
+    };
+  }
+
+  private openEvent(nodeId: string): void {
+    const ctx = this.eventContext();
+    if (!this.run || !ctx) return;
+    this.scene = 'shop';
+    this.syncViewportMode();
+    const eventId = pickEvent(this.run.map.seed, nodeId);
+    mountEventModal(this.modalLayer, {
+      view: describeEvent(eventId, ctx),
+      onChoose: (optionId) => {
+        const c = this.eventContext();
+        if (!this.run || !c) return;
+        const out = resolveEvent(eventId, optionId, c, this.run.map.seed, nodeId);
+        if (!out) return;
+        this.run = applyEventOutcome(this.run, out);
+        this.run.map = markNodeCleared(this.run.map);
+        if (optionId !== 'leave') this.run.eventsResolved = (this.run.eventsResolved ?? 0) + 1;
+        if (out.message && optionId !== 'leave') this.showToast(out.message, out.tone);
+        if (out.tone === 'epic') this.audio.playSfx('epic_fanfare');
+        else if (optionId !== 'leave') this.audio.playSfx('boon_pick');
+        if (out.followUp === 'equipment') {
+          const item = generateEquipmentDrop({
+            rarity: out.equipmentRarity,
+            act: this.run.map.currentAct,
+            classId: this.run.classId,
+          });
+          this.run.itemsLooted.push(item);
+          this.showToast(`获得遗物：${item.name}`, 'epic');
+        }
+        if (out.followUp === 'boon_draft') this.openBoonDraft('event');
+        else this.enterMap();
+      },
+    });
   }
 
   private renderShopModal(): void {
@@ -1339,7 +1504,7 @@ class AbyssApp {
       isDaily: this.run.isDaily,
       seed: opts.seed,
       bossPair: opts.bossPair,
-      modifier: this.run.isDaily ? this.currentDailyModifier().room : undefined,
+      modifier: this.run.challenge ? undefined : this.currentRoomModifier(),
       mods,
       playerBonuses: bonuses,
       initialHpRatio: this.run.hpRatio,
@@ -1410,14 +1575,32 @@ class AbyssApp {
       const tal = computeTalentBonuses(this.save.talents);
       const mult = this.run.extractionMult;
       const daily = this.run.isDaily ? this.currentDailyModifier().rewards : null;
+      const cov = this.run.challenge ? null : this.runCovenantEffect();
       this.run.gold += Math.round(
-        payload.goldEarned * diff.goldMult * (1 + tal.goldMult) * (daily?.goldMult ?? 1),
+        payload.goldEarned * diff.goldMult * (1 + tal.goldMult) * (daily?.goldMult ?? 1) * (cov?.goldMult ?? 1),
       );
       this.run.crystalsEarned += Math.round(
-        payload.crystalsEarned * diff.crystalMult * (1 + tal.crystalMult) * mult * (daily?.crystalMult ?? 1),
+        payload.crystalsEarned * diff.crystalMult * (1 + tal.crystalMult) * mult * (daily?.crystalMult ?? 1) * (cov?.crystalMult ?? 1),
       );
-      this.run.soulsEarned += Math.round(payload.soulsEarned * mult * (daily?.soulMult ?? 1));
+      this.run.soulsEarned += Math.round(payload.soulsEarned * mult * (daily?.soulMult ?? 1) * (cov?.soulMult ?? 1));
       this.run.itemsLooted.push(...payload.itemsLooted);
+      if (cov && cov.bonusDropChance > 0 && Math.random() < cov.bonusDropChance) {
+        const bonus = generateEquipmentDrop({ act: payload.act, classId: this.run.classId });
+        this.run.itemsLooted.push(bonus);
+        this.showToast(`契约馈赠：额外获得 ${bonus.name}`, 'epic');
+      }
+      // Shards: bosses and affix elites. Codex: what was met this room.
+      let shards = this.world.affixKills * SHARDS_PER_AFFIX_ELITE;
+      if (payload.roomMode === 'boss') shards += SHARDS_PER_BOSS[payload.act] ?? 3;
+      this.run.shardsEarned = (this.run.shardsEarned ?? 0) + shards;
+      this.run.affixKills = (this.run.affixKills ?? 0) + this.world.affixKills;
+      const seen = new Set(this.run.affixesSeen ?? []);
+      for (const a of this.world.affixesDefeated) seen.add(a);
+      this.run.affixesSeen = [...seen];
+      const kbe = { ...(this.run.killsByEnemy ?? {}) };
+      for (const [id, n] of Object.entries(this.world.killsByEnemy)) kbe[id] = (kbe[id] ?? 0) + (n ?? 0);
+      this.run.killsByEnemy = kbe;
+      this.run.combatSeconds = (this.run.combatSeconds ?? 0) + payload.clearTimeSec;
       this.run.kills += payload.kills;
       this.run.elitesKilled += payload.elitesKilled;
       this.run.maxCombo = Math.max(this.run.maxCombo, payload.maxCombo);
@@ -1450,6 +1633,10 @@ class AbyssApp {
       this.run.bossesKilled += 1;
       if (this.run.endlessDepth === 0) {
         this.run.map = markNodeCleared(this.run.map);
+        if (this.run.map.currentAct >= this.run.map.acts && this.run.weeklySeconds == null) {
+          this.run.weeklySeconds = this.run.combatSeconds ?? 0;
+          this.run.fullClear = true;
+        }
       }
       this.openExtractDecision();
     } else {
@@ -1520,6 +1707,15 @@ class AbyssApp {
   }
 
   private afterBoonDraft(): void {
+    if (this.boonOrigin === 'start') {
+      this.startDraftsLeft -= 1;
+      if (this.startDraftsLeft > 0) {
+        this.openBoonDraft('start');
+        return;
+      }
+      this.enterMap();
+      return;
+    }
     if (this.boonOrigin === 'endless') this.openExtractDecision();
     else if (this.boonOrigin === 'challenge') this.startChallengeStage();
     else this.enterMap();
@@ -1906,11 +2102,58 @@ class AbyssApp {
       dailyClearedDate: dailyDate ?? null,
     });
 
-    const evalRes = evaluateAchievements(detailed.save);
+    // Round-3 progression: shards, codex, covenant heat, weekly board.
+    const run = this.run;
+    let next = detailed.save;
+    const notes: Array<[string, 'info' | 'boon' | 'epic']> = [];
+    const heat = run.challenge ? 0 : this.runCovenantEffect().heat;
+    // Beating the act-3 boss counts even if the player later dies in the endless abyss.
+    const fullClear = !run.challenge && Boolean(run.fullClear);
+    const clearShards = fullClear ? covenantClearShards(heat) : 0;
+    const shards = (run.shardsEarned ?? 0) + clearShards;
+    next = {
+      ...next,
+      abyssShards: next.abyssShards + shards,
+      stats: {
+        ...next.stats,
+        eventsResolved: next.stats.eventsResolved + (run.eventsResolved ?? 0),
+        affixElitesKilled: next.stats.affixElitesKilled + (run.affixKills ?? 0),
+        bestCovenantHeat:
+          fullClear && !run.weekKey ? Math.max(next.stats.bestCovenantHeat, heat) : next.stats.bestCovenantHeat,
+      },
+      covenant:
+        fullClear && !run.weekKey
+          ? { ...next.covenant, bestHeatCleared: Math.max(next.covenant.bestHeatCleared, heat) }
+          : next.covenant,
+    };
+    if (shards > 0) notes.push([`本局获得 ${shards} 个深渊残片${clearShards ? `（含契约通关 ${clearShards}）` : ''}`, 'boon']);
+    const codex = mergeCodex(next, {
+      killsByEnemy: run.killsByEnemy,
+      affixes: run.affixesSeen,
+      itemTemplateIds: run.itemsLooted.map((it) => it.templateId),
+      boonIds: [...run.boonIds, ...run.duoIds],
+    });
+    next = codex.save;
+    for (const g of codex.granted) notes.push([`图鉴里程碑「${g.label}」：+${g.crystals} 💎 +${g.shards} 残片`, 'epic']);
+    if (fullClear && run.weekKey && run.weeklySeconds != null) {
+      const w = applyWeeklyResult(next, run.weekKey, {
+        seconds: Math.round(run.weeklySeconds * 10) / 10,
+        classId: run.classId,
+        date: getDailyDateString(),
+      });
+      next = w.save;
+      notes.push([
+        `每周挑战用时 ${formatSeconds(run.weeklySeconds)}，本机周榜第 ${w.rank || '-'} 名${w.newBest ? '（新纪录）' : ''}${w.crystals ? ` · 本周首通 +${w.crystals} 💎` : ''}`,
+        'epic',
+      ]);
+    }
+
+    const evalRes = evaluateAchievements(next);
     this.save = evalRes.save;
     this.persist();
     clearRunSnapshot();
     this.run = null;
+    for (const [msg, tone] of notes) this.showToast(msg, tone);
 
     if (detailed.overflowCount > 0) {
       this.showToast(

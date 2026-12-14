@@ -30,8 +30,27 @@ import { renderStoreTab, wireStoreTab, type StoreHandlers, type StoreView } from
 import { getAchievementProgress } from '../systems/achievements.ts';
 import { assets } from '../render/assets.ts';
 import { ICON_CRYSTAL, ICON_GOLD, ICON_HP_POT, ICON_SOUL } from './icons.ts';
+import {
+  ICON_SHARD,
+  renderCampTab,
+  renderCodexTab,
+  renderCovenantTab,
+  wireAbyssTabs,
+  type AbyssTabHandlers,
+} from './abyss-ui.ts';
+import { computeCovenantEffect } from '../systems/covenants.ts';
+import { CAMP_COSTS, computeCampBonuses, type CodexCategory } from '../systems/progression.ts';
 
-export type HubTabId = 'expedition' | 'forge' | 'armory' | 'talents' | 'achievements' | 'store';
+export type HubTabId =
+  | 'expedition'
+  | 'covenant'
+  | 'camp'
+  | 'codex'
+  | 'forge'
+  | 'armory'
+  | 'talents'
+  | 'achievements'
+  | 'store';
 
 function esc(s: string): string {
   return s
@@ -117,6 +136,8 @@ export interface HubStateView {
   save: SaveData;
   activeTab: HubTabId;
   isDailySelected: boolean;
+  isWeeklySelected: boolean;
+  codexCategory: CodexCategory;
   selectedForgeUid: string | null;
   lastForgeOutcome: ForgeOutcome | null;
   selectedTalentId: string;
@@ -142,6 +163,7 @@ export interface HubHandlers {
   onBackToTitle: () => void;
   onOpenSettings: () => void;
   store: StoreHandlers;
+  abyss: AbyssTabHandlers;
 }
 
 const SLOT_LABEL: Record<EquipSlot, string> = {
@@ -162,15 +184,19 @@ export function mountHubScreen(
   const talentBonuses = computeTalentBonuses(save.talents);
   const achList = getAchievementProgress(save);
   const claimableCount = achList.filter((a) => a.unlocked && !a.claimed).length;
+  const campUpgradable = Object.values(save.camp).some((lv) => lv < CAMP_COSTS.length && save.abyssShards >= CAMP_COSTS[lv]);
 
   const tabs: Array<{ id: HubTabId; label: string }> = [
     { id: 'expedition', label: '⚔️ 出征选人' },
+    { id: 'covenant', label: `📜 契约·周赛${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
+    { id: 'camp', label: `🏕️ 营地${campUpgradable ? ' (!)' : ''}` },
+    { id: 'codex', label: '📖 图鉴' },
     { id: 'forge', label: '🔨 铁匠强化炉' },
     { id: 'armory', label: '🛡️ 装备库' },
     { id: 'talents', label: '✨ 深渊天赋树' },
     {
       id: 'achievements',
-      label: `🏆 成就图鉴${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
+      label: `🏆 成就${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
     },
     { id: 'store', label: `🛍️ 商城·衣橱${view.store.daily.claimedToday ? '' : ' (1)'}` },
   ];
@@ -234,6 +260,7 @@ export function mountHubScreen(
       .join('');
 
     const activeCls = CLASSES[save.selectedClass];
+    const covEff = computeCovenantEffect(save.covenant.selected, computeCampBonuses(save.camp).covenantRewardPct);
     const dailyDate = getDailyDateString();
     const dailyDone = save.dailyClearedDate === dailyDate;
     const dailyMod = getDailyModifier(dailyDate);
@@ -280,6 +307,12 @@ export function mountHubScreen(
               </div>
               <span class="badge-pill" style="border-color:${view.isDailySelected ? '#b46bff' : '#4a415f'}">${view.isDailySelected ? '已开启' : '未开启'}</span>
             </div>
+
+            <button class="covenant-link-card ${view.isWeeklySelected ? 'weekly' : ''}" id="hub-covenant-link" type="button">
+              ${view.isWeeklySelected
+                ? `🗓️ 已开启每周种子挑战 · 本周固定契约，点这里查看周榜`
+                : `📜 深渊契约：热度 🔥${covEff.heat}${covEff.heat ? ` · 金币 +${Math.round((covEff.goldMult - 1) * 100)}% · 结晶 +${Math.round((covEff.crystalMult - 1) * 100)}%` : ' · 未签订，点这里选择'}`}
+            </button>
 
             <div style="background:rgba(17,14,26,0.85);border:1px solid #3c344f;border-radius:6px;padding:10px;font-size:12px;display:flex;flex-direction:column;gap:4px;">
               <div style="font-weight:800;color:var(--gold)">出征战力预览 · ${esc(activeCls.name)}</div>
@@ -558,6 +591,12 @@ export function mountHubScreen(
         </div>
       </div>
     `;
+  } else if (view.activeTab === 'covenant') {
+    bodyHtml = renderCovenantTab(save, view.isWeeklySelected);
+  } else if (view.activeTab === 'camp') {
+    bodyHtml = renderCampTab(save);
+  } else if (view.activeTab === 'codex') {
+    bodyHtml = renderCodexTab(save, view.codexCategory);
   } else if (view.activeTab === 'store') {
     bodyHtml = renderStoreTab(view.store);
   } else {
@@ -606,6 +645,7 @@ export function mountHubScreen(
           <span class="res-chip" title="金币">${ICON_GOLD} ${save.gold}</span>
           <span class="res-chip" title="深渊结晶">${ICON_CRYSTAL} ${save.abyssCrystals}</span>
           <span class="res-chip" title="深渊之魂">${ICON_SOUL} ${save.abyssSouls}</span>
+          <span class="res-chip" title="深渊残片：升级营地设施">${ICON_SHARD} ${save.abyssShards}</span>
           <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="hub-audio-btn" type="button">
             ${save.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
@@ -629,6 +669,8 @@ export function mountHubScreen(
   container.querySelector('#hub-title-btn')?.addEventListener('click', handlers.onBackToTitle);
   container.querySelector('#hub-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
   if (view.activeTab === 'store') wireStoreTab(container, view.store, handlers.store);
+  wireAbyssTabs(container, handlers.abyss);
+  container.querySelector('#hub-covenant-link')?.addEventListener('click', () => handlers.onSelectTab('covenant'));
 
   container.querySelectorAll<HTMLElement>('[data-class-id]').forEach((el) => {
     el.addEventListener('click', () => {

@@ -25,6 +25,7 @@ export type MapNodeType =
   | 'campfire'
   | 'altar'
   | 'shop'
+  | 'event'
   | 'boss';
 
 export type RoomMode = 'combat' | 'hell_pillar' | 'boss' | 'endless_abyss';
@@ -307,6 +308,11 @@ export interface SaveStats {
   bossRushClears: number;
   trialClears: number;
   bestLoginStreak: number;
+  /** Highest covenant heat with a full three-act clear */
+  bestCovenantHeat: number;
+  eventsResolved: number;
+  weeklyClears: number;
+  affixElitesKilled: number;
 }
 
 export type QualitySetting = 'auto' | 'high' | 'low';
@@ -327,6 +333,55 @@ export interface RoomModifier {
   chillChance: number;
   cdrPct: number;
   lifestealPct: number;
+  /** Enemy move speed multiplier (covenants) */
+  enemySpeedMult?: number;
+  /** Extra elite affixes rolled per elite (covenants) */
+  eliteAffixBonus?: number;
+}
+
+export type EliteAffixId = 'shielded' | 'splitting' | 'volatile' | 'swift' | 'vampiric';
+
+export type CovenantId =
+  | 'fury'
+  | 'ironhide'
+  | 'swiftfoe'
+  | 'drought'
+  | 'elite_horde'
+  | 'sluggish'
+  | 'glass'
+  | 'no_revive';
+
+export type CampFacilityId = 'supply_tent' | 'training_yard' | 'merchant_hall' | 'covenant_shrine' | 'watchtower';
+
+/** Covenants the player has signed for the next expedition, and the best heat cleared. */
+export interface CovenantSave {
+  selected: CovenantId[];
+  bestHeatCleared: number;
+}
+
+/** Collection progress. Counts and ids only; nothing here changes combat. */
+export interface CodexSave {
+  /** Kills per enemy id */
+  enemies: Record<string, number>;
+  affixes: string[];
+  /** Equipment template ids ever looted */
+  items: string[];
+  boons: string[];
+  /** Milestone reward ids already granted, e.g. `enemies_50` */
+  claimed: string[];
+}
+
+export interface WeeklyEntry {
+  seconds: number;
+  classId: ClassId;
+  date: string;
+}
+
+/** Local records for the weekly seed challenge, keyed by ISO week (e.g. `2026-W50`). */
+export interface WeeklySave {
+  records: Record<string, WeeklyEntry[]>;
+  /** Weeks whose first-clear reward was granted */
+  rewarded: string[];
 }
 
 export type ChallengeKind = 'boss_rush' | 'time_trial';
@@ -388,6 +443,13 @@ export interface SaveData {
   records: ChallengeRecords;
   /** First-run guidance already completed or skipped */
   tutorial: { combatDone: boolean };
+  /** 深渊残片: camp-upgrade material earned from bosses, affix elites, events and covenants */
+  abyssShards: number;
+  covenant: CovenantSave;
+  /** Camp facility levels (0..3) */
+  camp: Record<CampFacilityId, number>;
+  codex: CodexSave;
+  weekly: WeeklySave;
 }
 
 /** In-progress run, persisted between rooms so a refresh/crash can resume from the map. */
@@ -423,6 +485,23 @@ export interface ActiveRunState {
   duosTriggered: number;
   /** Set for Boss Rush / Time Trial runs; absent for normal expeditions */
   challenge?: ChallengeRunState | null;
+  /** Covenants signed for this run (empty for none) */
+  covenants?: CovenantId[];
+  /** Shards earned this run (kept on failure, like souls) */
+  shardsEarned?: number;
+  /** Weekly seed challenge run */
+  weekKey?: string | null;
+  /** Total combat time across rooms, for the weekly race */
+  combatSeconds?: number;
+  /** Codex discoveries made this run */
+  killsByEnemy?: Record<string, number>;
+  affixesSeen?: string[];
+  affixKills?: number;
+  eventsResolved?: number;
+  /** Combat seconds when the act-3 boss fell (weekly race time) */
+  weeklySeconds?: number | null;
+  /** All three act bosses defeated */
+  fullClear?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -445,6 +524,8 @@ export interface MapNode {
 export interface RunMap {
   seed: number;
   isDaily: boolean;
+  /** Set for the weekly seed challenge */
+  weekKey?: string;
   dailyDate?: string;
   acts: number;
   layersPerAct: number;
@@ -608,6 +689,13 @@ export interface Actor {
   isElite?: boolean;
   isTreasure?: boolean;
   hpBars?: number;
+  /** Random elite modifiers (see systems/elite-affixes.ts) */
+  eliteAffixes?: EliteAffixId[];
+  /** Damage absorbed before HP while > 0 (shielded affix) */
+  shieldHp?: number;
+  shieldMax?: number;
+  /** Spawned by a splitting elite; never splits again */
+  isSplitChild?: boolean;
 
   // 2.5D Position & Velocity
   x: number;

@@ -55,6 +55,12 @@ const NODE_STYLE: Record<
     color: '#ffd24c',
     desc: '用局内金币购买高阶装备、祝福卷轴、药水与复活币。',
   },
+  event: {
+    icon: '❓',
+    tag: '未知事件',
+    color: '#7fe0c8',
+    desc: '流浪商人、赌命祭坛、神秘宝箱……每次都可能不同。',
+  },
   boss: {
     icon: '👑',
     tag: '区域领主',
@@ -97,6 +103,10 @@ export interface MapScreenState {
   equippedItems: EquipmentItem[];
   mods: BoonCombatMods;
   audioMode: 'flow' | 'synth';
+  /** Covenants in force and their heat (empty when none) */
+  covenantNames?: string[];
+  covenantHeat?: number;
+  shardsEarned?: number;
 }
 
 export interface MapScreenHandlers {
@@ -227,6 +237,8 @@ export function mountMapScreen(
             ${esc(ACT_NAMES[viewAct] ?? `第 ${viewAct} 幕`)}
           </span>
           ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日深渊挑战 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
+          ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周种子挑战 ${esc(state.runMap.weekKey)}</span>` : ''}
+          ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join('、'))}">📜 契约热度 🔥${state.covenantHeat}</span>` : ''}
           ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 无尽深潜 层数 ${state.endlessDepth}</span>` : ''}
           <span class="badge-pill" style="border-color:#ff9d3b;color:#ffd19c">收益倍率 ×${state.extractionMult.toFixed(1)}</span>
         </div>
