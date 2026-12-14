@@ -21,20 +21,50 @@ import {
   TALENT_NODES,
 } from '../data/talents.ts';
 import { getDailyDateString } from '../systems/map.ts';
+import { getDailyModifier } from '../systems/daily-modifiers.ts';
+import { CHALLENGES, TRIAL_MEDALS, formatSeconds } from '../systems/challenge.ts';
+import type { ChallengeKind } from '../types.ts';
 import { getForgePreview, getSalvageSoulsValue, getWeaponAuraTier } from '../systems/loot-forge.ts';
-import { getEquippedItems } from '../systems/meta-save.ts';
+import { getActiveEquippedItems, isItemUsableByClass } from '../systems/meta-save.ts';
+import { renderStoreTab, wireStoreTab, type StoreHandlers, type StoreView } from './store-ui.ts';
 import { getAchievementProgress } from '../systems/achievements.ts';
 import { assets } from '../render/assets.ts';
-import { ICON_CRYSTAL, ICON_GOLD, ICON_HP_POT, ICON_SOUL } from './icons.ts';
+import { ICON_CRYSTAL, ICON_GOLD, ICON_HP_POT, ICON_MP_POT, ICON_SOUL } from './icons.ts';
+import {
+  ICON_SHARD,
+  renderCampTab,
+  renderCodexTab,
+  renderCovenantTab,
+  wireAbyssTabs,
+  type AbyssTabHandlers,
+} from './abyss-ui.ts';
+import { computeCovenantEffect } from '../systems/covenants.ts';
+import {
+  CAMP_COSTS,
+  computeCampBonuses,
+  getIsoWeekKey,
+  weeklyCovenants,
+  type CodexCategory,
+} from '../systems/progression.ts';
+import { EXTRACT_CONFIG } from '../data/constants.ts';
 
-export type HubTabId = 'expedition' | 'forge' | 'armory' | 'talents' | 'achievements';
+export type HubTabId =
+  | 'expedition'
+  | 'covenant'
+  | 'camp'
+  | 'codex'
+  | 'forge'
+  | 'armory'
+  | 'talents'
+  | 'achievements'
+  | 'store';
 
 function esc(s: string): string {
   return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function renderGlyph(icon: string): string {
@@ -47,12 +77,16 @@ export interface TitleScreenHandlers {
   onEnterHub: () => void;
   onQuickDaily: () => void;
   onToggleAudio: () => void;
+  onOpenSettings: () => void;
+  /** Present when an unfinished run was saved on this device. */
+  onResumeRun?: () => void;
 }
 
 export function mountTitleScreen(
   container: HTMLElement,
   save: SaveData,
   handlers: TitleScreenHandlers,
+  resumeLabel: string | null = null,
 ): void {
   const titleBg =
     assets.getUrl('title-bg') || './assets/backgrounds/title-bg.png';
@@ -64,22 +98,26 @@ export function mountTitleScreen(
       <div class="title-scrim"></div>
       <div class="title-topbar">
         <div style="display:flex;gap:8px;align-items:center">
-          <span class="badge-pill">VER 1.0 COMMERCIAL EDITION</span>
+          <span class="badge-pill">VER 1.1</span>
           <span class="badge-pill">已通关 ${save.stats.runsCleared} 次 · 无尽最高 ${save.stats.endlessBestDepth} 层</span>
         </div>
-        <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="title-audio-btn" type="button">
-          ${save.audioMode === 'flow' ? '🎵 Flow Music' : '🎹 Synth'}
-        </button>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="title-audio-btn" type="button">
+            ${save.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
+          </button>
+          <button class="iron-btn" id="title-settings-btn" type="button">⚙️ 设置</button>
+        </div>
       </div>
 
       <div class="title-center">
-        <div class="title-eyebrow">NDNF · DNF × HADES ROGUELIKE ACTION</div>
-        <h1 class="title-logo">NDNF · 深渊契约</h1>
+        <div class="title-eyebrow">2.5D ROGUELIKE ACTION · 破晓回响</div>
+        <h1 class="title-logo">深渊契约</h1>
         <p class="title-subtitle">
-          三大职业连招 × 20 枚元素祝福与双神协同 × +12 铁匠强化光效 × 深渊派对柱与无尽撤离抉择
+          三大职业连招 × 20 枚元素祝福与双生协同 × +12 铁匠强化光效 × 深渊狂宴柱与无尽撤离抉择
         </p>
         <div class="title-actions">
-          <button class="bronze-btn primary" id="title-enter-hub-btn" type="button">⚔️ 踏入艾尔文城镇</button>
+          ${resumeLabel && handlers.onResumeRun ? `<button class="bronze-btn primary" id="title-resume-btn" type="button">▶ 继续上次探索 · ${esc(resumeLabel)}</button>` : ''}
+          <button class="bronze-btn ${resumeLabel ? '' : 'primary'}" id="title-enter-hub-btn" type="button">⚔️ 进入破晓营地</button>
           <button class="bronze-btn violet" id="title-daily-btn" type="button">
             📅 每日深渊挑战 ${dailyDone ? '(今日已通关 ✓)' : ''}
           </button>
@@ -87,7 +125,7 @@ export function mountTitleScreen(
       </div>
 
       <div class="title-footer">
-        <span>快捷键：WASD 移动 · J 普攻 · K 跳跃 · Shift/L 闪避 · 1~5/A~G 技能 · Q/E 药水</span>
+        <span>快捷键：WASD 移动 · J 普攻 · K 跳跃 · Shift/L 闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
         <span>${ICON_GOLD} ${save.gold} · ${ICON_CRYSTAL} ${save.abyssCrystals} · ${ICON_SOUL} ${save.abyssSouls}</span>
       </div>
     </div>
@@ -96,15 +134,21 @@ export function mountTitleScreen(
   container.querySelector('#title-enter-hub-btn')?.addEventListener('click', handlers.onEnterHub);
   container.querySelector('#title-daily-btn')?.addEventListener('click', handlers.onQuickDaily);
   container.querySelector('#title-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
+  container.querySelector('#title-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  const resume = handlers.onResumeRun;
+  if (resume) container.querySelector('#title-resume-btn')?.addEventListener('click', resume);
 }
 
 export interface HubStateView {
   save: SaveData;
   activeTab: HubTabId;
   isDailySelected: boolean;
+  isWeeklySelected: boolean;
+  codexCategory: CodexCategory;
   selectedForgeUid: string | null;
   lastForgeOutcome: ForgeOutcome | null;
   selectedTalentId: string;
+  store: StoreView;
 }
 
 export interface HubHandlers {
@@ -113,6 +157,7 @@ export interface HubHandlers {
   onSelectDifficulty: (diffId: DifficultyId) => void;
   onToggleDaily: () => void;
   onStartRun: () => void;
+  onStartChallenge: (kind: ChallengeKind) => void;
   onSelectForgeItem: (uid: string) => void;
   onAttemptForge: (uid: string) => void;
   onEquipItem: (uid: string) => void;
@@ -123,6 +168,9 @@ export interface HubHandlers {
   onClaimAllAchievements: () => void;
   onToggleAudio: () => void;
   onBackToTitle: () => void;
+  onOpenSettings: () => void;
+  store: StoreHandlers;
+  abyss: AbyssTabHandlers;
 }
 
 const SLOT_LABEL: Record<EquipSlot, string> = {
@@ -138,34 +186,52 @@ export function mountHubScreen(
 ): void {
   const { save } = view;
   const hubBg = assets.getUrl('bg-hub') || './assets/backgrounds/bg-hub.png';
-  const equippedItems = getEquippedItems(save);
+  const equippedItems = getActiveEquippedItems(save, save.selectedClass);
   const eqBonuses = computeEquipmentBonuses(equippedItems);
   const talentBonuses = computeTalentBonuses(save.talents);
   const achList = getAchievementProgress(save);
   const claimableCount = achList.filter((a) => a.unlocked && !a.claimed).length;
+  const campUpgradable = Object.values(save.camp).some((lv) => lv < CAMP_COSTS.length && save.abyssShards >= CAMP_COSTS[lv]);
 
   const tabs: Array<{ id: HubTabId; label: string }> = [
-    { id: 'expedition', label: '⚔️ 出征选人' },
-    { id: 'forge', label: '🔨 铁匠强化炉' },
-    { id: 'armory', label: '🛡️ 装备库' },
-    { id: 'talents', label: '✨ 深渊天赋树' },
+    { id: 'expedition', label: '⚔️ 出征' },
+    { id: 'covenant', label: `📜 契约${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
+    { id: 'camp', label: `🏕️ 营地${campUpgradable ? ' (!)' : ''}` },
+    { id: 'codex', label: '📖 图鉴' },
+    { id: 'forge', label: '🔨 强化' },
+    { id: 'armory', label: '🛡️ 装备' },
+    { id: 'talents', label: '✨ 天赋' },
     {
       id: 'achievements',
-      label: `🏆 成就图鉴${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
+      label: `🏆 成就${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
     },
+    { id: 'store', label: `🛍️ 商城${view.store.daily.claimedToday ? '' : ' (1)'}` },
   ];
 
+  // Short labels keep all nine tabs and the resource bar on one row at 1280px wide;
+  // the full name sits in the tooltip.
+  const tabTitles: Record<HubTabId, string> = {
+    expedition: '出征选人',
+    covenant: '深渊契约与每周挑战',
+    camp: '深渊营地',
+    codex: '深渊图鉴',
+    forge: '铁匠强化炉',
+    armory: '装备库',
+    talents: '深渊天赋树',
+    achievements: '成就',
+    store: '商城与衣橱',
+  };
   const tabsHtml = tabs
     .map(
       (t) =>
-        `<button class="hub-tab-btn ${view.activeTab === t.id ? 'active' : ''}" data-hub-tab="${t.id}" type="button">${t.label}</button>`,
+        `<button class="hub-tab-btn ${view.activeTab === t.id ? 'active' : ''}" data-hub-tab="${t.id}" title="${tabTitles[t.id]}" type="button">${t.label}</button>`,
     )
     .join('');
 
   let bodyHtml = '';
 
   if (view.activeTab === 'expedition') {
-    const classOrder: ClassId[] = ['berserker', 'blademaster', 'elementalist'];
+    const classOrder: ClassId[] = ['berserker', 'blademaster', 'elementalist', 'warden'];
     const classCards = classOrder
       .map((cid) => {
         const c = CLASSES[cid];
@@ -175,7 +241,7 @@ export function mountHubScreen(
         return `
           <div class="class-card ${isSel ? 'selected' : ''}" data-class-id="${cid}">
             <div class="class-portrait-wrap">
-              <img src="${esc(portraitUrl)}" alt="${esc(c.name)}" />
+              <img src="${esc(portraitUrl)}" alt="${esc(c.name)}"${c.portraitFilter ? ` style="filter:${esc(c.portraitFilter)}"` : ''} />
             </div>
             <div class="class-name-row">
               <span class="class-name">${esc(c.name)}</span>
@@ -214,8 +280,43 @@ export function mountHubScreen(
       .join('');
 
     const activeCls = CLASSES[save.selectedClass];
+    const campEff = computeCampBonuses(save.camp);
+    const covEff = computeCovenantEffect(save.covenant.selected, campEff.covenantRewardPct);
+    // What the next run will actually start with, matching startNewRun().
+    const previewCov =
+      view.isWeeklySelected && !view.isDailySelected
+        ? computeCovenantEffect(weeklyCovenants(getIsoWeekKey()), campEff.covenantRewardPct)
+        : covEff;
+    const previewPotionBase = 3 + talentBonuses.potionMaxBonus;
+    const previewHpPots = Math.max(0, previewPotionBase + campEff.extraHpPotions + previewCov.potionDelta);
+    const previewMpPots = Math.max(0, previewPotionBase + campEff.extraMpPotions + previewCov.potionDelta);
+    const previewRevives = previewCov.noRevive ? 0 : EXTRACT_CONFIG.baseReviveCoins + talentBonuses.reviveCoins;
+    const previewRerolls = 1 + talentBonuses.rerolls + campEff.extraRerolls;
     const dailyDate = getDailyDateString();
     const dailyDone = save.dailyClearedDate === dailyDate;
+    const dailyMod = getDailyModifier(dailyDate);
+    const dailyRewardBits: string[] = [];
+    if (dailyMod.rewards.goldMult !== 1) dailyRewardBits.push(`金币 ×${dailyMod.rewards.goldMult}`);
+    if (dailyMod.rewards.crystalMult !== 1) dailyRewardBits.push(`结晶 ×${dailyMod.rewards.crystalMult}`);
+    if (dailyMod.rewards.soulMult !== 1) dailyRewardBits.push(`灵魂 ×${dailyMod.rewards.soulMult}`);
+
+    const medals = save.records.medals;
+    const medalIcons = TRIAL_MEDALS.filter((m) => medals.includes(`trial_${m.id}`))
+      .map((m) => ({ gold: '🥇', silver: '🥈', bronze: '🥉' })[m.id])
+      .join('');
+    const challengeCard = (kind: ChallengeKind) => {
+      const def = CHALLENGES[kind];
+      const best = (kind === 'boss_rush' ? save.records.bossRushBest : save.records.trialBest)[save.selectedClass];
+      const doneToday = medals.includes(`${kind}_day_${dailyDate}`);
+      return `
+        <button class="challenge-card" type="button" data-challenge="${kind}">
+          <div class="challenge-card-title">${def.icon} ${esc(def.name)}${kind === 'time_trial' && medalIcons ? ` <span>${medalIcons}</span>` : ''}</div>
+          <div style="font-size:11px;color:var(--text-secondary);text-align:left">${esc(def.desc)}</div>
+          <div style="font-size:11px;color:#ffe6aa;text-align:left">
+            ${esc(activeCls.name)} 最佳：${best !== undefined ? formatSeconds(best) : '未通关'}${doneToday ? ' · 今日已领首通奖励' : ` · 今日首通 +${def.firstClearBonusCrystals} 结晶`}
+          </div>
+        </button>`;
+    };
 
     bodyHtml = `
       <div class="expedition-grid">
@@ -233,14 +334,27 @@ export function mountHubScreen(
               <div>
                 <div style="font-size:13px;font-weight:800;color:#e5c8ff">📅 每日深渊挑战 (${dailyDate})</div>
                 <div style="font-size:11px;color:var(--text-secondary)">全服固定种子星图 · 首通额外奖励 +35 深渊结晶 ${dailyDone ? '· 今日已通关 ✓' : ''}</div>
+                <div class="daily-modifier-line">${dailyMod.icon} 今日词缀「${esc(dailyMod.name)}」：${esc(dailyMod.desc)}${dailyRewardBits.length ? ` · ${dailyRewardBits.join('、')}` : ''}</div>
               </div>
               <span class="badge-pill" style="border-color:${view.isDailySelected ? '#b46bff' : '#4a415f'}">${view.isDailySelected ? '已开启' : '未开启'}</span>
             </div>
 
+            <button class="covenant-link-card ${view.isWeeklySelected ? 'weekly' : ''}" id="hub-covenant-link" type="button">
+              ${view.isWeeklySelected
+                ? `🗓️ 已开启每周种子挑战 · 本周固定契约，点这里查看周榜`
+                : `📜 深渊契约：热度 🔥${covEff.heat}${covEff.heat ? ` · 金币 +${Math.round((covEff.goldMult - 1) * 100)}% · 结晶 +${Math.round((covEff.crystalMult - 1) * 100)}%` : ' · 未签订，点这里选择'}`}
+            </button>
+
             <div style="background:rgba(17,14,26,0.85);border:1px solid #3c344f;border-radius:6px;padding:10px;font-size:12px;display:flex;flex-direction:column;gap:4px;">
               <div style="font-weight:800;color:var(--gold)">出征战力预览 · ${esc(activeCls.name)}</div>
               <div>基础+装备+天赋 ATK: <strong>${activeCls.baseAtk + eqBonuses.flatAtk + talentBonuses.atk}</strong> · HP: <strong>${activeCls.maxHp + eqBonuses.flatHp + talentBonuses.hp}</strong></div>
-              <div>武器强化光效: <strong>+${eqBonuses.weaponEnhanceLevel}</strong> · 初始复活币: <strong>${2 + talentBonuses.reviveCoins}</strong> · 重骰: <strong>${1 + talentBonuses.rerolls}</strong></div>
+              <div>武器强化光效: <strong>+${eqBonuses.weaponEnhanceLevel}</strong> · 初始复活币: <strong>${previewRevives}</strong>${previewCov.noRevive ? '（契约禁用）' : ''} · 重骰: <strong>${previewRerolls}</strong></div>
+              <div>开局药剂: <strong>${ICON_HP_POT}${previewHpPots} · ${ICON_MP_POT}${previewMpPots}</strong>${campEff.startDrafts ? ` · 开局祝福: <strong>${campEff.startDrafts}</strong> 次` : ''}${campEff.startAwakening ? ` · 觉醒预充: <strong>${Math.min(100, 35 + campEff.startAwakening)}%</strong>` : ''}</div>
+            </div>
+
+            <div>
+              <div style="font-size:15px;font-weight:900;color:#ffe6aa;margin-bottom:6px">挑战模式 · 不消耗星图进度</div>
+              <div class="challenge-row">${challengeCard('boss_rush')}${challengeCard('time_trial')}</div>
             </div>
           </div>
 
@@ -307,9 +421,9 @@ export function mountHubScreen(
               ? `
             <div style="display:flex;flex-direction:column;gap:12px;">
               <div style="display:flex;justify-content:space-between;align-items:center;">
-                <div style="font-size:18px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🔨 赫顿铁匠强化炉</div>
+                <div style="font-size:18px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🔨 破晓铁匠强化炉</div>
                 <span class="badge-pill" style="border-color:${auraTier > 0 ? auraColor : '#4a415f'};color:${auraTier > 0 ? auraColor : '#b5adc4'}">
-                  ${auraTier === 12 ? '狱血红芒 +12' : auraTier === 10 ? '璀璨金光 +10' : auraTier === 7 ? '苍穹蓝光 +7' : '未激活光效 (+7解锁)'}
+                  ${auraTier === 12 ? '赤渊红芒 +12' : auraTier === 10 ? '璀璨金光 +10' : auraTier === 7 ? '苍穹蓝光 +7' : '未激活光效 (+7解锁)'}
                 </span>
               </div>
 
@@ -400,6 +514,8 @@ export function mountHubScreen(
     const invGrid = save.inventory
       .map((item) => {
         const isEquipped = save.equipped[item.slot] === item.uid;
+        const usable = isItemUsableByClass(item, save.selectedClass);
+        const restrictName = item.classRestriction ? CLASSES[item.classRestriction].name : '';
         const rMeta = RARITY_META[item.rarity];
         const affixesText = item.affixes
           .map((a) => `${a.label}+${a.isPercent ? Math.round(a.value * 100) + '%' : a.value}`)
@@ -410,11 +526,11 @@ export function mountHubScreen(
               <span style="font-size:13px;font-weight:800;color:${rMeta.color}">+${item.enhanceLevel} ${esc(item.name)}</span>
               <span class="badge-pill" style="font-size:10px">${SLOT_LABEL[item.slot]}</span>
             </div>
-            <div style="font-size:11px;color:#cfc7de">ATK+${item.baseAtk} HP+${item.baseHp} ${item.setId ? `· ${SET_META[item.setId].name}` : ''}</div>
+            <div style="font-size:11px;color:#cfc7de">ATK+${item.baseAtk} HP+${item.baseHp} ${item.setId ? `· ${SET_META[item.setId].name}` : ''}${restrictName ? ` · <span style="color:${usable ? '#8effb5' : '#ff8ea0'}">${esc(restrictName)}专用</span>` : ''}</div>
             <div style="font-size:11px;color:var(--text-secondary);min-height:16px">${affixesText || esc(item.desc)}</div>
             <div style="display:flex;gap:6px;margin-top:4px;">
-              <button class="bronze-btn ${isEquipped ? '' : 'primary'}" data-equip-uid="${item.uid}" ${isEquipped ? 'disabled' : ''} style="flex:1;padding:4px 8px;font-size:11px" type="button">
-                ${isEquipped ? '已穿戴' : '穿戴'}
+              <button class="bronze-btn ${isEquipped ? '' : 'primary'}" data-equip-uid="${item.uid}" ${isEquipped || !usable ? 'disabled' : ''} style="flex:1;padding:4px 8px;font-size:11px" type="button">
+                ${isEquipped ? (usable ? '已穿戴' : '已穿戴（当前职业无效）') : usable ? '穿戴' : '职业不符'}
               </button>
               <button class="iron-btn" data-salvage-uid="${item.uid}" ${isEquipped ? 'disabled' : ''} style="padding:4px 8px;font-size:11px;color:#8ce9ff" type="button">
                 分解 (+${getSalvageSoulsValue(item)}魂)
@@ -507,6 +623,14 @@ export function mountHubScreen(
         </div>
       </div>
     `;
+  } else if (view.activeTab === 'covenant') {
+    bodyHtml = renderCovenantTab(save, view.isWeeklySelected);
+  } else if (view.activeTab === 'camp') {
+    bodyHtml = renderCampTab(save);
+  } else if (view.activeTab === 'codex') {
+    bodyHtml = renderCodexTab(save, view.codexCategory);
+  } else if (view.activeTab === 'store') {
+    bodyHtml = renderStoreTab(view.store);
   } else {
     const cards = achList
       .map((a) => {
@@ -553,9 +677,11 @@ export function mountHubScreen(
           <span class="res-chip" title="金币">${ICON_GOLD} ${save.gold}</span>
           <span class="res-chip" title="深渊结晶">${ICON_CRYSTAL} ${save.abyssCrystals}</span>
           <span class="res-chip" title="深渊之魂">${ICON_SOUL} ${save.abyssSouls}</span>
+          <span class="res-chip" title="深渊残片：升级营地设施">${ICON_SHARD} ${save.abyssShards}</span>
           <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="hub-audio-btn" type="button">
-            ${save.audioMode === 'flow' ? '🎵 Flow Music' : '🎹 Synth'}
+            ${save.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
+          <button class="iron-btn" id="hub-settings-btn" type="button">⚙️</button>
           <button class="iron-btn" id="hub-title-btn" type="button">标题</button>
         </div>
       </div>
@@ -573,6 +699,10 @@ export function mountHubScreen(
 
   container.querySelector('#hub-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
   container.querySelector('#hub-title-btn')?.addEventListener('click', handlers.onBackToTitle);
+  container.querySelector('#hub-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  if (view.activeTab === 'store') wireStoreTab(container, view.store, handlers.store);
+  wireAbyssTabs(container, handlers.abyss);
+  container.querySelector('#hub-covenant-link')?.addEventListener('click', () => handlers.onSelectTab('covenant'));
 
   container.querySelectorAll<HTMLElement>('[data-class-id]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -590,6 +720,9 @@ export function mountHubScreen(
 
   container.querySelector('#hub-daily-toggle')?.addEventListener('click', handlers.onToggleDaily);
   container.querySelector('#hub-start-run-btn')?.addEventListener('click', handlers.onStartRun);
+  container.querySelectorAll<HTMLElement>('[data-challenge]').forEach((el) => {
+    el.addEventListener('click', () => handlers.onStartChallenge(el.dataset.challenge as ChallengeKind));
+  });
 
   container.querySelectorAll<HTMLButtonElement>('[data-forge-select]').forEach((btn) => {
     btn.addEventListener('click', () => {

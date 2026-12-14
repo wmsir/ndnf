@@ -1,4 +1,5 @@
 import type { Actor, DestructibleProp, LootDrop, ProjectileEntity } from '../types.ts';
+import { ELITE_AFFIXES } from '../systems/elite-affixes.ts';
 import {
   FLOOR_MAX_Y,
   FLOOR_MIN_Y,
@@ -11,6 +12,30 @@ import {
 import type { CombatWorld } from '../engine/world.ts';
 import { getWeaponAuraTier } from '../systems/loot-forge.ts';
 import { assets } from './assets.ts';
+import { glow } from './quality.ts';
+import { composeClassSkin, getTintedSprite, hslHex } from './skins.ts';
+import { getClassDef } from '../data/classes.ts';
+import type { SkinDef } from '../monetization/catalog.ts';
+
+/** Player cosmetics chosen in the wardrobe (purely visual). */
+const playerLook: { skin: SkinDef | null; auraColor: string | null; prism: boolean; title: { name: string; color: string } | null } = {
+  skin: null,
+  auraColor: null,
+  prism: false,
+  title: null,
+};
+
+export function setPlayerLook(look: {
+  skin: SkinDef | null;
+  auraColor: string | null;
+  prism: boolean;
+  title: { name: string; color: string } | null;
+}): void {
+  playerLook.skin = look.skin;
+  playerLook.auraColor = look.auraColor;
+  playerLook.prism = look.prism;
+  playerLook.title = look.title;
+}
 import {
   renderAfterimages,
   renderFloatingTexts,
@@ -45,6 +70,7 @@ function drawSpriteCentered(
     superArmor?: boolean;
     frozen?: boolean;
     simTime?: number;
+    skin?: SkinDef | null;
   },
 ): void {
   const asset = assets.get(spriteKey);
@@ -92,15 +118,16 @@ function drawSpriteCentered(
 
     if (opts?.superArmor) {
       ctx.shadowColor = '#ffb038';
-      ctx.shadowBlur = 16;
+      ctx.shadowBlur = glow(16);
     }
 
-    ctx.drawImage(asset.img, -drawW * ax, -drawH * ay, drawW, drawH);
+    const source = opts?.skin ? getTintedSprite(asset.img, opts.skin) : asset.img;
+    ctx.drawImage(source, -drawW * ax, -drawH * ay, drawW, drawH);
 
     if (opts?.flash) {
       ctx.globalCompositeOperation = 'lighter';
       ctx.globalAlpha = 0.55;
-      ctx.drawImage(asset.img, -drawW * ax, -drawH * ay, drawW, drawH);
+      ctx.drawImage(source, -drawW * ax, -drawH * ay, drawW, drawH);
     }
   } else {
     ctx.fillStyle = opts?.flash ? '#ffffff' : fallbackColor;
@@ -255,8 +282,13 @@ function renderActor(
     bobY = Math.sin(simTime * 3.2 + actor.id) * 1.5;
   }
 
-  const auraTier = actor.isPlayer ? getWeaponAuraTier(actor.weaponEnhanceLevel) : 0;
-  const auraColor = auraTier > 0 ? FORGE_CONFIG.auraColors[auraTier] : undefined;
+  let auraTier: 0 | 7 | 10 | 12 = actor.isPlayer ? getWeaponAuraTier(actor.weaponEnhanceLevel) : 0;
+  let auraColor: string | undefined = auraTier > 0 ? FORGE_CONFIG.auraColors[auraTier] : undefined;
+  if (actor.isPlayer && (playerLook.auraColor || playerLook.prism)) {
+    // Cosmetic aura: recolours the forge aura, and shows a soft one even without +7.
+    if (auraTier === 0) auraTier = 7;
+    auraColor = playerLook.prism ? hslHex((simTime * 90) % 360, 0.9, 0.6) : (playerLook.auraColor ?? undefined);
+  }
 
   if (!actor.isPlayer && actor.enemyId === 'abyss_demon') {
     ctx.save();
@@ -292,8 +324,25 @@ function renderActor(
       superArmor: actor.superArmor || actor.superArmorTimer > 0,
       frozen: actor.freezeTimer > 0,
       simTime,
+      skin:
+        actor.isPlayer && actor.classId
+          ? composeClassSkin(getClassDef(actor.classId), playerLook.skin)
+          : null,
     },
   );
+
+  if (actor.isPlayer && playerLook.title && actor.hp > 0) {
+    ctx.save();
+    ctx.font = 'bold 13px "Noto Sans SC", "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    const ty = sy - actor.height - 18;
+    ctx.strokeText(`【${playerLook.title.name}】`, sx, ty);
+    ctx.fillStyle = playerLook.title.color;
+    ctx.fillText(`【${playerLook.title.name}】`, sx, ty);
+    ctx.restore();
+  }
 
   // Status badges & Enemy overhead HP bar (non-boss)
   if (!actor.isPlayer && !actor.isBoss && actor.hp > 0) {
@@ -312,6 +361,11 @@ function renderActor(
         ? '#b46bff'
         : '#ff425e';
     ctx.fillRect(bx, by, barW * pct, barH);
+    if ((actor.shieldHp ?? 0) > 0 && (actor.shieldMax ?? 0) > 0) {
+      const spct = Math.min(1, (actor.shieldHp ?? 0) / (actor.shieldMax ?? 1));
+      ctx.fillStyle = '#7fd4ff';
+      ctx.fillRect(bx, by - 4, barW * spct, 3);
+    }
 
     // Status pills
     const tags: string[] = [];
@@ -325,7 +379,14 @@ function renderActor(
       ctx.font = '700 11px Inter, "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = actor.isTreasure ? '#ffe484' : '#f5efe6';
-      const prefix = actor.isTreasure ? '★宝藏哥布林 ' : actor.isElite ? '★精英 ' : '';
+      const affixTags = (actor.eliteAffixes ?? []).map((a) => ELITE_AFFIXES[a].tag).join('');
+      const prefix = actor.isTreasure
+        ? '★宝藏哥布林 '
+        : actor.isElite
+          ? affixTags
+            ? `★精英【${affixTags}】 `
+            : '★精英 '
+          : '';
       ctx.fillText(`${prefix}${tags.join(' ')}`, sx, by - 5);
     }
     ctx.restore();
@@ -572,5 +633,30 @@ export function renderCombatWorld(
   renderFloatingTexts(ctx, world.floatingTexts, camX);
   renderAwakeningSpeedLines(ctx, world.awakeningCutInTimer, world.simTime);
 
+  ctx.restore();
+
+  renderDangerOverlay(ctx, world);
+}
+
+/** Red edge flash on taking damage, plus a slow pulsing vignette while HP is low. */
+function renderDangerOverlay(ctx: CanvasRenderingContext2D, world: CombatWorld): void {
+  const p = world.player;
+  const hpPct = p.maxHp > 0 ? p.hp / p.maxHp : 1;
+  let alpha = 0;
+  if (world.hurtFlashTimer > 0) alpha = Math.max(alpha, Math.min(0.55, world.hurtFlashTimer * 1.7));
+  if (p.hp > 0 && hpPct < 0.3) {
+    const pulse = 0.5 + 0.5 * Math.sin(world.simTime * 5);
+    alpha = Math.max(alpha, (0.3 - hpPct) / 0.3 * 0.28 + pulse * 0.1);
+  }
+  if (alpha <= 0.01) return;
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32, w / 2, h / 2, Math.max(w, h) * 0.72);
+  g.addColorStop(0, 'rgba(180,0,20,0)');
+  g.addColorStop(1, `rgba(200,10,30,${alpha.toFixed(3)})`);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
   ctx.restore();
 }

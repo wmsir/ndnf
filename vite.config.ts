@@ -11,7 +11,10 @@ export default defineConfig({
     host: '127.0.0.1',
   },
   build: {
-    target: 'es2022',
+    // Lower the syntax target so older phones and in-app WebViews (WeChat/QQ/UC on
+    // Android 7+, iOS 13+) can parse the bundle. CSS is lowered to the same targets.
+    target: ['es2019', 'chrome70', 'safari13', 'firefox78', 'edge79'],
+    cssTarget: ['chrome70', 'safari13', 'firefox78', 'edge79'],
     outDir: 'dist',
     sourcemap: false,
   },

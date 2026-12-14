@@ -13,25 +13,64 @@ function resolvePublicUrl(relPath: string): string {
   return `./${clean}`;
 }
 
+let webpSupport: Promise<boolean> | null = null;
+
+/** Detects lossy+alpha WebP decoding once (iOS < 14 and some old WebViews lack it). */
+export function supportsWebp(): Promise<boolean> {
+  if (webpSupport) return webpSupport;
+  webpSupport = new Promise<boolean>((resolve) => {
+    if (typeof Image === 'undefined') {
+      resolve(false);
+      return;
+    }
+    const probe = new Image();
+    const timer = setTimeout(() => resolve(false), 1500);
+    probe.onload = () => {
+      clearTimeout(timer);
+      resolve(probe.width > 0 && probe.height > 0);
+    };
+    probe.onerror = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    probe.src =
+      'data:image/webp;base64,UklGRkoAAABXRUJQVlA4WAoAAAAQAAAAAAAAAAAAQUxQSAwAAAARBxAR/Q9ERP8DAABWUDggGAAAABQBAJ0BKgEAAQAAAP4AAA3AAP7mtQAAAA==';
+  });
+  return webpSupport;
+}
+
 export class AssetRegistry {
   private manifest: Record<string, AssetMeta> = {};
   private assets = new Map<string, LoadedAsset>();
   private failedKeys: string[] = [];
   private loadedCount = 0;
 
-  async loadAll(manifestPath = 'assets/manifest.json'): Promise<void> {
+  /**
+   * Loads every image in the manifest. WebP variants are preferred (≈10× smaller than the
+   * PNG originals); if the browser cannot decode WebP, the PNG is requested instead.
+   * `onProgress` receives (settled, total) so the boot screen can show a progress bar.
+   */
+  async loadAll(
+    manifestPath = 'assets/manifest.json',
+    onProgress?: (settled: number, total: number) => void,
+  ): Promise<void> {
     const res = await fetch(resolvePublicUrl(manifestPath));
     if (!res.ok) {
       throw new Error(`Failed to fetch asset manifest: ${res.status}`);
     }
     this.manifest = (await res.json()) as Record<string, AssetMeta>;
     const entries = Object.entries(this.manifest);
+    const total = entries.length;
+    let settled = 0;
+    const useWebp = await supportsWebp();
+    onProgress?.(0, total);
 
     await Promise.all(
       entries.map(
         ([key, meta]) =>
           new Promise<void>((resolve) => {
-            const url = resolvePublicUrl(meta.path);
+            const pngUrl = resolvePublicUrl(meta.path);
+            const firstUrl = useWebp && meta.webp ? resolvePublicUrl(meta.webp) : pngUrl;
             const img = new Image();
             img.decoding = 'async';
             const entry: LoadedAsset = {
@@ -39,20 +78,31 @@ export class AssetRegistry {
               meta,
               img,
               ready: false,
-              url,
+              url: firstUrl,
             };
             this.assets.set(key, entry);
 
+            const finish = (): void => {
+              settled += 1;
+              onProgress?.(settled, total);
+              resolve();
+            };
             img.onload = () => {
               entry.ready = true;
               this.loadedCount++;
-              resolve();
+              finish();
             };
             img.onerror = () => {
+              if (entry.url !== pngUrl) {
+                // WebP failed (old WebView / corrupted cache): retry with the PNG original
+                entry.url = pngUrl;
+                img.src = pngUrl;
+                return;
+              }
               this.failedKeys.push(key);
-              resolve();
+              finish();
             };
-            img.src = url;
+            img.src = firstUrl;
           })
       )
     );

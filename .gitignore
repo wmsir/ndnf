@@ -6,3 +6,7 @@ dist/
 Thumbs.db
 .env
 .env.*
+!.env.example
+
+# Redeem-code signing key and issued-code ledger: never commit
+keys/

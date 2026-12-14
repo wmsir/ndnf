@@ -23,6 +23,14 @@ import { getClassDef } from '../data/classes.ts';
 import { getEnemyDef } from '../data/enemies.ts';
 import { generateEquipmentDrop } from '../data/equipment.ts';
 import { updateEnemiesAi } from './ai.ts';
+import {
+  ELITE_AFFIXES,
+  SHIELD_PCT,
+  VOLATILE_ATK_MULT,
+  VOLATILE_DELAY,
+  VOLATILE_RADIUS,
+  rollEliteAffixes,
+} from '../systems/elite-affixes.ts';
 import { AudioEngine } from './audio.ts';
 import {
   applyPullForce,
@@ -31,6 +39,7 @@ import {
   computeComboRank,
   getAnyMoveDef,
   resolveAttackHit,
+  absorbWithManaBarrier,
   sanitizeNumber,
   spawnParticleInPool,
   spawnVoidRift,
@@ -48,6 +57,7 @@ import type {
   ComboRank,
   DestructibleProp,
   DifficultyId,
+  EliteAffixId,
   ElementTag,
   EnemyId,
   EquipmentItem,
@@ -60,6 +70,7 @@ import type {
   Particle,
   ProjectileEntity,
   Rarity,
+  RoomModifier,
   RoomMode,
   SceneId,
   TelegraphZone,
@@ -87,6 +98,10 @@ export interface CombatWorldOptions {
   bgKey?: string;
   isDaily?: boolean;
   seed?: number;
+  /** Boss room spawns both act bosses together (Boss Rush finale) */
+  bossPair?: boolean;
+  /** Daily-challenge rule tweaks (see systems/daily-modifiers.ts) */
+  modifier?: RoomModifier;
   mods?: BoonCombatMods;
   playerBonuses?: PlayerBuildBonuses;
   initialHpRatio?: number;
@@ -111,6 +126,13 @@ function createMulberry32(seed: number): () => number {
   };
 }
 
+/** Boss Rush finale: each boss of the pair has this share of its solo HP. */
+const PAIR_BOSS_HP_MULT = 0.7;
+/** The Abyss Lord joins when the Minotaur King drops to this HP share… */
+const PAIR_LORD_JOIN_HP = 0.5;
+/** …or after this many seconds, whichever comes first. */
+const PAIR_LORD_JOIN_SECONDS = 20;
+
 export class CombatWorld {
   public readonly classId: ClassId;
   public readonly difficultyId: DifficultyId;
@@ -120,6 +142,10 @@ export class CombatWorld {
   public readonly endlessDepth: number;
   public readonly extractionMult: number;
   public readonly isDaily: boolean;
+  public readonly bossPair: boolean;
+  /** Boss Rush finale: the Abyss Lord has not arrived yet. */
+  private pairLordPending = false;
+  public readonly modifier: RoomModifier | null;
   public readonly bgKey: string;
 
   public player: Actor;
@@ -145,6 +171,11 @@ export class CombatWorld {
   public cameraX = 0;
   public shakeTimer = 0;
   public hitstopTimer = 0;
+  /** Real-time seconds of slow motion left (final kill of a room, boss kills) */
+  public slowmoTimer = 0;
+  /** Red screen-edge flash after the player takes damage */
+  public hurtFlashTimer = 0;
+  private hurtHapticCooldown = 0;
   public awakeningCutInTimer = 0;
   public awakeningCutInMoveName = '';
 
@@ -168,6 +199,14 @@ export class CombatWorld {
 
   public kills = 0;
   public elitesKilled = 0;
+  /** Kills per enemy type this room (feeds the bestiary) */
+  public killsByEnemy: Partial<Record<EnemyId, number>> = {};
+  /** Elites with affixes killed this room */
+  public affixKills = 0;
+  /** Distinct elite affixes defeated this room (feeds the codex) */
+  public affixesDefeated: EliteAffixId[] = [];
+  /** Pending blasts from volatile elites */
+  public pendingBlasts: { x: number; y: number; timer: number; radius: number; dmg: number }[] = [];
   public goldEarned = 0;
   public crystalsEarned = 0;
   public soulsEarned = 0;
@@ -207,6 +246,8 @@ export class CombatWorld {
         ? Math.pow(EXTRACT_CONFIG.descendMultiplier, this.endlessDepth)
         : 1;
     this.isDaily = Boolean(opts.isDaily);
+    this.bossPair = Boolean(opts.bossPair);
+    this.modifier = opts.modifier ?? null;
     this.bgKey =
       opts.bgKey ??
       (this.roomMode === 'endless_abyss' || this.act >= 3
@@ -220,6 +261,12 @@ export class CombatWorld {
       ((this.act * 9187 + this.layer * 1301 + this.endlessDepth * 547 + 424242) >>> 0);
     this.rng = createMulberry32(seed);
     this.mods = opts.mods ? { ...opts.mods, activeSets: { ...opts.mods.activeSets } } : createDefaultBoonMods();
+    if (this.modifier) {
+      this.mods.atkPct += this.modifier.playerAtkPct;
+      this.mods.chillChance += this.modifier.chillChance;
+      this.mods.cdrPct += this.modifier.cdrPct;
+      this.mods.lifestealPct += this.modifier.lifestealPct;
+    }
     this.boonIds = [...(opts.boonIds ?? [])];
     this.duoIds = [...(opts.duoIds ?? [])];
     this.elementCounts = opts.elementCounts
@@ -262,7 +309,10 @@ export class CombatWorld {
     const def = getClassDef(this.classId);
     const maxHp = Math.max(
       120,
-      Math.round(def.maxHp + (this.bonuses.flatHp ?? 0) + this.mods.maxHpBonus),
+      Math.round(
+        (def.maxHp + (this.bonuses.flatHp ?? 0) + this.mods.maxHpBonus) *
+          (this.modifier?.playerHpMult ?? 1),
+      ),
     );
     const maxMp = Math.max(
       80,
@@ -363,7 +413,7 @@ export class CombatWorld {
       this.props.push({
         id: this.allocId(),
         kind: 'abyss_pillar',
-        name: '深渊派对柱',
+        name: '深渊狂宴柱',
         x: 980,
         y: (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5,
         width: 96,
@@ -378,7 +428,20 @@ export class CombatWorld {
       this.spawnEnemy('goblin', 760, FLOOR_MIN_Y + 52);
       this.spawnEnemy('lugaru', 1120, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
       this.spawnEnemy('goblin_thrower', 1240, FLOOR_MAX_Y - 46);
-      this.announceWave('WAVE 1 / 2 · 摧毁深渊派对柱!', 2.0);
+      this.announceWave('WAVE 1 / 2 · 摧毁深渊狂宴柱!', 2.0);
+      return;
+    }
+
+    if (this.roomMode === 'boss' && this.bossPair) {
+      // Boss Rush finale: both act bosses at once, each a little less durable.
+      this.totalWaves = 1;
+      this.waveIndex = 1;
+      // The Abyss Lord joins once the first king is worn down (or after a while),
+      // so the two bosses overlap for the second half instead of the whole fight.
+      // Light classes were being pinned between both bosses from the first second.
+      this.spawnPairBoss('boss_tau');
+      this.pairLordPending = true;
+      this.announceWave('终章 · 牛头王先行降临，魔君随后赶到!', 2.6);
       return;
     }
 
@@ -420,6 +483,28 @@ export class CombatWorld {
     this.totalWaves = 3;
     this.waveIndex = 1;
     this.spawnCombatWave(1);
+  }
+
+  /** Boss Rush finale boss: each of the pair is a little less durable than solo. */
+  private spawnPairBoss(id: 'boss_tau' | 'boss_abyss_lord'): Actor {
+    const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
+    const x = id === 'boss_tau' ? 1040 : Math.min(WORLD_ROOM_W - 160, Math.max(this.player.x + 420, 1440));
+    const boss = this.spawnEnemy(id, x, id === 'boss_tau' ? midY - 40 : midY + 40);
+    boss.maxHp = Math.round(boss.maxHp * PAIR_BOSS_HP_MULT);
+    boss.hp = boss.maxHp;
+    return boss;
+  }
+
+  /** Brings in the second Boss Rush finale boss when its cue is met. */
+  private updatePairBossArrival(): void {
+    if (!this.pairLordPending) return;
+    const tau = this.enemies.find((e) => e.enemyId === 'boss_tau');
+    const worn = !tau || tau.hp <= 0 || tau.hp / tau.maxHp <= PAIR_LORD_JOIN_HP;
+    if (!worn && this.runTime < PAIR_LORD_JOIN_SECONDS) return;
+    this.pairLordPending = false;
+    this.spawnPairBoss('boss_abyss_lord');
+    this.announceWave('深渊魔君·阿撒托斯 加入战场!', 2.2);
+    this.shakeTimer = Math.max(this.shakeTimer, 0.35);
   }
 
   private spawnCombatWave(wave: number): void {
@@ -499,7 +584,7 @@ export class CombatWorld {
     const prop: DestructibleProp = {
       id: this.allocId(),
       kind,
-      name: kind === 'crate' ? '木箱' : kind === 'barrel' ? '补给桶' : '深渊派对柱',
+      name: kind === 'crate' ? '木箱' : kind === 'barrel' ? '补给桶' : '深渊狂宴柱',
       x: clamp(x, ROOM_LEFT_PAD + 40, WORLD_ROOM_W - ROOM_RIGHT_PAD - 40),
       y: clamp(y, FLOOR_MIN_Y + 12, FLOOR_MAX_Y - 12),
       width: kind === 'abyss_pillar' ? 96 : 56,
@@ -537,11 +622,16 @@ export class CombatWorld {
 
     const maxHp = Math.max(
       40,
-      Math.round(def.maxHp * diff.hpMult * actHpScale * layerHpScale * endlessHpScale),
+      Math.round(
+        def.maxHp * diff.hpMult * actHpScale * layerHpScale * endlessHpScale *
+          (this.modifier?.enemyHpMult ?? 1),
+      ),
     );
     const atk = Math.max(
       5,
-      Math.round(def.atk * diff.atkMult * actAtkScale * endlessAtkScale),
+      Math.round(
+        def.atk * diff.atkMult * actAtkScale * endlessAtkScale * (this.modifier?.enemyAtkMult ?? 1),
+      ),
     );
 
     const enemy: Actor = {
@@ -571,8 +661,8 @@ export class CombatWorld {
       def: def.def,
       critRate: def.isBoss ? 0.12 : 0.05,
       critDmg: 1.45,
-      moveSpeedX: def.moveSpeedX,
-      moveSpeedY: def.moveSpeedY,
+      moveSpeedX: def.moveSpeedX * (this.modifier?.enemySpeedMult ?? 1),
+      moveSpeedY: def.moveSpeedY * (this.modifier?.enemySpeedMult ?? 1),
       state: 'idle',
       stateTimer: 0,
       moveId: null,
@@ -609,8 +699,49 @@ export class CombatWorld {
       hasToken: false,
     };
 
+    // Boss rooms keep plain adds so the boss stays the focus of the fight.
+    if (def.isElite && !def.isBoss && !def.isTreasure && this.roomMode !== 'boss') {
+      const affixes = rollEliteAffixes(this.rng, this.act, this.modifier?.eliteAffixBonus ?? 0);
+      if (affixes.length > 0) {
+        enemy.eliteAffixes = affixes;
+        enemy.name = `${affixes.map((a) => ELITE_AFFIXES[a].name).join('·')} ${def.name}`;
+        if (affixes.includes('swift')) {
+          enemy.moveSpeedX *= 1.35;
+          enemy.moveSpeedY *= 1.35;
+        }
+        if (affixes.includes('shielded')) {
+          enemy.shieldMax = Math.round(maxHp * SHIELD_PCT);
+          enemy.shieldHp = enemy.shieldMax;
+        }
+      }
+    }
+
     this.enemies.push(enemy);
     return enemy;
+  }
+
+  private updatePendingBlasts(dt: number): void {
+    for (let i = this.pendingBlasts.length - 1; i >= 0; i--) {
+      const b = this.pendingBlasts[i];
+      b.timer -= dt;
+      if (b.timer > 0) continue;
+      this.pendingBlasts.splice(i, 1);
+      this.emitVfx({ kind: 'blood_nova', x: b.x, y: b.y, z: 18, radius: b.radius, color: '#ff8a3d', duration: 0.4 });
+      this.emitDecal('scorch', b.x, b.y, b.radius * 0.7, '#ff8a3d');
+      this.shakeTimer = Math.max(this.shakeTimer, 0.25);
+      const p = this.player;
+      // Once the last enemy is down the room is won, so a leftover blast only shows.
+      if (this.clearDelayTimer >= 0 || this.roomCleared) continue;
+      if (p.hp <= 0 || p.invulnTimer > 0 || p.z >= 65) continue;
+      if (Math.hypot(p.x - b.x, (p.y - b.y) * 1.4) > b.radius) continue;
+      const mitigation = 100 / (100 + p.def * 2.2);
+      const classReduction = p.classId === 'warden' ? 0.12 : 0;
+      const reduction = Math.max(0.25, 1 - this.mods.dmgReductionPct - classReduction);
+      const dmg = Math.max(1, Math.round(b.dmg * mitigation * reduction));
+      p.hp = Math.max(0, p.hp - absorbWithManaBarrier(p, dmg));
+      p.flashTimer = 0.11;
+      this.emitText(p.x, p.y, p.height + 20, `${dmg}`, '#ff8a3d', true);
+    }
   }
 
   public updateBoonMods(
@@ -737,7 +868,7 @@ export class CombatWorld {
       this.player.mp = Math.min(this.player.maxMp, this.player.mp + refund);
     }
 
-    const cdrScale = clamp(1 - this.mods.cdrPct, 0.35, 1);
+    const cdrScale = clamp(1 - this.mods.cdrPct, 0.35, 1.5);
     this.player.skillCooldowns[slot.moveId] = Number((slot.cd * cdrScale).toFixed(2));
 
     if (slot.requiresAwakening) {
@@ -785,8 +916,34 @@ export class CombatWorld {
   }
 
   public step(rawDt: number, input: InputState): void {
-    const dt = clamp(sanitizeNumber(rawDt, 0), 0, 0.05);
-    if (dt <= 0) return;
+    const realDt = clamp(sanitizeNumber(rawDt, 0), 0, 0.05);
+    if (realDt <= 0) return;
+    let dt = realDt;
+    if (this.slowmoTimer > 0) {
+      this.slowmoTimer = Math.max(0, this.slowmoTimer - realDt);
+      dt = realDt * 0.35;
+    }
+    if (this.hurtFlashTimer > 0) this.hurtFlashTimer = Math.max(0, this.hurtFlashTimer - realDt);
+    if (this.hurtHapticCooldown > 0) this.hurtHapticCooldown = Math.max(0, this.hurtHapticCooldown - realDt);
+    const hpBefore = this.player.hp;
+    this.stepInner(dt, input);
+    const lost = hpBefore - this.player.hp;
+    if (lost > 0) {
+      const heavy = lost >= this.player.maxHp * 0.08 || this.player.hp < this.player.maxHp * 0.3;
+      this.hurtFlashTimer = Math.max(this.hurtFlashTimer, heavy ? 0.32 : 0.2);
+      if (this.hurtHapticCooldown <= 0) {
+        this.hurtHapticCooldown = 0.3;
+        this.callbacks.onPlayerHurt?.(heavy);
+      }
+    }
+  }
+
+  /** Starts a short slow-motion beat (no-op while one is already longer). */
+  public triggerSlowmo(seconds: number): void {
+    this.slowmoTimer = Math.max(this.slowmoTimer, seconds);
+  }
+
+  private stepInner(dt: number, input: InputState): void {
 
     this.simTime += dt;
     if (!this.roomCleared && !this.gameOverTriggered) {
@@ -908,6 +1065,7 @@ export class CombatWorld {
 
     // Update Telegraphs, Void Rifts, Projectiles, Props, Loots
     this.updateTelegraphs(dt, combatCtx);
+    this.updatePendingBlasts(dt);
     tickVoidRifts(combatCtx, this.player, dt);
     this.updateProjectiles(dt, combatCtx);
     this.updateProps(dt);
@@ -1279,7 +1437,7 @@ export class CombatWorld {
         ? 'vfx-claw-slash'
         : actor.classId === 'berserker'
           ? 'vfx-crimson-slash'
-          : actor.classId === 'blademaster'
+          : actor.classId === 'blademaster' || actor.classId === 'warden'
             ? 'vfx-azure-slash'
             : undefined;
       this.emitVfx({
@@ -1329,7 +1487,9 @@ export class CombatWorld {
         actor.moveHitTargets.push(target.id);
         const res = resolveAttackHit(combatCtx, actor, target, move);
         if (res && move.hitstop > 0 && actor.isPlayer) {
-          this.hitstopTimer = Math.max(this.hitstopTimer, move.hitstop);
+          // Crits freeze a touch longer so they read as heavier.
+          const stop = res.isCrit ? move.hitstop * 1.5 + 0.015 : move.hitstop;
+          this.hitstopTimer = Math.max(this.hitstopTimer, Math.min(0.16, stop));
         }
       }
     }
@@ -1377,7 +1537,7 @@ export class CombatWorld {
     prop.activated = true;
     this.pillarWaveSpawned = true;
     this.waveIndex = 2;
-    this.announceWave('WAVE 2 / 2 · 深渊派对恶魔狂潮!', 2.3);
+    this.announceWave('WAVE 2 / 2 · 深渊狂宴恶魔狂潮!', 2.3);
     this.shakeTimer = Math.max(this.shakeTimer, 0.45);
     this.audio?.playSfx('awakening');
     this.emitVfx({
@@ -1390,8 +1550,8 @@ export class CombatWorld {
       duration: 0.75,
     });
     this.emitDecal('void_crack', prop.x, prop.y, 140, '#b46bff');
-    this.emitText(prop.x, prop.y, 150, '深渊派对降临!', '#d68fff', true);
-    this.callbacks.onToast('深渊派对柱碎裂！恶魔狂潮与宝藏哥布林降临！', 'epic');
+    this.emitText(prop.x, prop.y, 150, '深渊狂宴降临!', '#d68fff', true);
+    this.callbacks.onToast('深渊狂宴柱碎裂！恶魔狂潮与宝藏哥布林降临！', 'epic');
     this.callbacks.onPillarActivated?.();
 
     // Summon Hell Wave (2 abyss_demon + 1 elite_lugaru + 2 goblin_thrower + 1 treasure_goblin)
@@ -1732,6 +1892,47 @@ export class CombatWorld {
 
     this.kills += 1;
     if (victim.isElite || victim.isBoss) this.elitesKilled += 1;
+    if (victim.enemyId) {
+      this.killsByEnemy[victim.enemyId] = (this.killsByEnemy[victim.enemyId] ?? 0) + 1;
+    }
+    const affixes = victim.eliteAffixes ?? [];
+    if (affixes.length > 0) this.affixKills += 1;
+    for (const a of affixes) if (!this.affixesDefeated.includes(a)) this.affixesDefeated.push(a);
+    if (affixes.includes('splitting') && !victim.isSplitChild) {
+      for (const side of [-1, 1]) {
+        const child = this.spawnWaveEnemy('goblin', victim.x + side * 60, victim.y + side * 20);
+        child.isSplitChild = true;
+        child.name = '分裂魔物';
+        child.maxHp = Math.max(40, Math.round(victim.maxHp * 0.22));
+        child.hp = child.maxHp;
+      }
+    }
+    if (affixes.includes('volatile')) {
+      const blast = {
+        x: victim.x,
+        y: victim.y,
+        timer: VOLATILE_DELAY,
+        radius: VOLATILE_RADIUS,
+        dmg: victim.atk * VOLATILE_ATK_MULT,
+      };
+      this.pendingBlasts.push(blast);
+      // Drawn as a warning circle; sourceId -1 matches no enemy, so the telegraph itself deals nothing.
+      this.telegraphs.push({
+        id: this.allocId(),
+        kind: 'circle',
+        x: blast.x,
+        y: blast.y,
+        radius: blast.radius,
+        width: 0,
+        height: 0,
+        timer: VOLATILE_DELAY,
+        duration: VOLATILE_DELAY,
+        color: '#ff8a3d',
+        dmgMult: 0,
+        sourceId: -1,
+        triggered: false,
+      });
+    }
 
     const gold = Math.round(def.goldReward * diff.goldMult * this.extractionMult);
     const crystals = Math.max(1, Math.round(def.crystalReward * diff.crystalMult * this.extractionMult));
@@ -1770,6 +1971,7 @@ export class CombatWorld {
 
   private checkRoomClear(dt: number): void {
     if (this.roomCleared || this.gameOverTriggered) return;
+    this.updatePairBossArrival();
 
     const aliveEnemies = this.enemies.filter((e) => e.state !== 'dead' && e.hp > 0);
     if (aliveEnemies.length > 0) return;
@@ -1818,7 +2020,11 @@ export class CombatWorld {
     }
 
     if (this.clearDelayTimer < 0) {
-      this.clearDelayTimer = 0.65;
+      // Final kill of the room: brief slow motion so the last hit lands with weight.
+      // The delay is shortened so the total pause stays about as long as before (~0.7s).
+      this.clearDelayTimer = 0.5;
+      this.triggerSlowmo(0.35);
+      this.shakeTimer = Math.max(this.shakeTimer, 0.3);
       return;
     }
 

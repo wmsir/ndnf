@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const ASSETS_DIR = path.join(ROOT, 'public', 'assets');
-const RAW_DIR = path.join(ASSETS_DIR, 'raw');
+// Source art lives outside public/ so it is not shipped in production builds
+const RAW_DIR = path.join(ROOT, 'art-src', 'raw');
 const BG_DIR = path.join(ASSETS_DIR, 'backgrounds');
 const PORTRAIT_DIR = path.join(ASSETS_DIR, 'portraits');
 const SPRITE_DIR = path.join(ASSETS_DIR, 'sprites');

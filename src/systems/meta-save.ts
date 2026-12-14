@@ -1,14 +1,22 @@
 import type {
+  ActiveRunState,
+  ChallengeRecords,
+  ClassId,
+  CosmeticLoadout,
   EquipSlot,
   EquipmentItem,
   SaveData,
+  SaveSettings,
   SaveStats,
 } from '../types.ts';
+import { createDefaultCamp, createDefaultCodex, createDefaultWeekly, normalizeProgression } from './progression.ts';
 import {
   MAX_INVENTORY_SIZE,
+  RARITY_META,
   SAVE_STORAGE_KEY,
   SAVE_VERSION,
 } from '../data/constants.ts';
+import { CLASSES } from '../data/classes.ts';
 import {
   createEquipmentFromTemplate,
   createStarterEquipment,
@@ -50,7 +58,50 @@ export function createDefaultStats(): SaveStats {
     boonsCollectedTotal: 0,
     duosTriggeredTotal: 0,
     highestCombo: 0,
+    dailyClearsTotal: 0,
+    bossRushClears: 0,
+    trialClears: 0,
+    bestLoginStreak: 0,
+    bestCovenantHeat: 0,
+    eventsResolved: 0,
+    weeklyClears: 0,
+    affixElitesKilled: 0,
   };
+}
+
+export function createDefaultRecords(): ChallengeRecords {
+  return { bossRushBest: {}, trialBest: {}, medals: [] };
+}
+
+function normalizeBestTimes(v: unknown): Partial<Record<ClassId, number>> {
+  const out: Partial<Record<ClassId, number>> = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [k, t] of Object.entries(v as Record<string, unknown>)) {
+    if (k in CLASSES && typeof t === 'number' && Number.isFinite(t) && t > 0) {
+      out[k as ClassId] = t;
+    }
+  }
+  return out;
+}
+
+export const SAVE_BACKUP_KEY = `${SAVE_STORAGE_KEY}:backup`;
+export const SAVE_CORRUPT_KEY = `${SAVE_STORAGE_KEY}:corrupt`;
+export const RUN_STORAGE_KEY = `${SAVE_STORAGE_KEY}:run`;
+
+export function createDefaultSettings(): SaveSettings {
+  return { quality: 'auto', haptics: true };
+}
+
+export function createDefaultCosmetics(): CosmeticLoadout {
+  return { skins: {}, aura: 'default', title: null };
+}
+
+function asStringArray(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+}
+
+function asFiniteNumber(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
 export function createDefaultSave(): SaveData {
@@ -84,60 +135,301 @@ export function createDefaultSave(): SaveData {
     bgmVolume: 0.55,
     sfxVolume: 0.75,
     stats: createDefaultStats(),
+    settings: createDefaultSettings(),
+    entitlements: [],
+    redeemedCodeIds: [],
+    cosmetics: createDefaultCosmetics(),
+    perks: { dailySupplyDate: null, loginStreak: 0 },
+    records: createDefaultRecords(),
+    tutorial: { combatDone: false },
+    abyssShards: 0,
+    covenant: { selected: [], bestHeatCleared: 0 },
+    camp: createDefaultCamp(),
+    codex: createDefaultCodex(),
+    weekly: createDefaultWeekly(),
   };
+}
+
+/**
+ * Normalises any parsed save object (older versions, partially written or hand-edited data)
+ * into a complete, type-safe SaveData. Unknown or broken fields fall back to defaults.
+ */
+export function normalizeSave(parsed: Partial<SaveData>): SaveData {
+  const base = createDefaultSave();
+  const inventory = Array.isArray(parsed.inventory)
+    ? parsed.inventory.filter(
+        (it): it is EquipmentItem =>
+          Boolean(it) && typeof it === 'object' && typeof (it as EquipmentItem).uid === 'string',
+      )
+    : base.inventory;
+  const selectedClass: ClassId =
+    parsed.selectedClass && parsed.selectedClass in CLASSES ? parsed.selectedClass : base.selectedClass;
+  const settings: SaveSettings = {
+    ...createDefaultSettings(),
+    ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),
+  };
+  if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
+  settings.haptics = settings.haptics !== false;
+  const stats: SaveStats = { ...base.stats };
+  if (parsed.stats && typeof parsed.stats === 'object') {
+    for (const key of Object.keys(stats) as (keyof SaveStats)[]) {
+      stats[key] = Math.max(0, asFiniteNumber((parsed.stats as Partial<SaveStats>)[key], 0));
+    }
+  }
+  const rawRecords = (parsed.records && typeof parsed.records === 'object'
+    ? parsed.records
+    : {}) as Partial<ChallengeRecords>;
+  const records: ChallengeRecords = {
+    bossRushBest: normalizeBestTimes(rawRecords.bossRushBest),
+    trialBest: normalizeBestTimes(rawRecords.trialBest),
+    medals: asStringArray(rawRecords.medals),
+  };
+  // Players from before the tutorial existed already know the controls.
+  const tutorialDone =
+    parsed.tutorial && typeof parsed.tutorial === 'object'
+      ? Boolean(parsed.tutorial.combatDone)
+      : stats.runsStarted > 0;
+  const rawCos = (parsed.cosmetics && typeof parsed.cosmetics === 'object'
+    ? parsed.cosmetics
+    : {}) as Partial<CosmeticLoadout>;
+  const cosmetics: CosmeticLoadout = {
+    skins: rawCos.skins && typeof rawCos.skins === 'object' ? { ...rawCos.skins } : {},
+    aura: typeof rawCos.aura === 'string' ? rawCos.aura : 'default',
+    title: typeof rawCos.title === 'string' ? rawCos.title : null,
+  };
+
+  return {
+    ...base,
+    ...parsed,
+    version: SAVE_VERSION,
+    gold: Math.max(0, asFiniteNumber(parsed.gold, base.gold)),
+    abyssCrystals: Math.max(0, asFiniteNumber(parsed.abyssCrystals, base.abyssCrystals)),
+    abyssSouls: Math.max(0, asFiniteNumber(parsed.abyssSouls, base.abyssSouls)),
+    forgePity: Math.max(0, asFiniteNumber(parsed.forgePity, 0)),
+    selectedClass,
+    equipped: {
+      ...base.equipped,
+      ...(parsed.equipped ?? {}),
+    },
+    inventory,
+    talents:
+      parsed.talents && typeof parsed.talents === 'object'
+        ? parsed.talents
+        : {},
+    unlockedAchievements: asStringArray(parsed.unlockedAchievements),
+    claimedAchievements: asStringArray(parsed.claimedAchievements),
+    stats,
+    settings,
+    entitlements: asStringArray(parsed.entitlements),
+    redeemedCodeIds: asStringArray(parsed.redeemedCodeIds),
+    cosmetics,
+    perks: {
+      dailySupplyDate:
+        parsed.perks && typeof parsed.perks.dailySupplyDate === 'string'
+          ? parsed.perks.dailySupplyDate
+          : null,
+      loginStreak: Math.max(
+        0,
+        Math.floor(asFiniteNumber(parsed.perks?.loginStreak, 0)),
+      ),
+    },
+    records,
+    tutorial: { combatDone: tutorialDone },
+    ...normalizeProgression(parsed),
+  };
+}
+
+function tryParse(raw: string | null): Partial<SaveData> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Partial<SaveData>;
+  } catch {
+    return null;
+  }
 }
 
 export function loadSave(storage?: StorageLike | null): SaveData {
   const store = storage === undefined ? getBrowserStorage() : storage;
   if (!store) return createDefaultSave();
 
+  let primaryRaw: string | null = null;
   try {
-    const raw = store.getItem(SAVE_STORAGE_KEY);
-    if (!raw) {
-      const fresh = createDefaultSave();
-      saveGame(fresh, store);
-      return fresh;
-    }
-    const parsed = JSON.parse(raw) as Partial<SaveData>;
-    const base = createDefaultSave();
-    return {
-      ...base,
-      ...parsed,
-      version: SAVE_VERSION,
-      equipped: {
-        ...base.equipped,
-        ...(parsed.equipped ?? {}),
-      },
-      inventory: Array.isArray(parsed.inventory)
-        ? parsed.inventory
-        : base.inventory,
-      talents:
-        parsed.talents && typeof parsed.talents === 'object'
-          ? parsed.talents
-          : {},
-      unlockedAchievements: Array.isArray(parsed.unlockedAchievements)
-        ? parsed.unlockedAchievements
-        : [],
-      claimedAchievements: Array.isArray(parsed.claimedAchievements)
-        ? parsed.claimedAchievements
-        : [],
-      stats: {
-        ...base.stats,
-        ...(parsed.stats ?? {}),
-      },
-    };
+    primaryRaw = store.getItem(SAVE_STORAGE_KEY);
   } catch {
     return createDefaultSave();
   }
+  const primary = tryParse(primaryRaw);
+  if (primary) return normalizeSave(primary);
+
+  // Primary missing or unreadable: fall back to the mirrored backup copy
+  let backupRaw: string | null = null;
+  try {
+    backupRaw = store.getItem(SAVE_BACKUP_KEY);
+  } catch {
+    backupRaw = null;
+  }
+  const backup = tryParse(backupRaw);
+
+  if (primaryRaw) {
+    // Keep the unreadable data aside instead of silently overwriting it
+    try {
+      store.setItem(SAVE_CORRUPT_KEY, primaryRaw);
+    } catch {
+      // ignore quota errors
+    }
+  }
+
+  if (backup) {
+    const restored = normalizeSave(backup);
+    saveGame(restored, store);
+    return restored;
+  }
+
+  const fresh = createDefaultSave();
+  saveGame(fresh, store);
+  return fresh;
 }
 
-export function saveGame(data: SaveData, storage?: StorageLike | null): void {
+/**
+ * Persists the save. The same payload is written to a backup key first and then to the
+ * primary key, so an interrupted write (tab killed, low storage) always leaves one
+ * readable copy. Returns false when storage is unavailable or full.
+ */
+export function saveGame(data: SaveData, storage?: StorageLike | null): boolean {
+  const store = storage === undefined ? getBrowserStorage() : storage;
+  if (!store) return false;
+  try {
+    const payload = JSON.stringify(data);
+    store.setItem(SAVE_BACKUP_KEY, payload);
+    store.setItem(SAVE_STORAGE_KEY, payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Save transfer code (export on one device, import on another)
+// ----------------------------------------------------------------------------
+
+const TRANSFER_PREFIX = 'ABYSS2';
+
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToUtf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Builds a copy-paste code of the progress. Purchases are intentionally NOT included:
+ * they are restored by re-entering the original redemption code on the new device.
+ */
+export function exportSaveCode(save: SaveData): string {
+  const { entitlements: _e, redeemedCodeIds: _r, ...progress } = save;
+  const json = JSON.stringify(progress);
+  return `${TRANSFER_PREFIX}.${fnv1a(json)}.${utf8ToBase64(json)}`;
+}
+
+export function importSaveCode(
+  code: string,
+  current: SaveData,
+): { ok: true; save: SaveData } | { ok: false; error: string } {
+  const trimmed = code.replace(/\s+/g, '');
+  const parts = trimmed.split('.');
+  if (parts.length !== 3 || parts[0] !== TRANSFER_PREFIX) {
+    return { ok: false, error: '存档码格式不正确' };
+  }
+  let json = '';
+  try {
+    json = base64ToUtf8(parts[2]);
+  } catch {
+    return { ok: false, error: '存档码内容损坏' };
+  }
+  if (fnv1a(json) !== parts[1]) {
+    return { ok: false, error: '存档码校验失败，可能复制不完整' };
+  }
+  const parsed = tryParse(json);
+  if (!parsed) return { ok: false, error: '存档码内容损坏' };
+  const next = normalizeSave({
+    ...parsed,
+    // Purchases on this device are kept; they are never transferred via save codes
+    entitlements: current.entitlements,
+    redeemedCodeIds: current.redeemedCodeIds,
+  });
+  return { ok: true, save: next };
+}
+
+// ----------------------------------------------------------------------------
+// In-progress run snapshot (resume after refresh / app kill)
+// ----------------------------------------------------------------------------
+
+export function saveRunSnapshot(run: ActiveRunState, storage?: StorageLike | null): void {
   const store = storage === undefined ? getBrowserStorage() : storage;
   if (!store) return;
   try {
-    store.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
+    store.setItem(RUN_STORAGE_KEY, JSON.stringify({ v: 1, savedAt: Date.now(), run }));
   } catch {
-    // Ignore storage quota errors gracefully
+    // ignore quota errors: the run simply will not be resumable
+  }
+}
+
+export function loadRunSnapshot(storage?: StorageLike | null): ActiveRunState | null {
+  const store = storage === undefined ? getBrowserStorage() : storage;
+  if (!store) return null;
+  try {
+    const raw = store.getItem(RUN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { v?: number; run?: ActiveRunState };
+    const run = parsed?.run;
+    if (
+      parsed?.v !== 1 ||
+      !run ||
+      !run.map ||
+      typeof run.map.nodes !== 'object' ||
+      !(run.classId in CLASSES) ||
+      !Array.isArray(run.boonIds) ||
+      !Array.isArray(run.itemsLooted)
+    ) {
+      return null;
+    }
+    return {
+      ...run,
+      adReviveUsed: Boolean(run.adReviveUsed),
+      challenge: null,
+      duoIds: Array.isArray(run.duoIds) ? run.duoIds : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearRunSnapshot(storage?: StorageLike | null): void {
+  const store = storage === undefined ? getBrowserStorage() : storage;
+  if (!store) return;
+  try {
+    if (store.removeItem) store.removeItem(RUN_STORAGE_KEY);
+    else store.setItem(RUN_STORAGE_KEY, '');
+  } catch {
+    // ignore
   }
 }
 
@@ -145,6 +437,39 @@ export function resetSave(storage?: StorageLike | null): SaveData {
   const fresh = createDefaultSave();
   saveGame(fresh, storage);
   return fresh;
+}
+
+/** Whether a piece of gear can be used by the given class (weapons can be class-locked). */
+export function isItemUsableByClass(item: EquipmentItem, classId: ClassId): boolean {
+  return !item.classRestriction || item.classRestriction === classId;
+}
+
+/**
+ * Equipped items that actually apply for `classId`. A weapon locked to another class stays
+ * equipped in the save but grants nothing until the player switches back to that class.
+ */
+export function getActiveEquippedItems(save: SaveData, classId: ClassId = save.selectedClass): EquipmentItem[] {
+  return getEquippedItems(save).filter((it) => isItemUsableByClass(it, classId));
+}
+
+/**
+ * When switching class, swap a weapon locked to another class for the best usable one in the
+ * inventory (highest base ATK × enhance). Leaves the save unchanged if nothing fits.
+ */
+export function autoEquipUsableWeapon(save: SaveData, classId: ClassId): SaveData {
+  const currentUid = save.equipped.weapon;
+  const current = currentUid ? save.inventory.find((it) => it.uid === currentUid) : undefined;
+  if (current && isItemUsableByClass(current, classId)) return save;
+  const candidates = save.inventory.filter(
+    (it) => it.slot === 'weapon' && isItemUsableByClass(it, classId),
+  );
+  if (candidates.length === 0) return save;
+  const score = (it: EquipmentItem): number => it.baseAtk * (1 + it.enhanceLevel * 0.1);
+  candidates.sort((a, b) => score(b) - score(a));
+  return {
+    ...save,
+    equipped: { ...save.equipped, weapon: candidates[0].uid },
+  };
 }
 
 export function getEquippedItems(save: SaveData): EquipmentItem[] {
@@ -247,6 +572,17 @@ export function applyRunResultsToSave(
   save: SaveData,
   summary: RunSummaryForSave,
 ): SaveData {
+  return applyRunResultsToSaveDetailed(save, summary).save;
+}
+
+/**
+ * Same as applyRunResultsToSave, but also reports loot that did not fit in the inventory.
+ * Overflow items are automatically salvaged into Abyss Souls instead of being lost.
+ */
+export function applyRunResultsToSaveDetailed(
+  save: SaveData,
+  summary: RunSummaryForSave,
+): { save: SaveData; overflowCount: number; overflowSouls: number } {
   let nextSave: SaveData = {
     ...save,
     gold: Math.max(0, save.gold + Math.round(summary.goldGained)),
@@ -283,15 +619,27 @@ export function applyRunResultsToSave(
         save.stats.highestCombo,
         summary.highestCombo ?? 0,
       ),
+      dailyClearsTotal:
+        save.stats.dailyClearsTotal +
+        (summary.dailyClearedDate && summary.dailyClearedDate !== save.dailyClearedDate ? 1 : 0),
     },
   };
 
+  let overflowCount = 0;
+  let overflowSouls = 0;
   if (summary.itemsLooted && summary.itemsLooted.length > 0) {
     for (const item of summary.itemsLooted) {
       const res = addItemToInventory(nextSave, item);
       nextSave = res.save;
+      if (!res.added && nextSave.inventory.length >= MAX_INVENTORY_SIZE) {
+        overflowCount += 1;
+        overflowSouls += (RARITY_META[item.rarity]?.salvageSouls ?? 1) + item.enhanceLevel * 2;
+      }
     }
   }
+  if (overflowSouls > 0) {
+    nextSave = { ...nextSave, abyssSouls: nextSave.abyssSouls + overflowSouls };
+  }
 
-  return nextSave;
+  return { save: nextSave, overflowCount, overflowSouls };
 }

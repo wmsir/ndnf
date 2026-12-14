@@ -86,9 +86,9 @@ function runTests() {
 
   // 2. Equipment, Affixes & 3 Epic Sets
   assert.equal(Object.keys(SET_BONUSES).length, 3);
-  assert.equal(SET_BONUSES.mazhan.name, '魔战无双');
-  assert.equal(SET_BONUSES.youhun.name, '幽魂魅影');
-  assert.equal(SET_BONUSES.tianyu.name, '天御之灾');
+  assert.equal(SET_BONUSES.mazhan.name, '战魂不灭');
+  assert.equal(SET_BONUSES.youhun.name, '夜魇幽影');
+  assert.equal(SET_BONUSES.tianyu.name, '天穹灾厄');
   for (const rarity of ['rare', 'unique', 'epic', 'mythic']) {
     assert.ok(
       EQUIPMENT_TEMPLATES.some((t) => t.rarity === rarity),
@@ -322,7 +322,7 @@ function runTests() {
   const reloaded = loadSave(mockStorage);
   assert.equal(reloaded.equipped.weapon, 'test_youhun_wpn');
 
-  assert.equal(ACHIEVEMENTS.length, 10);
+  assert.equal(ACHIEVEMENTS.length, 23);
   const evalRes = evaluateAchievements(reloaded);
   assert.ok(evalRes.newlyUnlocked.length >= 8);
   const claimOne = claimAchievementReward(evalRes.save, 'ach_first_blood');

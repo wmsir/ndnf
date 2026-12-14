@@ -212,7 +212,7 @@ function checkTauPhaseTransition(ctx: AiContext, boss: Actor): void {
   if ((boss.bossPhase ?? 1) === 1 && hpRatio <= 0.62) {
     boss.bossPhase = 2;
     boss.superArmorTimer = Math.max(boss.superArmorTimer, 2.5);
-    const banner = 'PHASE 2 · 牛头械王狂暴增援!';
+    const banner = 'PHASE 2 · 铁角督军狂暴增援!';
     ctx.emitText(boss.x, boss.y, boss.height + 26, banner, '#ff9640');
     ctx.emitVfx('impact', boss.x, boss.y, 200, '#ff9640');
     ctx.onBossPhaseChange?.(boss, 2, banner);

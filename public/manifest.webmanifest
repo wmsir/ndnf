@@ -1,0 +1,19 @@
+{
+  "name": "深渊契约：破晓回响",
+  "short_name": "深渊契约",
+  "description": "2.5D 横版动作 × Roguelike 网页游戏",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#09080e",
+  "theme_color": "#09080e",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

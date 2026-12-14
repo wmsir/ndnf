@@ -363,15 +363,18 @@ body {
   position: relative;
   z-index: 2;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px;
-  gap: 12px;
+  gap: 8px 12px;
 }
 
 .hub-nav {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .hub-tab-btn {
@@ -402,7 +405,8 @@ body {
 .hub-resources {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .res-chip {
@@ -437,7 +441,7 @@ body {
 
 .class-cards-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   padding: 14px;
 }
@@ -699,8 +703,10 @@ body {
 
 .map-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px 12px;
   padding: 10px 16px;
 }
 
@@ -864,7 +870,7 @@ body {
 }
 
 /* ==========================================================================
-   Live DNF Combat HUD
+   Live Combat HUD
    ========================================================================== */
 
 .combat-hud {
@@ -1712,7 +1718,7 @@ body {
   }
 
   .class-cards-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     padding: 10px;
     gap: 8px;
   }
@@ -1775,7 +1781,10 @@ body {
 }
 
 @media (max-width: 720px) {
-  .class-cards-row,
+  .class-cards-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
   .boon-cards-row,
   .inventory-grid,
   .ach-grid,
@@ -1793,5 +1802,563 @@ body {
 
   .reward-flip-card {
     height: 145px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Text inputs must stay selectable/typeable (global user-select:none above)
+--------------------------------------------------------------------------- */
+input,
+textarea,
+.code-input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.code-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: rgba(12, 10, 20, 0.9);
+  border: 1px solid #4a3d60;
+  border-radius: 6px;
+  color: #f1e9ff;
+  padding: 8px 10px;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.code-input:focus {
+  outline: none;
+  border-color: var(--border-gold);
+}
+
+/* ---------------------------------------------------------------------------
+   Settings / pause
+--------------------------------------------------------------------------- */
+.settings-panel {
+  width: 520px;
+  max-width: 100%;
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #332a44;
+}
+
+.settings-label {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--gold);
+}
+
+.settings-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.settings-slider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: #e5dcf3;
+}
+
+.settings-slider input[type='range'] {
+  flex: 1;
+  accent-color: #f5c65d;
+}
+
+/* ---------------------------------------------------------------------------
+   Store & wardrobe
+--------------------------------------------------------------------------- */
+.store-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+
+.store-daily {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #5d4a2a;
+  background: linear-gradient(90deg, rgba(64, 44, 14, 0.55), rgba(24, 18, 32, 0.6));
+}
+
+.product-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.product-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #3c344f;
+  background: rgba(17, 14, 26, 0.85);
+}
+
+.product-card.is-highlight {
+  border-color: var(--border-gold);
+  box-shadow: 0 0 18px rgba(245, 198, 93, 0.18);
+}
+
+.product-card.is-owned {
+  opacity: 0.78;
+}
+
+.product-price {
+  font-size: 16px;
+  font-weight: 900;
+  color: #ffd35c;
+  white-space: nowrap;
+}
+
+.product-contents {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #d6cee3;
+  line-height: 1.55;
+}
+
+.redeem-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #3c344f;
+  background: rgba(17, 14, 26, 0.85);
+}
+
+.redeem-msg {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+.redeem-msg.ok {
+  color: #8effb5;
+  background: rgba(20, 60, 36, 0.6);
+}
+
+.redeem-msg.err {
+  color: #ffb0bc;
+  background: rgba(70, 18, 30, 0.6);
+}
+
+.cosmetic-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cosmetic-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 86px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid #3c344f;
+  background: rgba(17, 14, 26, 0.85);
+  color: #efe6ff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cosmetic-chip small {
+  font-size: 10px;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.cosmetic-chip.is-on {
+  border-color: var(--border-gold);
+  box-shadow: 0 0 12px rgba(245, 198, 93, 0.25);
+}
+
+.cosmetic-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.skin-preview {
+  width: 72px;
+  height: 88px;
+}
+
+.aura-swatch {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.18);
+}
+
+.mock-ad-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.86);
+}
+
+.mock-ad-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  color: #fff;
+  text-align: center;
+}
+
+.mock-ad-tag {
+  font-size: 14px;
+  color: #ffd35c;
+}
+
+.mock-ad-count {
+  font-size: 64px;
+  font-weight: 900;
+}
+
+@media (max-width: 900px), (max-height: 540px) {
+  .store-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .product-grid {
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  }
+
+  .settings-panel {
+    max-height: 96vh;
+    padding: 14px;
+  }
+}
+
+/* ---------------- Challenge timer & first-run tutorial ---------------- */
+.hud-challenge-timer {
+  position: absolute;
+  top: 74px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: rgba(14, 11, 22, 0.82);
+  border: 1px solid var(--border-gold);
+  color: #ffe6aa;
+  font-weight: 900;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.hud-tutorial {
+  position: absolute;
+  top: 112px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(520px, 86%);
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(18, 14, 30, 0.9);
+  border: 1px solid #b46bff;
+  box-shadow: 0 0 18px rgba(180, 107, 255, 0.3);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+  z-index: 7;
+  animation: tutorial-pulse 1.8s ease-in-out infinite;
+}
+
+.hud-tutorial-step {
+  font-size: 11px;
+  font-weight: 800;
+  color: #e5c8ff;
+  white-space: nowrap;
+}
+
+.hud-tutorial-text {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.4;
+}
+
+.hud-tutorial .iron-btn {
+  padding: 3px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+@keyframes tutorial-pulse {
+  0%, 100% { box-shadow: 0 0 12px rgba(180, 107, 255, 0.25); }
+  50% { box-shadow: 0 0 24px rgba(180, 107, 255, 0.55); }
+}
+
+.stage-shell.is-mobile .hud-tutorial {
+  top: 64px;
+  padding: 6px 10px;
+}
+
+.stage-shell.is-mobile .hud-tutorial-text {
+  font-size: 12px;
+}
+
+.stage-shell.is-mobile .hud-challenge-timer {
+  top: 48px;
+  font-size: 13px;
+}
+
+/* ---------------- Challenge cards (hub) ---------------- */
+.challenge-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.challenge-card {
+  background: rgba(17, 14, 26, 0.85);
+  border: 1px solid #3c344f;
+  border-radius: 6px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.challenge-card-title {
+  font-size: 13px;
+  font-weight: 900;
+  color: #ffe6aa;
+}
+
+.challenge-card .bronze-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+  margin-top: auto;
+}
+
+.daily-modifier-line {
+  font-size: 11px;
+  color: #ffc98a;
+  margin-top: 2px;
+}
+
+.result-stat-big {
+  font-size: 34px;
+  font-weight: 900;
+  color: #ffe6aa;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.result-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #e9e2f5;
+}
+
+.low-hp-hint {
+  color: #ff8699;
+}
+
+/* ==========================================================================
+   Round 3: covenants, weekly board, camp, codex, events
+   ========================================================================== */
+.covenant-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+}
+.covenant-main,
+.covenant-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.covenant-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.covenant-reward-line {
+  font-size: 12px;
+  color: #ffd19c;
+  background: rgba(60, 28, 12, 0.55);
+  border: 1px solid #7a4422;
+  border-radius: 6px;
+  padding: 8px 10px;
+  line-height: 1.5;
+}
+.covenant-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.covenant-card {
+  appearance: none;
+  text-align: left;
+  background: rgba(22, 18, 31, 0.9);
+  border: 1px solid #3c344f;
+  border-radius: 6px;
+  padding: 10px;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: inherit;
+}
+.covenant-card:hover {
+  border-color: #a5663a;
+}
+.covenant-card.active {
+  border-color: #ff7a3d;
+  background: linear-gradient(180deg, rgba(92, 36, 14, 0.85), rgba(40, 16, 10, 0.9));
+  box-shadow: 0 0 12px rgba(255, 122, 61, 0.25);
+}
+.covenant-card-head {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 800;
+  font-size: 14px;
+  color: #ffe8b8;
+}
+.covenant-heat {
+  color: #ff9d5c;
+}
+.covenant-card-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.covenant-card-state {
+  font-size: 11px;
+  color: #ffb27a;
+  font-weight: 700;
+}
+.covenant-link-card {
+  appearance: none;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffd19c;
+  background: rgba(60, 28, 12, 0.55);
+  border: 1px solid #7a4422;
+  border-radius: 6px;
+  padding: 9px 10px;
+  cursor: pointer;
+}
+.covenant-link-card.weekly {
+  color: #bfe9ff;
+  background: rgba(14, 40, 60, 0.6);
+  border-color: #2f6f96;
+}
+.weekly-board {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.weekly-row {
+  display: grid;
+  grid-template-columns: 34px 1fr 64px 86px;
+  gap: 6px;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(17, 14, 26, 0.85);
+  border: 1px solid #2f2a3d;
+}
+.camp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+.camp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.camp-level {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.camp-level.done {
+  color: #9cffb5;
+}
+.codex-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+.codex-entry {
+  font-size: 12px;
+  padding: 8px;
+  border-radius: 4px;
+  border: 1px dashed #3c344f;
+  color: #6f6684;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.codex-entry.found {
+  border-style: solid;
+  border-color: #6d5a2f;
+  color: #ffe8b8;
+  background: rgba(40, 30, 14, 0.5);
+}
+@media (max-width: 900px), (max-height: 540px) {
+  .covenant-layout {
+    grid-template-columns: 1fr;
+    flex: none;
+  }
+  .covenant-grid {
+    grid-template-columns: 1fr;
   }
 }

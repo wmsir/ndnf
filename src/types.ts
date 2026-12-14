@@ -3,7 +3,7 @@
 // Owned by architect. Do not modify without coordinator approval.
 // ============================================================================
 
-export type ClassId = 'berserker' | 'blademaster' | 'elementalist';
+export type ClassId = 'berserker' | 'blademaster' | 'elementalist' | 'warden';
 
 export type ElementTag = 'blood' | 'thunder' | 'frost' | 'void';
 
@@ -25,6 +25,7 @@ export type MapNodeType =
   | 'campfire'
   | 'altar'
   | 'shop'
+  | 'event'
   | 'boss';
 
 export type RoomMode = 'combat' | 'hell_pillar' | 'boss' | 'endless_abyss';
@@ -154,6 +155,9 @@ export interface BoonCombatMods {
 
   // Active Epic Set piece counts (0..3)
   activeSets: Record<SetId, number>;
+
+  /** Equipment affixes: extra damage for hits of that element (skills by their element, basics by class) */
+  elementDmgPct: Record<ElementTag, number>;
 }
 
 // ----------------------------------------------------------------------------
@@ -300,6 +304,114 @@ export interface SaveStats {
   boonsCollectedTotal: number;
   duosTriggeredTotal: number;
   highestCombo: number;
+  dailyClearsTotal: number;
+  bossRushClears: number;
+  trialClears: number;
+  bestLoginStreak: number;
+  /** Highest covenant heat with a full three-act clear */
+  bestCovenantHeat: number;
+  eventsResolved: number;
+  weeklyClears: number;
+  affixElitesKilled: number;
+}
+
+export type QualitySetting = 'auto' | 'high' | 'low';
+
+export interface SaveSettings {
+  quality: QualitySetting;
+  /** Vibration feedback on touch devices (hits taken, boss kills) */
+  haptics: boolean;
+}
+
+/** Combat rule tweaks applied to one room (daily-challenge modifiers). */
+export interface RoomModifier {
+  enemyHpMult: number;
+  enemyAtkMult: number;
+  /** Added to the player's attack bonus (0.3 = +30%) */
+  playerAtkPct: number;
+  playerHpMult: number;
+  chillChance: number;
+  cdrPct: number;
+  lifestealPct: number;
+  /** Enemy move speed multiplier (covenants) */
+  enemySpeedMult?: number;
+  /** Extra elite affixes rolled per elite (covenants) */
+  eliteAffixBonus?: number;
+}
+
+export type EliteAffixId = 'shielded' | 'splitting' | 'volatile' | 'swift' | 'vampiric';
+
+export type CovenantId =
+  | 'fury'
+  | 'ironhide'
+  | 'swiftfoe'
+  | 'drought'
+  | 'elite_horde'
+  | 'sluggish'
+  | 'glass'
+  | 'no_revive';
+
+export type CampFacilityId = 'supply_tent' | 'training_yard' | 'merchant_hall' | 'covenant_shrine' | 'watchtower';
+
+/** Covenants the player has signed for the next expedition, and the best heat cleared. */
+export interface CovenantSave {
+  selected: CovenantId[];
+  bestHeatCleared: number;
+}
+
+/** Collection progress. Counts and ids only; nothing here changes combat. */
+export interface CodexSave {
+  /** Kills per enemy id */
+  enemies: Record<string, number>;
+  affixes: string[];
+  /** Equipment template ids ever looted */
+  items: string[];
+  boons: string[];
+  /** Milestone reward ids already granted, e.g. `enemies_50` */
+  claimed: string[];
+}
+
+export interface WeeklyEntry {
+  seconds: number;
+  classId: ClassId;
+  date: string;
+}
+
+/** Local records for the weekly seed challenge, keyed by ISO week (e.g. `2026-W50`). */
+export interface WeeklySave {
+  records: Record<string, WeeklyEntry[]>;
+  /** Weeks whose first-clear reward was granted */
+  rewarded: string[];
+}
+
+export type ChallengeKind = 'boss_rush' | 'time_trial';
+
+/** Personal bests for the challenge modes (seconds, lower is better). */
+export interface ChallengeRecords {
+  bossRushBest: Partial<Record<ClassId, number>>;
+  trialBest: Partial<Record<ClassId, number>>;
+  /** One-time medal rewards already granted, e.g. `trial_gold` */
+  medals: string[];
+}
+
+/** Progress of a challenge-mode run (Boss Rush / Time Trial). Challenge runs skip the star map. */
+export interface ChallengeRunState {
+  kind: ChallengeKind;
+  /** Index of the stage being played (0-based) */
+  stage: number;
+  stages: number;
+  /** Combat time of the stages already cleared, in seconds */
+  elapsed: number;
+}
+
+/** Cosmetic choices. Only items backed by an owned entitlement are applied at runtime. */
+export interface CosmeticLoadout {
+  /** Skin id per class (`default` or a skin id from the cosmetics catalog) */
+  skins: Partial<Record<ClassId, string>>;
+  /** Weapon aura style id (`default` keeps the enhance-tier colours) */
+  aura: string;
+  /** Player title id shown in hub/HUD, or null */
+  title: string | null;
 }
 
 export interface SaveData {
@@ -320,6 +432,76 @@ export interface SaveData {
   bgmVolume: number;
   sfxVolume: number;
   stats: SaveStats;
+  settings: SaveSettings;
+  /** Owned monetization entitlements (cosmetics / supporter perks). Never affects combat stats. */
+  entitlements: string[];
+  /** Ids of redemption codes already used on this device (prevents double-redeeming) */
+  redeemedCodeIds: string[];
+  cosmetics: CosmeticLoadout;
+  /** Rewarded-perk bookkeeping (daily supply claim date, consecutive-day streak) */
+  perks: { dailySupplyDate: string | null; loginStreak: number };
+  records: ChallengeRecords;
+  /** First-run guidance already completed or skipped */
+  tutorial: { combatDone: boolean };
+  /** 深渊残片: camp-upgrade material earned from bosses, affix elites, events and covenants */
+  abyssShards: number;
+  covenant: CovenantSave;
+  /** Camp facility levels (0..3) */
+  camp: Record<CampFacilityId, number>;
+  codex: CodexSave;
+  weekly: WeeklySave;
+}
+
+/** In-progress run, persisted between rooms so a refresh/crash can resume from the map. */
+export interface ActiveRunState {
+  map: RunMap;
+  classId: ClassId;
+  difficultyId: DifficultyId;
+  isDaily: boolean;
+  hpRatio: number;
+  mpRatio: number;
+  awakeningCharge: number;
+  potions: { hp: number; mp: number };
+  potionMax: number;
+  rerollsLeft: number;
+  reviveCoins: number;
+  /** Rewarded "second wind" revive already used this run */
+  adReviveUsed: boolean;
+  gold: number;
+  crystalsEarned: number;
+  soulsEarned: number;
+  itemsLooted: EquipmentItem[];
+  boonIds: string[];
+  duoIds: string[];
+  campBonusAtkPct: number;
+  endlessDepth: number;
+  extractionMult: number;
+  kills: number;
+  elitesKilled: number;
+  bossesKilled: number;
+  pillarsCleared: number;
+  treasureGoblinsKilled: number;
+  maxCombo: number;
+  duosTriggered: number;
+  /** Set for Boss Rush / Time Trial runs; absent for normal expeditions */
+  challenge?: ChallengeRunState | null;
+  /** Covenants signed for this run (empty for none) */
+  covenants?: CovenantId[];
+  /** Shards earned this run (kept on failure, like souls) */
+  shardsEarned?: number;
+  /** Weekly seed challenge run */
+  weekKey?: string | null;
+  /** Total combat time across rooms, for the weekly race */
+  combatSeconds?: number;
+  /** Codex discoveries made this run */
+  killsByEnemy?: Record<string, number>;
+  affixesSeen?: string[];
+  affixKills?: number;
+  eventsResolved?: number;
+  /** Combat seconds when the act-3 boss fell (weekly race time) */
+  weeklySeconds?: number | null;
+  /** All three act bosses defeated */
+  fullClear?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -342,6 +524,8 @@ export interface MapNode {
 export interface RunMap {
   seed: number;
   isDaily: boolean;
+  /** Set for the weekly seed challenge */
+  weekKey?: string;
   dailyDate?: string;
   acts: number;
   layersPerAct: number;
@@ -421,6 +605,12 @@ export interface ClassDef {
   airMove: string;
   evadeMove: string;
   skills: SkillSlotDef[];
+  /**
+   * Placeholder recolour for classes that borrow another class's sprites until their own
+   * art exists. Applied under any cosmetic skin; the portrait gets the CSS filter below.
+   */
+  spriteTint?: { hueDeg: number; saturation: number; brightness: number };
+  portraitFilter?: string;
 }
 
 export interface MoveDef {
@@ -499,6 +689,13 @@ export interface Actor {
   isElite?: boolean;
   isTreasure?: boolean;
   hpBars?: number;
+  /** Random elite modifiers (see systems/elite-affixes.ts) */
+  eliteAffixes?: EliteAffixId[];
+  /** Damage absorbed before HP while > 0 (shielded affix) */
+  shieldHp?: number;
+  shieldMax?: number;
+  /** Spawned by a splitting elite; never splits again */
+  isSplitChild?: boolean;
 
   // 2.5D Position & Velocity
   x: number;
@@ -783,6 +980,8 @@ export interface CombatCallbacks {
   onLootItem?: (item: EquipmentItem) => void;
   onPillarActivated?: () => void;
   onAwakeningCutIn?: (classId: ClassId, moveName: string) => void;
+  /** Player took damage (heavy = big hit or below 30% HP), used for haptics */
+  onPlayerHurt?: (heavy: boolean) => void;
 }
 
 export interface GameSnapshot {
@@ -867,6 +1066,8 @@ export interface GameSnapshot {
 
 export interface AssetMeta {
   path: string;
+  /** Optional WebP variant (generated by scripts/optimize-assets.mjs); PNG path stays as fallback */
+  webp?: string;
   width: number;
   height: number;
   kind: 'background' | 'portrait' | 'sprite' | 'vfx';

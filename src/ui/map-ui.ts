@@ -1,3 +1,4 @@
+import { getDailyModifier } from '../systems/daily-modifiers.ts';
 import type {
   BoonCombatMods,
   ClassDef,
@@ -32,7 +33,7 @@ const NODE_STYLE: Record<
   },
   hell_pillar: {
     icon: '🔮',
-    tag: '深渊派对柱',
+    tag: '深渊狂宴柱',
     color: '#c27dff',
     desc: '击碎异界柱召唤深渊恶魔与宝藏哥布林，必掉神器/史诗光柱！',
   },
@@ -54,6 +55,12 @@ const NODE_STYLE: Record<
     color: '#ffd24c',
     desc: '用局内金币购买高阶装备、祝福卷轴、药水与复活币。',
   },
+  event: {
+    icon: '❓',
+    tag: '未知事件',
+    color: '#7fe0c8',
+    desc: '流浪商人、赌命祭坛、神秘宝箱……每次都可能不同。',
+  },
   boss: {
     icon: '👑',
     tag: '区域领主',
@@ -63,17 +70,17 @@ const NODE_STYLE: Record<
 };
 
 const ACT_NAMES: Record<number, string> = {
-  1: '第一幕 · 艾尔文深渊前哨',
+  1: '第一幕 · 破晓深渊前哨',
   2: '第二幕 · 暗黑玄关裂隙',
   3: '第三幕 · 虚空魔君圣殿',
 };
 
 function esc(s: string): string {
   return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 export interface MapScreenState {
@@ -96,6 +103,10 @@ export interface MapScreenState {
   equippedItems: EquipmentItem[];
   mods: BoonCombatMods;
   audioMode: 'flow' | 'synth';
+  /** Covenants in force and their heat (empty when none) */
+  covenantNames?: string[];
+  covenantHeat?: number;
+  shardsEarned?: number;
 }
 
 export interface MapScreenHandlers {
@@ -221,24 +232,26 @@ export function mountMapScreen(
   container.innerHTML = `
     <div class="map-screen">
       <div class="gothic-panel map-header">
-        <div style="display:flex;align-items:center;gap:12px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
           <span class="badge-pill" style="border-color:#ffd35c;color:#ffe6a1">
             ${esc(ACT_NAMES[viewAct] ?? `第 ${viewAct} 幕`)}
           </span>
-          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日深渊挑战 ${esc(state.runMap.dailyDate ?? '')}</span>` : ''}
+          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日挑战 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
+          ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周挑战 ${esc(state.runMap.weekKey)}</span>` : ''}
+          ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join('、'))}">📜 契约热度 🔥${state.covenantHeat}</span>` : ''}
           ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 无尽深潜 层数 ${state.endlessDepth}</span>` : ''}
           <span class="badge-pill" style="border-color:#ff9d3b;color:#ffd19c">收益倍率 ×${state.extractionMult.toFixed(1)}</span>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">
           <span class="res-chip">❤️ ${Math.round(state.hp)}/${Math.round(state.maxHp)}</span>
           <span class="res-chip">💧 ${Math.round(state.mp)}/${Math.round(state.maxMp)}</span>
           <span class="res-chip">${ICON_GOLD} ${state.gold}</span>
           <span class="res-chip">${ICON_CRYSTAL} +${state.crystalsEarned}</span>
           <span class="res-chip">${ICON_REVIVE} 复活 ${state.reviveCoins}</span>
           <button class="audio-toggle-btn ${state.audioMode === 'synth' ? 'is-synth' : ''}" id="map-audio-btn" type="button">
-            ${state.audioMode === 'flow' ? '🎵 Flow Music' : '🎹 Synth'}
+            ${state.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
-          <button class="iron-btn" id="map-abandon-btn" type="button">返回城镇</button>
+          <button class="iron-btn" id="map-abandon-btn" type="button">放弃本局</button>
         </div>
       </div>
 
@@ -251,7 +264,7 @@ export function mountMapScreen(
             </div>
             <div style="display:flex;gap:8px;font-size:11px;color:var(--text-secondary)">
               <span>⚔️ 战斗</span>
-              <span style="color:#c27dff">🔮 深渊派对柱</span>
+              <span style="color:#c27dff">🔮 深渊狂宴柱</span>
               <span style="color:#ff9d3b">🔥 篝火</span>
               <span style="color:#ff425e">🩸 祭坛</span>
               <span style="color:#ffd24c">${ICON_SHOP} 黑市</span>
@@ -267,7 +280,7 @@ export function mountMapScreen(
 
         <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:12px;">
           <div style="display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
-            <img src="${esc(assets.getUrl(state.classDef.portrait) || `./assets/portraits/${state.classDef.portrait}.png`)}" alt="" style="width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" onerror="this.style.display='none'" />
+            <img src="${esc(assets.getUrl(state.classDef.portrait) || `./assets/portraits/${state.classDef.portrait}.png`)}" alt="" style="${state.classDef.portraitFilter ? `filter:${esc(state.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" onerror="this.style.display='none'" />
             <div>
               <div style="font-size:16px;font-weight:800;color:#fff3d6">${esc(state.classDef.name)} · ${esc(state.classDef.title)}</div>
               <div style="font-size:12px;color:var(--text-secondary)">药水 HP:${state.potions.hp} / MP:${state.potions.mp} · 重骰骰子:${state.rerollsLeft}</div>
@@ -319,6 +332,8 @@ export function mountMapScreen(
 export function mountCampfireModal(
   container: HTMLElement,
   opts: {
+    /** Fraction of max HP restored by resting, after covenants and camp upgrades. */
+    restHealPct?: number;
     hp: number;
     maxHp: number;
     mp: number;
@@ -339,7 +354,7 @@ export function mountCampfireModal(
           <button class="boon-card" id="camp-rest-btn" style="min-height:150px;border-color:#52e088" type="button">
             <div>
               <div style="font-size:18px;font-weight:800;color:#8effb5">${ICON_HP_POT} 休整复苏</div>
-              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">立即恢复 45% 最大生命与 55% 最大魔法值，并补充 +1 生命药剂。</div>
+              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">立即恢复 ${Math.round((opts.restHealPct ?? 0.45) * 100)}% 最大生命与 55% 最大魔法值，并补充 +1 生命药剂。</div>
             </div>
             <div style="font-size:12px;color:#8effb5;font-weight:700">安全稳健 →</div>
           </button>

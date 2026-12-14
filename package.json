@@ -1,6 +1,6 @@
 {
   "name": "abyss-breaker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -8,7 +8,14 @@
     "dev": "vite --port 4174 --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "preview": "vite preview --port 4174 --host 127.0.0.1"
+    "preview": "vite preview --port 4174 --host 127.0.0.1",
+    "test": "node --experimental-strip-types scripts/test-systems.mjs && node --experimental-strip-types scripts/test-combat.mjs && node --experimental-strip-types scripts/test-monetization.mjs && node --experimental-strip-types scripts/test-modes.mjs && node --experimental-strip-types scripts/test-progression.mjs",
+    "assets:optimize": "node scripts/optimize-assets.mjs",
+    "redeem:keygen": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs keygen",
+    "redeem:issue": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs issue",
+    "redeem:verify": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs verify",
+    "redeem:products": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs products",
+    "playtest": "node --experimental-strip-types --no-warnings scripts/playtest.mjs"
   },
   "devDependencies": {
     "typescript": "^5.7.3",

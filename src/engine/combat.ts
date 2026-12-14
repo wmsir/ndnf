@@ -2,7 +2,8 @@ import {
   COMBO_RANK_THRESHOLDS,
   ELEMENT_META,
 } from '../data/constants.ts';
-import { MOVES } from '../data/classes.ts';
+import { VAMPIRIC_HEAL_PCT, absorbWithShield } from '../systems/elite-affixes.ts';
+import { CLASSES, MOVES } from '../data/classes.ts';
 import { ENEMY_MOVES } from '../data/enemies.ts';
 import type {
   Actor,
@@ -136,8 +137,29 @@ export function applyPullForce(
 }
 
 /**
- * Resolves a single hit from attacker to defender with DNF + Hades modifiers.
+ * Resolves a single hit from attacker to defender with crit / counter / back-attack and boon modifiers.
  */
+let moveElementCache: Map<string, ElementTag> | null = null;
+
+/** Element of a player move: skills use their slot's element, basic attacks the class's main element. */
+export function getPlayerMoveElement(moveId: string): ElementTag | null {
+  if (!moveElementCache) {
+    moveElementCache = new Map();
+    for (const cls of Object.values(CLASSES)) {
+      for (const sk of cls.skills) {
+        if (sk.elementHint) moveElementCache.set(sk.moveId, sk.elementHint);
+      }
+    }
+  }
+  const hit = moveElementCache.get(moveId);
+  if (hit) return hit;
+  if (moveId.startsWith('bsk_')) return 'blood';
+  if (moveId.startsWith('bm_')) return 'thunder';
+  if (moveId.startsWith('ele_')) return 'frost';
+  if (moveId.startsWith('wd_')) return 'frost';
+  return null;
+}
+
 export function resolveAttackHit(
   ctx: CombatContext,
   attacker: Actor,
@@ -165,11 +187,19 @@ export function resolveAttackHit(
     if (mods.lowHpAtkPct > 0) {
       baseAtk *= 1 + missingHpRatio * mods.lowHpAtkPct;
     }
+    // Warden passive: shatter-ready strikes against frozen targets
+    if (attacker.classId === 'warden' && defender.freezeTimer > 0) {
+      baseAtk *= 1.3;
+    }
   }
 
   let dmgMult = overrideDmgMult ?? move.dmgMult;
   if (isPlayerAttack && (move.kind === 'skill' || move.kind === 'awakening')) {
     dmgMult *= 1 + mods.skillDmgPct;
+  }
+  if (isPlayerAttack && mods.elementDmgPct) {
+    const el = getPlayerMoveElement(move.id);
+    if (el) dmgMult *= 1 + (mods.elementDmgPct[el] ?? 0);
   }
 
   // Juggle scaling for airborne targets
@@ -212,12 +242,17 @@ export function resolveAttackHit(
 
   // Player defensive reduction
   if (defender.isPlayer) {
-    rawDmg *= Math.max(0.25, 1 - mods.dmgReductionPct);
+    const classReduction = defender.classId === 'warden' ? 0.12 : 0;
+    rawDmg *= Math.max(0.25, 1 - mods.dmgReductionPct - classReduction);
   }
 
   const finalDmg = Math.max(1, Math.round(sanitizeNumber(rawDmg, 1)));
-  defender.hp = Math.max(0, defender.hp - finalDmg);
+  const hpDmg = absorbWithManaBarrier(defender, absorbWithShield(defender, finalDmg));
+  defender.hp = Math.max(0, defender.hp - hpDmg);
   defender.flashTimer = 0.11;
+  if (defender.isPlayer && attacker.eliteAffixes?.includes('vampiric') && attacker.hp > 0) {
+    attacker.hp = Math.min(attacker.maxHp, attacker.hp + Math.round(finalDmg * VAMPIRIC_HEAL_PCT));
+  }
 
   // Hitstun / knockback / juggle if not super-armored
   const hasSuperArmor =
@@ -355,7 +390,7 @@ export function resolveAttackHit(
       );
     }
 
-    // 5. Epic Set Tianyu (天御之灾) meteor/elemental proc
+    // 5. Epic Set Tianyu (天穹灾厄) meteor/elemental proc
     const tianyuPieces = mods.activeSets.tianyu ?? 0;
     if (tianyuPieces >= 2) {
       const tianyuChance = tianyuPieces >= 3 ? 0.38 : 0.22;
@@ -364,7 +399,7 @@ export function resolveAttackHit(
       }
     }
 
-    // 6. Epic Set Mazhan (魔战无双) 3pc shockwave on skill
+    // 6. Epic Set Mazhan (战魂不灭) 3pc shockwave on skill
     if ((mods.activeSets.mazhan ?? 0) >= 3 && move.kind === 'skill' && ctx.rng() < 0.45) {
       ctx.emitVfx({
         kind: 'slash',
@@ -676,6 +711,17 @@ function triggerTianyuStrike(
   if (picked === 'blood') applyBleed(target, ctx.mods.bleedDps, 3.0);
 }
 
+/** 法力护盾: the elementalist pays this share of incoming damage with MP while MP lasts. */
+export const MANA_BARRIER_PCT = 0.4;
+
+export function absorbWithManaBarrier(defender: Actor, dmg: number): number {
+  if (!defender.isPlayer || defender.classId !== 'elementalist' || dmg <= 0) return dmg;
+  const absorbed = Math.min(Math.round(dmg * MANA_BARRIER_PCT), Math.floor(defender.mp));
+  if (absorbed <= 0) return dmg;
+  defender.mp -= absorbed;
+  return dmg - absorbed;
+}
+
 export function applyRawElementDamage(
   ctx: CombatContext,
   attacker: Actor,
@@ -685,7 +731,7 @@ export function applyRawElementDamage(
 ): void {
   if (defender.state === 'dead' || defender.hp <= 0) return;
   const safeDmg = Math.max(1, Math.round(sanitizeNumber(dmg, 1)));
-  defender.hp = Math.max(0, defender.hp - safeDmg);
+  defender.hp = Math.max(0, defender.hp - absorbWithShield(defender, safeDmg));
   defender.flashTimer = 0.08;
   ctx.emitText(
     defender.x + (ctx.rng() - 0.5) * 18,

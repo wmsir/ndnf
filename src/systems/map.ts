@@ -33,15 +33,16 @@ export function hashDateSeed(dateStr: string): number {
 
 const NODE_LABELS: Record<MapNodeType, string> = {
   combat: '深渊激战',
-  hell_pillar: '深渊派对柱',
+  hell_pillar: '深渊狂宴柱',
   campfire: '营地篝火',
   altar: '祝福祭坛',
   shop: '哥布林黑市',
+  event: '未知事件',
   boss: '领主殿堂',
 };
 
 const ACT_BOSS_LABELS: Record<number, string> = {
-  1: '牛头械王·塔乌',
+  1: '铁角督军·莫格罗斯',
   2: '深渊魔君·投影',
   3: '深渊魔君·终焉',
 };
@@ -72,12 +73,12 @@ function pickMiddleLayerTypes(
   };
 
   const l1Pool: MapNodeType[] = ['combat', 'hell_pillar', 'altar'];
-  const l2Pool: MapNodeType[] = ['combat', 'combat', 'shop'];
+  const l2Pool: MapNodeType[] = ['combat', 'event', 'shop'];
   const l3Pool: MapNodeType[] = ['hell_pillar', 'combat', 'campfire'];
   const l4Pool: MapNodeType[] = [
     'combat',
     'altar',
-    act >= 2 ? 'hell_pillar' : 'campfire',
+    act >= 2 ? 'hell_pillar' : 'event',
   ];
 
   return [shuffle(l1Pool), shuffle(l2Pool), shuffle(l3Pool), shuffle(l4Pool)];
@@ -85,6 +86,7 @@ function pickMiddleLayerTypes(
 
 export interface GenerateRunMapOptions {
   seed?: number;
+  weekKey?: string;
   isDaily?: boolean;
   dailyDate?: string;
 }

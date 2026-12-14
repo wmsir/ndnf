@@ -1,6 +1,8 @@
 import './styles.css';
 import type {
+  ActiveRunState,
   BoonCombatMods,
+  ChallengeKind,
   ClassId,
   CombatRoomClearPayload,
   DifficultyId,
@@ -8,6 +10,7 @@ import type {
   ForgeOutcome,
   GameSnapshot,
   InputState,
+  QualitySetting,
   RewardCard,
   RunMap,
   SaveData,
@@ -43,13 +46,62 @@ import {
   salvageItem,
 } from './systems/loot-forge.ts';
 import {
-  applyRunResultsToSave,
+  applyRunResultsToSaveDetailed,
+  autoEquipUsableWeapon,
+  clearRunSnapshot,
   equipItem,
+  exportSaveCode,
+  getActiveEquippedItems,
+  importSaveCode,
+  isItemUsableByClass,
+  loadRunSnapshot,
   loadSave,
   saveGame,
-  getEquippedItems,
+  saveRunSnapshot,
   upgradeTalent,
 } from './systems/meta-save.ts';
+import { AURAS, PRODUCT_MAP, SKINS, TITLES } from './monetization/catalog.ts';
+import { equipCosmetic, grantProduct, hasAdFreePerk, resolveActiveCosmetics } from './monetization/entitlements.ts';
+import { isRedeemEnabled, redeemCode } from './monetization/redeem-service.ts';
+import { getOnlinePaymentProviders, PAYMENT_PROVIDERS } from './monetization/payment.ts';
+import { createAdProvider, type RewardedPlacement } from './monetization/ads.ts';
+import { monetizationConfig } from './monetization/config.ts';
+import { FpsSampler, LOW_QUALITY_SCALE, renderQuality, setLowQuality } from './render/quality.ts';
+import { mountConfirmModal, mountPauseModal, mountSettingsModal } from './ui/settings-ui.ts';
+import type { StoreView } from './ui/store-ui.ts';
+import {
+  STREAK_CAP,
+  getDailyModifier,
+  getDailySupply,
+  nextLoginStreak,
+} from './systems/daily-modifiers.ts';
+import {
+  CHALLENGES,
+  advanceChallenge,
+  applyChallengeResult,
+  createChallengeRun,
+  formatSeconds,
+  getStagePlan,
+} from './systems/challenge.ts';
+import { TutorialTracker } from './systems/tutorial.ts';
+import { computeCovenantEffect, covenantClearShards, mergeModifiers, COVENANTS } from './systems/covenants.ts';
+import {
+  SHARDS_PER_AFFIX_ELITE,
+  SHARDS_PER_BOSS,
+  applyWeeklyResult,
+  computeCampBonuses,
+  discountedPrice,
+  getIsoWeekKey,
+  mergeCodex,
+  upgradeCampFacility,
+  weeklyCovenants,
+  weeklySeed,
+  type CodexCategory,
+} from './systems/progression.ts';
+import { applyEventOutcome, describeEvent, pickEvent, resolveEvent, type EventContext } from './systems/events.ts';
+import { mountEventModal } from './ui/event-ui.ts';
+import type { CovenantId, RoomModifier } from './types.ts';
+import { mountChallengeResultModal } from './ui/challenge-ui.ts';
 import {
   claimAchievementReward,
   claimAllAchievements,
@@ -58,7 +110,7 @@ import {
 import { AudioEngine } from './engine/audio.ts';
 import { CombatWorld, type PlayerBuildBonuses } from './engine/world.ts';
 import { assets } from './render/assets.ts';
-import { renderCombatWorld } from './render/renderer.ts';
+import { renderCombatWorld, setPlayerLook } from './render/renderer.ts';
 import { mountBoonDraftModal } from './ui/boon-ui.ts';
 import {
   CombatHudView,
@@ -82,35 +134,8 @@ import {
   detectTouchLayout,
 } from './ui/touch-controls.ts';
 
-interface ActiveRunState {
-  map: RunMap;
-  classId: ClassId;
-  difficultyId: DifficultyId;
-  isDaily: boolean;
-  hpRatio: number;
-  mpRatio: number;
-  awakeningCharge: number;
-  potions: { hp: number; mp: number };
-  potionMax: number;
-  rerollsLeft: number;
-  reviveCoins: number;
-  gold: number;
-  crystalsEarned: number;
-  soulsEarned: number;
-  itemsLooted: EquipmentItem[];
-  boonIds: string[];
-  duoIds: string[];
-  campBonusAtkPct: number;
-  endlessDepth: number;
-  extractionMult: number;
-  kills: number;
-  elitesKilled: number;
-  bossesKilled: number;
-  pillarsCleared: number;
-  treasureGoblinsKilled: number;
-  maxCombo: number;
-  duosTriggered: number;
-}
+
+type BoonOrigin = 'combat' | 'altar' | 'endless' | 'challenge' | 'start' | 'event';
 
 class AbyssApp {
   private appRoot: HTMLElement;
@@ -127,6 +152,10 @@ class AbyssApp {
   private scene: SceneId = 'title';
   private hubTab: HubTabId = 'expedition';
   private isDailySelected = false;
+  private isWeeklySelected = false;
+  private codexCategory: CodexCategory = 'enemies';
+  /** Training-yard drafts still to pick before the first map node */
+  private startDraftsLeft = 0;
   private selectedForgeUid: string | null = null;
   private lastForgeOutcome: ForgeOutcome | null = null;
   private selectedTalentId = 'talent_crimson_vitality';
@@ -141,7 +170,8 @@ class AbyssApp {
   private victoryCards: RewardCard[] = [];
   private victoryFlipsLeft = 2;
   private gameOverReason = '';
-  private boonOrigin: 'combat' | 'altar' = 'combat';
+  private boonOrigin: BoonOrigin = 'combat';
+  private tutorial: TutorialTracker | null = null;
 
   private keyInput: InputState = {
     left: false,
@@ -163,6 +193,17 @@ class AbyssApp {
   };
   private lastFrameMs = 0;
   private accumSec = 0;
+
+  /** Combat simulation is frozen while true (pause menu, app in background). */
+  private paused = false;
+  private fpsSampler = new FpsSampler();
+  private adProvider = createAdProvider();
+  private redeemBusy = false;
+  private redeemMessage: StoreView['redeemMessage'] = null;
+  private wardrobeClass: ClassId = this.save.selectedClass;
+  private storagePersisted: boolean | null = null;
+  private saveFailureWarned = false;
+  private purchaseBusy = false;
 
   constructor(root: HTMLElement) {
     this.appRoot = root;
@@ -278,13 +319,102 @@ class AbyssApp {
   async start(): Promise<void> {
     this.audio.setMode(this.save.audioMode);
     this.audio.setVolumes(this.save.bgmVolume, this.save.sfxVolume);
+    this.applyQualitySetting(this.save.settings.quality);
+    this.requestPersistentStorage();
+    this.installLifecycleHandlers();
+
+    const bootFill = document.getElementById('boot-fill');
+    const bootMsg = document.getElementById('boot-msg');
     await Promise.all([
-      assets.loadAll('assets/manifest.json').catch(() => undefined),
+      assets
+        .loadAll('assets/manifest.json', (done, total) => {
+          const pct = total > 0 ? Math.round((done / total) * 100) : 100;
+          if (bootFill) bootFill.style.width = `${pct}%`;
+          if (bootMsg) bootMsg.textContent = `正在载入美术资源… ${pct}%`;
+        })
+        .catch(() => undefined),
       this.audio.init('./assets/audio/manifest.json').catch(() => undefined),
     ]);
     this.enterTitle();
+    this.finishBoot();
     this.lastFrameMs = performance.now();
     requestAnimationFrame(this.loop);
+  }
+
+  private finishBoot(): void {
+    (window as unknown as { __ABYSS_BOOTED__?: boolean }).__ABYSS_BOOTED__ = true;
+    const boot = document.getElementById('boot-screen');
+    if (!boot) return;
+    boot.classList.add('is-done');
+    window.setTimeout(() => boot.remove(), 450);
+  }
+
+  private requestPersistentStorage(): void {
+    const storage = navigator.storage as (StorageManager & { persist?: () => Promise<boolean> }) | undefined;
+    if (!storage?.persist) return;
+    storage
+      .persist()
+      .then((ok) => {
+        this.storagePersisted = ok;
+      })
+      .catch(() => {
+        this.storagePersisted = false;
+      });
+  }
+
+  private installLifecycleHandlers(): void {
+    const goBackground = (): void => {
+      this.resetAllInputs();
+      if (this.scene === 'combat' && this.world && !this.paused) this.openPauseMenu();
+      this.audio.suspendForBackground();
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) goBackground();
+      else {
+        this.audio.resumeFromBackground();
+        this.lastFrameMs = performance.now();
+        this.fpsSampler.reset();
+      }
+    });
+    window.addEventListener('pagehide', goBackground);
+    window.addEventListener('blur', () => this.resetAllInputs());
+  }
+
+  // --------------------------------------------------------------------------
+  // Render quality
+  // --------------------------------------------------------------------------
+
+  private applyQualitySetting(q: QualitySetting): void {
+    if (q === 'high') this.setCanvasLowQuality(false);
+    else if (q === 'low') this.setCanvasLowQuality(true);
+    else this.setCanvasLowQuality(this.guessLowEndDevice());
+    this.fpsSampler.reset();
+  }
+
+  /** Initial guess for "auto": few CPU cores or little memory start in low quality. */
+  private guessLowEndDevice(): boolean {
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const cores = nav.hardwareConcurrency ?? 8;
+    const mem = nav.deviceMemory ?? 8;
+    return cores <= 4 || mem <= 3;
+  }
+
+  private setCanvasLowQuality(low: boolean): void {
+    setLowQuality(low);
+    const w = low ? Math.round(STAGE_W * LOW_QUALITY_SCALE) : STAGE_W;
+    const h = low ? Math.round(STAGE_H * LOW_QUALITY_SCALE) : STAGE_H;
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+  }
+
+  private renderWorldFrame(world: CombatWorld): void {
+    const scale = renderQuality.low ? LOW_QUALITY_SCALE : 1;
+    this.ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    this.ctx.imageSmoothingEnabled = true;
+    renderCombatWorld(this.ctx, world);
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   private loop = (nowMs: number): void => {
@@ -293,23 +423,300 @@ class AbyssApp {
 
     this.audio.update(dt);
 
-    if (this.scene === 'combat' && this.world) {
+    if (this.scene === 'combat' && this.world && !this.paused) {
       this.accumSec += dt;
       const effectiveInput = this.getEffectiveInput();
       while (this.accumSec >= FIXED_DT) {
         this.world.step(FIXED_DT, effectiveInput);
         this.accumSec -= FIXED_DT;
       }
-      renderCombatWorld(this.ctx, this.world);
+      this.renderWorldFrame(this.world);
       const snap = this.world.getSnapshot('combat');
       this.hud?.update(snap);
+      this.hud?.setChallengeText(this.challengeHudText());
+      if (this.tutorial) {
+        const step = this.tutorial.update(this.world, effectiveInput, dt);
+        if (step === 'done') this.finishTutorial(false);
+        else this.hud?.setTutorial(step);
+      }
       this.touchControls?.update(snap);
-    } else if (this.world && (this.scene === 'boon_draft' || this.scene === 'extract_decision' || this.scene === 'gameover')) {
-      renderCombatWorld(this.ctx, this.world);
+      this.sampleFps(dt);
+    } else if (this.world && (this.paused || this.scene === 'boon_draft' || this.scene === 'extract_decision' || this.scene === 'gameover')) {
+      this.renderWorldFrame(this.world);
     }
 
     requestAnimationFrame(this.loop);
   };
+
+  private sampleFps(dt: number): void {
+    if (this.save.settings.quality !== 'auto' || renderQuality.low) return;
+    this.fpsSampler.push(dt);
+    if (this.fpsSampler.shouldDowngrade()) {
+      this.setCanvasLowQuality(true);
+      this.fpsSampler.reset();
+      this.showToast('检测到帧率偏低，已自动切换为流畅画质（可在设置中修改）', 'info');
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Pause, settings & persistence helpers
+  // --------------------------------------------------------------------------
+
+  private persist(): void {
+    if (saveGame(this.save) || this.saveFailureWarned) return;
+    this.saveFailureWarned = true;
+    this.showToast('存档写入失败（可能是无痕模式或存储空间已满），请在设置中导出存档码备份', 'warn');
+  }
+
+  private openPauseMenu(): void {
+    if (!this.run || !this.world || this.scene !== 'combat') return;
+    this.paused = true;
+    this.resetAllInputs();
+    const retained = this.retainedOnFailure();
+    const node = this.run.map.currentNodeId ? this.run.map.nodes[this.run.map.currentNodeId] : undefined;
+    const roomLabel =
+      this.run.endlessDepth > 0
+        ? `无尽深渊第 ${this.run.endlessDepth} 层`
+        : node
+          ? `第 ${node.act} 幕 · 第 ${node.layer + 1} 层`
+          : '深渊探索中';
+    mountPauseModal(
+      this.modalLayer,
+      { roomLabel, goldRetained: retained.gold, crystalsRetained: retained.crystals, itemsCount: this.run.itemsLooted.length },
+      {
+        onResume: () => this.resumeFromPause(),
+        onSettings: () => this.openSettings(() => this.openPauseMenu()),
+        onAbandon: () => this.abandonRun(),
+      },
+    );
+  }
+
+  private resumeFromPause(): void {
+    this.modalLayer.innerHTML = '';
+    this.paused = false;
+    this.accumSec = 0;
+    this.lastFrameMs = performance.now();
+    this.audio.unlock();
+  }
+
+  private retainedOnFailure(): { gold: number; crystals: number } {
+    if (!this.run) return { gold: 0, crystals: 0 };
+    return {
+      gold: Math.round(this.run.gold * 0.45),
+      crystals: Math.round(this.run.crystalsEarned * 0.5 + 4),
+    };
+  }
+
+  /** Ends the run as a failure (same payout as dying and not reviving). */
+  private abandonRun(): void {
+    if (!this.run) {
+      this.enterHub();
+      return;
+    }
+    const retained = this.retainedOnFailure();
+    this.run.gold = retained.gold;
+    this.run.crystalsEarned = retained.crystals;
+    this.run.itemsLooted = [];
+    this.commitRunToSave(false);
+    this.paused = false;
+    this.showToast('已放弃本次探索，返回破晓营地', 'info');
+    this.enterHub();
+  }
+
+  private openSettings(onClose: () => void): void {
+    const inRun = this.run !== null;
+    const render = (): void => {
+      mountSettingsModal(
+        this.modalLayer,
+        {
+          quality: this.save.settings.quality,
+          effectiveLow: renderQuality.low,
+          bgmVolume: this.save.bgmVolume,
+          sfxVolume: this.save.sfxVolume,
+          audioMode: this.audio.getMode(),
+          storagePersisted: this.storagePersisted,
+          allowSaveTransfer: !inRun,
+          haptics: this.save.settings.haptics,
+        },
+        {
+          onQuality: (q) => {
+            this.save = { ...this.save, settings: { ...this.save.settings, quality: q } };
+            this.applyQualitySetting(q);
+            this.persist();
+            render();
+          },
+          onVolumes: (bgm, sfx) => {
+            this.audio.setVolumes(bgm, sfx);
+            this.save = { ...this.save, bgmVolume: bgm, sfxVolume: sfx };
+            this.persist();
+          },
+          onToggleAudioMode: () => {
+            this.toggleAudioMode();
+            render();
+          },
+          onToggleHaptics: () => {
+            const haptics = !this.save.settings.haptics;
+            this.save = { ...this.save, settings: { ...this.save.settings, haptics } };
+            this.persist();
+            if (haptics) this.vibrate(30);
+            render();
+          },
+          onExportSave: () => exportSaveCode(this.save),
+          onImportSave: (code) => {
+            const res = importSaveCode(code, this.save);
+            if (!res.ok) {
+              this.showToast(res.error, 'warn');
+              return;
+            }
+            this.save = res.save;
+            this.persist();
+            clearRunSnapshot();
+            this.applyQualitySetting(this.save.settings.quality);
+            this.audio.setVolumes(this.save.bgmVolume, this.save.sfxVolume);
+            this.showToast('存档导入成功', 'epic');
+            onClose();
+            this.rerenderCurrentUi();
+          },
+          onClose,
+        },
+      );
+    };
+    render();
+  }
+
+  private syncPlayerLook(classId: ClassId): void {
+    const active = resolveActiveCosmetics(this.save, classId);
+    const skin = SKINS.find((s) => s.id === active.skinId) ?? null;
+    const aura = AURAS.find((a) => a.id === active.auraId);
+    const title = active.titleId ? TITLES.find((t) => t.id === active.titleId) : undefined;
+    setPlayerLook({
+      skin: skin && skin.id !== 'default' ? skin : null,
+      auraColor: aura && aura.id !== 'default' ? aura.color : null,
+      prism: aura?.id === 'prism',
+      title: title ? { name: title.name, color: title.color } : null,
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Store, wardrobe, rewarded perks
+  // --------------------------------------------------------------------------
+
+  /** Rewarded perks exist only when an ad network is live; supporters skip the ad. */
+  private rewardedMode(): 'none' | 'ad' | 'free' {
+    if (!this.adProvider.isReady()) return 'none';
+    return hasAdFreePerk(this.save) ? 'free' : 'ad';
+  }
+
+  private async earnReward(placement: RewardedPlacement): Promise<boolean> {
+    const mode = this.rewardedMode();
+    if (mode === 'free') return true;
+    if (mode === 'none') return false;
+    const wasMuted = this.audio.getVolumes();
+    this.audio.setVolumes(0, 0);
+    const res = await this.adProvider.showRewarded(placement);
+    this.audio.setVolumes(wasMuted.bgm, wasMuted.sfx);
+    if (res === 'skipped') this.showToast('广告未看完，未发放奖励', 'warn');
+    else if (res === 'error') this.showToast('广告暂时无法播放，请稍后再试', 'warn');
+    return res === 'rewarded';
+  }
+
+  private buildStoreView(): StoreView {
+    return {
+      save: this.save,
+      wardrobeClass: this.wardrobeClass,
+      redeemEnabled: isRedeemEnabled(),
+      redeemBusy: this.redeemBusy,
+      redeemMessage: this.redeemMessage,
+      storeUrl: monetizationConfig.storeUrl,
+      onlineChannels: getOnlinePaymentProviders().map((p) => ({ channel: p.channel, label: p.label })),
+      daily: this.buildDailySupplyView(),
+    };
+  }
+
+  private async handleRedeem(code: string): Promise<void> {
+    if (this.redeemBusy) return;
+    this.redeemBusy = true;
+    this.redeemMessage = null;
+    this.renderHub();
+    const res = await redeemCode(this.save, code);
+    this.redeemBusy = false;
+    if (res.ok) {
+      this.save = res.save;
+      this.persist();
+      this.redeemMessage = { tone: 'ok', text: `兑换成功：${res.product.name}，外观已解锁，可在右侧衣橱中使用` };
+      this.audio.playSfx('epic_fanfare');
+    } else {
+      this.redeemMessage = { tone: 'err', text: res.error };
+    }
+    if (this.scene === 'hub') this.renderHub();
+  }
+
+  private async handleBuyOnline(productId: string, channel: string): Promise<void> {
+    if (this.purchaseBusy) return;
+    const provider = PAYMENT_PROVIDERS.find((p) => p.channel === channel);
+    const product = PRODUCT_MAP[productId];
+    if (!provider?.purchase || !product) return;
+    this.purchaseBusy = true;
+    this.showToast(`正在打开${provider.label}…`, 'info');
+    const res = await provider.purchase(productId);
+    this.purchaseBusy = false;
+    if (res.ok) {
+      this.save = grantProduct(this.save, res.productId);
+      this.persist();
+      this.showToast(`购买成功：${product.name}`, 'epic');
+    } else if (!res.cancelled) {
+      this.showToast(res.error, 'warn');
+    }
+    if (this.scene === 'hub') this.renderHub();
+  }
+
+  private buildDailySupplyView(): StoreView['daily'] {
+    const today = getDailyDateString();
+    const claimedToday = this.save.perks.dailySupplyDate === today;
+    const streak = claimedToday
+      ? Math.max(1, this.save.perks.loginStreak)
+      : nextLoginStreak(this.save.perks.dailySupplyDate, today, this.save.perks.loginStreak);
+    const supply = getDailySupply(streak);
+    return {
+      claimedToday,
+      gold: supply.gold,
+      crystals: supply.crystals,
+      streak: Math.min(STREAK_CAP, streak),
+      doubleMode: this.rewardedMode(),
+    };
+  }
+
+  private async claimDailySupply(double: boolean): Promise<void> {
+    const today = getDailyDateString();
+    if (this.save.perks.dailySupplyDate === today) return;
+    let mult = 1;
+    if (double) {
+      const ok = await this.earnReward('daily_supply');
+      if (ok) mult = 2;
+      else {
+        if (this.scene === 'hub') this.renderHub();
+        return;
+      }
+    }
+    if (this.save.perks.dailySupplyDate === today) return;
+    const streak = nextLoginStreak(this.save.perks.dailySupplyDate, today, this.save.perks.loginStreak);
+    const supply = getDailySupply(streak);
+    this.save = {
+      ...this.save,
+      gold: this.save.gold + supply.gold * mult,
+      abyssCrystals: this.save.abyssCrystals + supply.crystals * mult,
+      perks: { ...this.save.perks, dailySupplyDate: today, loginStreak: streak },
+      stats: { ...this.save.stats, bestLoginStreak: Math.max(this.save.stats.bestLoginStreak, streak) },
+    };
+    this.save = evaluateAchievements(this.save).save;
+    this.persist();
+    this.audio.playSfx('boon_pick');
+    this.showToast(
+      `连续第 ${Math.min(STREAK_CAP, streak)} 天补给：+${supply.gold * mult} 金币、+${supply.crystals * mult} 结晶`,
+      'boon',
+    );
+    if (this.scene === 'hub') this.renderHub();
+  }
 
   // --------------------------------------------------------------------------
   // Audio & Toast Helpers
@@ -320,11 +727,8 @@ class AbyssApp {
     const next = this.audio.getMode() === 'flow' ? 'synth' : 'flow';
     this.audio.setMode(next);
     this.save = { ...this.save, audioMode: next };
-    saveGame(this.save);
-    this.showToast(
-      next === 'flow' ? '已切换至 Google Flow Music 实录原声' : '已切换至 Web Audio 复古合成音轨',
-      'info',
-    );
+    this.persist();
+    this.showToast(next === 'flow' ? '已切换为录制原声音乐' : '已切换为复古合成音轨', 'info');
     this.rerenderCurrentUi();
   };
 
@@ -359,6 +763,7 @@ class AbyssApp {
 
   private enterTitle(): void {
     this.scene = 'title';
+    this.paused = false;
     this.world = null;
     this.hud = null;
     this.destroyCombatUi();
@@ -369,22 +774,87 @@ class AbyssApp {
   }
 
   private renderTitle(): void {
-    mountTitleScreen(this.uiLayer, this.save, {
-      onEnterHub: () => {
-        this.audio.unlock();
-        this.enterHub();
+    const pending = loadRunSnapshot();
+    const resumeLabel = pending
+      ? `${getClassDef(pending.classId).name} · ${pending.endlessDepth > 0 ? `无尽 ${pending.endlessDepth} 层` : `第 ${pending.map.currentAct} 幕`}`
+      : null;
+    mountTitleScreen(
+      this.uiLayer,
+      this.save,
+      {
+        onEnterHub: () => {
+          this.audio.unlock();
+          this.enterHub();
+        },
+        onQuickDaily: () => {
+          this.audio.unlock();
+          this.confirmDiscardPendingRun(() => {
+            this.isDailySelected = true;
+            this.isWeeklySelected = false;
+            this.startNewRun();
+          });
+        },
+        onToggleAudio: this.toggleAudioMode,
+        onOpenSettings: () => this.openSettings(() => {
+          this.modalLayer.innerHTML = '';
+        }),
+        onResumeRun: pending
+          ? () => {
+              this.audio.unlock();
+              this.resumePendingRun();
+            }
+          : undefined,
       },
-      onQuickDaily: () => {
-        this.audio.unlock();
-        this.isDailySelected = true;
-        this.startNewRun();
+      resumeLabel,
+    );
+  }
+
+  private resumePendingRun(): void {
+    const pending = loadRunSnapshot();
+    if (!pending) {
+      this.showToast('没有可继续的探索', 'warn');
+      this.renderTitle();
+      return;
+    }
+    this.run = pending;
+    this.isDailySelected = pending.isDaily;
+    this.isWeeklySelected = Boolean(pending.weekKey);
+    this.showToast('已恢复上次的探索进度', 'boon');
+    this.enterMap();
+  }
+
+  /** Starting a new run abandons a resumable one; ask first. */
+  private confirmDiscardPendingRun(proceed: () => void): void {
+    const pending = loadRunSnapshot();
+    if (!pending) {
+      proceed();
+      return;
+    }
+    mountConfirmModal(this.modalLayer, {
+      title: '放弃未完成的探索？',
+      body: '你还有一局没打完的探索。开始新的一局会按失败结算旧的那局（保留部分金币与结晶，未带出的装备丢失）。',
+      confirmLabel: '放弃旧局，开始新局',
+      cancelLabel: '先不了',
+      onConfirm: () => {
+        this.modalLayer.innerHTML = '';
+        this.run = pending;
+        const retained = this.retainedOnFailure();
+        this.run.gold = retained.gold;
+        this.run.crystalsEarned = retained.crystals;
+        this.run.itemsLooted = [];
+        this.commitRunToSave(false);
+        this.run = null;
+        proceed();
       },
-      onToggleAudio: this.toggleAudioMode,
+      onCancel: () => {
+        this.modalLayer.innerHTML = '';
+      },
     });
   }
 
   private enterHub(): void {
     this.scene = 'hub';
+    this.paused = false;
     this.world = null;
     this.hud = null;
     this.run = null;
@@ -402,9 +872,12 @@ class AbyssApp {
         save: this.save,
         activeTab: this.hubTab,
         isDailySelected: this.isDailySelected,
+        isWeeklySelected: this.isWeeklySelected,
+        codexCategory: this.codexCategory,
         selectedForgeUid: this.selectedForgeUid,
         lastForgeOutcome: this.lastForgeOutcome,
         selectedTalentId: this.selectedTalentId,
+        store: this.buildStoreView(),
       },
       {
         onSelectTab: (tab) => {
@@ -413,22 +886,28 @@ class AbyssApp {
           this.renderHub();
         },
         onSelectClass: (classId) => {
-          this.save = { ...this.save, selectedClass: classId };
-          saveGame(this.save);
+          this.save = autoEquipUsableWeapon({ ...this.save, selectedClass: classId }, classId);
+          this.wardrobeClass = classId;
+          this.persist();
           this.renderHub();
         },
         onSelectDifficulty: (diffId) => {
           this.save = { ...this.save, selectedDifficulty: diffId };
-          saveGame(this.save);
+          this.persist();
           this.renderHub();
         },
         onToggleDaily: () => {
           this.isDailySelected = !this.isDailySelected;
+          if (this.isDailySelected) this.isWeeklySelected = false;
           this.renderHub();
         },
         onStartRun: () => {
           this.audio.unlock();
-          this.startNewRun();
+          this.confirmDiscardPendingRun(() => this.startNewRun());
+        },
+        onStartChallenge: (kind) => {
+          this.audio.unlock();
+          this.startChallenge(kind);
         },
         onSelectForgeItem: (uid) => {
           this.selectedForgeUid = uid;
@@ -449,13 +928,18 @@ class AbyssApp {
           this.save = evaluateAchievements(res.save).save;
           this.lastForgeOutcome = res.outcome;
           this.selectedForgeUid = res.outcome.item.uid;
-          saveGame(this.save);
+          this.persist();
           this.audio.playSfx(res.outcome.success ? 'epic_fanfare' : 'forge_hammer');
           this.renderHub();
         },
         onEquipItem: (uid) => {
+          const item = this.save.inventory.find((it) => it.uid === uid);
+          if (item && !isItemUsableByClass(item, this.save.selectedClass)) {
+            this.showToast('这件装备是其他职业专用的', 'warn');
+            return;
+          }
           this.save = equipItem(this.save, uid);
-          saveGame(this.save);
+          this.persist();
           this.showToast('装备已穿戴', 'info');
           this.renderHub();
         },
@@ -467,7 +951,7 @@ class AbyssApp {
           }
           this.save = res.save;
           if (this.selectedForgeUid === uid) this.selectedForgeUid = null;
-          saveGame(this.save);
+          this.persist();
           this.showToast(`已分解，获得 +${res.soulsGained} 深渊之魂`, 'boon');
           this.renderHub();
         },
@@ -482,7 +966,7 @@ class AbyssApp {
             return;
           }
           this.save = res.save;
-          saveGame(this.save);
+          this.persist();
           this.audio.playSfx('boon_pick');
           this.showToast('深渊星盘节点已点亮！', 'epic');
           this.renderHub();
@@ -491,7 +975,7 @@ class AbyssApp {
           const res = claimAchievementReward(this.save, id);
           if (res.claimed) {
             this.save = res.save;
-            saveGame(this.save);
+            this.persist();
             this.audio.playSfx('epic_fanfare');
             this.showToast(`领取成就奖励 +${res.crystalsGained} 💎`, 'epic');
             this.renderHub();
@@ -501,7 +985,7 @@ class AbyssApp {
           const res = claimAllAchievements(this.save);
           if (res.totalCrystalsGained > 0) {
             this.save = res.save;
-            saveGame(this.save);
+            this.persist();
             this.audio.playSfx('epic_fanfare');
             this.showToast(`一键领取 +${res.totalCrystalsGained} 💎`, 'epic');
             this.renderHub();
@@ -509,8 +993,81 @@ class AbyssApp {
         },
         onToggleAudio: this.toggleAudioMode,
         onBackToTitle: () => this.enterTitle(),
+        onOpenSettings: () => this.openSettings(() => {
+          this.modalLayer.innerHTML = '';
+          this.renderHub();
+        }),
+        store: {
+          onRedeem: (code) => void this.handleRedeem(code),
+          onBuyOnline: (pid, ch) => void this.handleBuyOnline(pid, ch),
+          onEquipCosmetic: (kind, id) => {
+            this.save = equipCosmetic(this.save, kind, id, this.wardrobeClass);
+            this.persist();
+            this.renderHub();
+          },
+          onWardrobeClass: (cid) => {
+            this.wardrobeClass = cid;
+            this.renderHub();
+          },
+          onClaimDaily: (double) => void this.claimDailySupply(double),
+        },
+        abyss: {
+          onToggleCovenant: (id) => {
+            const sel = this.save.covenant.selected;
+            const next = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id];
+            this.save = { ...this.save, covenant: { ...this.save.covenant, selected: next } };
+            this.persist();
+            this.renderHub();
+          },
+          onClearCovenants: () => {
+            this.save = { ...this.save, covenant: { ...this.save.covenant, selected: [] } };
+            this.persist();
+            this.renderHub();
+          },
+          onToggleWeekly: () => {
+            this.isWeeklySelected = !this.isWeeklySelected;
+            if (this.isWeeklySelected) this.isDailySelected = false;
+            this.renderHub();
+          },
+          onUpgradeCamp: (id) => {
+            const res = upgradeCampFacility(this.save, id);
+            if (!res.ok) {
+              this.showToast(res.error ?? '无法升级', 'warn');
+              return;
+            }
+            this.save = res.save;
+            this.persist();
+            this.audio.playSfx('forge_hammer');
+            this.showToast('营地设施升级完成', 'epic');
+            this.renderHub();
+          },
+          onSelectCodexCategory: (cat) => {
+            this.codexCategory = cat;
+            this.renderHub();
+          },
+        },
       },
     );
+  }
+
+  /** Covenants in force for the current run (weekly runs use the week's fixed pair). */
+  /** Max HP as combat will see it, so map, campfire and altar numbers match the fight. */
+  private runMaxHp(base: number): number {
+    return Math.round(base * (this.currentRoomModifier()?.playerHpMult ?? 1));
+  }
+
+  private runCovenantEffect() {
+    const camp = computeCampBonuses(this.save.camp);
+    return computeCovenantEffect(this.run?.covenants ?? [], camp.covenantRewardPct);
+  }
+
+  /** Room rule changes from the daily modifier and the run's covenants combined. */
+  private currentRoomModifier(): RoomModifier | undefined {
+    if (!this.run) return undefined;
+    const daily = this.run.isDaily ? this.currentDailyModifier().room : null;
+    const cov = (this.run.covenants ?? []).length ? this.runCovenantEffect().room : null;
+    if (!daily && !cov) return undefined;
+    return mergeModifiers(daily, cov);
   }
 
   // --------------------------------------------------------------------------
@@ -519,10 +1076,18 @@ class AbyssApp {
 
   private startNewRun(): void {
     const talents = computeTalentBonuses(this.save.talents);
-    const map = generateRunMap({
-      isDaily: this.isDailySelected,
-      dailyDate: this.isDailySelected ? getDailyDateString() : undefined,
-    });
+    const camp = computeCampBonuses(this.save.camp);
+    const weekKey = this.isWeeklySelected && !this.isDailySelected ? getIsoWeekKey() : null;
+    const map = weekKey
+      ? { ...generateRunMap({ seed: weeklySeed(weekKey) }), weekKey }
+      : generateRunMap({
+          isDaily: this.isDailySelected,
+          dailyDate: this.isDailySelected ? getDailyDateString() : undefined,
+        });
+    // Weekly runs use the week's covenants so every player faces the same rules;
+    // challenge runs and the daily seed keep their own rules plus any signed covenants.
+    const covenants: CovenantId[] = weekKey ? weeklyCovenants(weekKey) : [...this.save.covenant.selected];
+    const cov = computeCovenantEffect(covenants, camp.covenantRewardPct);
 
     this.save = {
       ...this.save,
@@ -531,21 +1096,25 @@ class AbyssApp {
         runsStarted: this.save.stats.runsStarted + 1,
       },
     };
-    saveGame(this.save);
+    this.persist();
 
     const potionMax = 3 + talents.potionMaxBonus;
     this.run = {
       map,
       classId: this.save.selectedClass,
-      difficultyId: this.save.selectedDifficulty,
-      isDaily: this.isDailySelected,
+      // The weekly race is always on normal so times compare.
+      difficultyId: weekKey ? 'normal' : this.save.selectedDifficulty,
+      isDaily: this.isDailySelected && !weekKey,
       hpRatio: 1,
       mpRatio: 1,
-      awakeningCharge: 35,
-      potions: { hp: potionMax, mp: potionMax },
-      potionMax,
-      rerollsLeft: 1 + talents.rerolls,
-      reviveCoins: EXTRACT_CONFIG.baseReviveCoins + talents.reviveCoins,
+      awakeningCharge: Math.min(100, 35 + camp.startAwakening),
+      potions: {
+        hp: Math.max(0, potionMax + camp.extraHpPotions + cov.potionDelta),
+        mp: Math.max(0, potionMax + camp.extraMpPotions + cov.potionDelta),
+      },
+      potionMax: potionMax + Math.max(camp.extraHpPotions, camp.extraMpPotions),
+      rerollsLeft: 1 + talents.rerolls + camp.extraRerolls,
+      reviveCoins: cov.noRevive ? 0 : EXTRACT_CONFIG.baseReviveCoins + talents.reviveCoins,
       gold: talents.startGold,
       crystalsEarned: 0,
       soulsEarned: 0,
@@ -562,13 +1131,39 @@ class AbyssApp {
       treasureGoblinsKilled: 0,
       maxCombo: 0,
       duosTriggered: 0,
+      adReviveUsed: cov.noRevive,
+      covenants,
+      shardsEarned: 0,
+      weekKey,
+      combatSeconds: 0,
+      killsByEnemy: {},
+      affixesSeen: [],
+      eventsResolved: 0,
     };
 
+    if (cov.heat > 0) {
+      this.showToast(
+        `${weekKey ? '本周契约' : '深渊契约'}生效：${covenants.map((id) => COVENANTS[id].name).join('、')} · 热度 🔥${cov.heat}`,
+        'epic',
+      );
+    }
+
+    this.startDraftsLeft = camp.startDrafts;
+    if (this.startDraftsLeft > 0) {
+      // Show the map behind the opening drafts so the player sees where the run starts.
+      this.enterMap();
+      this.openBoonDraft('start');
+      return;
+    }
     this.enterMap();
   }
 
+  private activeEquipped() {
+    return getActiveEquippedItems(this.save, this.run?.classId ?? this.save.selectedClass);
+  }
+
   private computeCurrentMods(): BoonCombatMods {
-    const equipped = getEquippedItems(this.save);
+    const equipped = this.activeEquipped();
     const mods = aggregateBoonMods({
       boonIds: this.run?.boonIds ?? [],
       duoIds: this.run?.duoIds ?? [],
@@ -581,15 +1176,17 @@ class AbyssApp {
   }
 
   private computeBuildBonuses(): PlayerBuildBonuses {
-    const equipped = getEquippedItems(this.save);
+    const equipped = this.activeEquipped();
     const eq = computeEquipmentBonuses(equipped);
     const tal = computeTalentBonuses(this.save.talents);
+    // Equipment crit rate / crit damage already reach combat through aggregateBoonMods
+    // (critRateBonus / critDmgBonus); adding them here as well counted them twice.
     return {
       flatAtk: eq.flatAtk + tal.atk,
       flatHp: eq.flatHp + tal.hp,
       flatMp: eq.flatMp + tal.mp,
-      critRate: eq.critRate + tal.critRate,
-      critDmg: eq.critDmg,
+      critRate: tal.critRate,
+      critDmg: 0,
       weaponEnhanceLevel: eq.weaponEnhanceLevel,
       potionMax: this.run?.potionMax ?? 3 + tal.potionMaxBonus,
     };
@@ -597,7 +1194,9 @@ class AbyssApp {
 
   private enterMap(): void {
     if (!this.run) return;
+    saveRunSnapshot(this.run);
     this.scene = 'map';
+    this.paused = false;
     this.world = null;
     this.hud = null;
     this.destroyCombatUi();
@@ -610,10 +1209,10 @@ class AbyssApp {
   private renderMap(): void {
     if (!this.run) return;
     const classDef = getClassDef(this.run.classId);
-    const equipped = getEquippedItems(this.save);
+    const equipped = this.activeEquipped();
     const mods = this.computeCurrentMods();
     const bonuses = this.computeBuildBonuses();
-    const maxHp = Math.round(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
+    const maxHp = this.runMaxHp(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
     const maxMp = Math.round(classDef.maxMp + (bonuses.flatMp ?? 0) + mods.maxMpBonus);
 
     mountMapScreen(
@@ -638,13 +1237,25 @@ class AbyssApp {
         equippedItems: equipped,
         mods,
         audioMode: this.audio.getMode(),
+        covenantNames: (this.run.covenants ?? []).map((id) => COVENANTS[id].name),
+        covenantHeat: this.runCovenantEffect().heat,
+        shardsEarned: this.run.shardsEarned ?? 0,
       },
       {
         onSelectNode: (nodeId) => this.handleSelectMapNode(nodeId),
         onToggleAudio: this.toggleAudioMode,
         onAbandonRun: () => {
-          this.showToast('已放弃本次深渊探索，返回艾尔文城镇', 'info');
-          this.enterHub();
+          const retained = this.retainedOnFailure();
+          mountConfirmModal(this.modalLayer, {
+            title: '放弃本次探索？',
+            body: `放弃后按失败结算：保留 ${retained.gold} 金币、${retained.crystals} 结晶，本局拾取的 ${this.run?.itemsLooted.length ?? 0} 件装备会丢失。`,
+            confirmLabel: '确认放弃',
+            cancelLabel: '继续探索',
+            onConfirm: () => this.abandonRun(),
+            onCancel: () => {
+              this.modalLayer.innerHTML = '';
+            },
+          });
         },
       },
     );
@@ -662,6 +1273,8 @@ class AbyssApp {
       this.openAltar();
     } else if (node.type === 'shop') {
       this.openShop();
+    } else if (node.type === 'event') {
+      this.openEvent(nodeId);
     } else {
       const roomMode =
         node.type === 'boss'
@@ -689,22 +1302,25 @@ class AbyssApp {
     const classDef = getClassDef(this.run.classId);
     const mods = this.computeCurrentMods();
     const bonuses = this.computeBuildBonuses();
-    const maxHp = Math.round(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
+    const maxHp = this.runMaxHp(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
     const maxMp = Math.round(classDef.maxMp + (bonuses.flatMp ?? 0) + mods.maxMpBonus);
 
+    const restHeal = 0.45 * this.runCovenantEffect().campHealMult + computeCampBonuses(this.save.camp).campRestBonus;
     mountCampfireModal(this.modalLayer, {
+      restHealPct: restHeal,
       hp: maxHp * this.run.hpRatio,
       maxHp,
       mp: maxMp * this.run.mpRatio,
       maxMp,
       onRest: () => {
         if (!this.run) return;
-        this.run.hpRatio = Math.min(1, this.run.hpRatio + 0.45);
+        const heal = restHeal;
+        this.run.hpRatio = Math.min(1, this.run.hpRatio + heal);
         this.run.mpRatio = Math.min(1, this.run.mpRatio + 0.55);
         this.run.potions.hp = Math.min(this.run.potionMax, this.run.potions.hp + 1);
         this.run.map = markNodeCleared(this.run.map);
         this.audio.playSfx('potion');
-        this.showToast('营地休整完成：恢复生命/魔力并补充 +1 生命药剂', 'boon');
+        this.showToast(`营地休整完成：恢复 ${Math.round(heal * 100)}% 生命、魔力并补充 +1 生命药剂`, 'boon');
         this.enterMap();
       },
       onTemper: () => {
@@ -726,7 +1342,7 @@ class AbyssApp {
     const classDef = getClassDef(this.run.classId);
     const mods = this.computeCurrentMods();
     const bonuses = this.computeBuildBonuses();
-    const maxHp = Math.round(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
+    const maxHp = this.runMaxHp(classDef.maxHp + (bonuses.flatHp ?? 0) + mods.maxHpBonus);
 
     mountAltarModal(this.modalLayer, {
       hp: maxHp * this.run.hpRatio,
@@ -758,12 +1374,68 @@ class AbyssApp {
     if (!this.run) return;
     this.scene = 'shop';
     this.syncViewportMode();
+    const discount = computeCampBonuses(this.save.camp).shopDiscount;
+    const noRevive = this.runCovenantEffect().noRevive;
     this.shopListings = generateShopInventory({
       act: this.run.map.currentAct,
       difficulty: this.run.difficultyId,
       classId: this.run.classId,
-    });
+    })
+      .filter((l) => !(noRevive && l.kind === 'revive_coin'))
+      .map((l) => (discount > 0 ? { ...l, goldCost: discountedPrice(l.goldCost, discount) } : l));
     this.renderShopModal();
+  }
+
+  private eventContext(): EventContext | null {
+    if (!this.run) return null;
+    return {
+      act: this.run.map.currentAct,
+      gold: this.run.gold,
+      hpRatio: this.run.hpRatio,
+      potions: { ...this.run.potions },
+      potionMax: this.run.potionMax,
+      shopDiscount: computeCampBonuses(this.save.camp).shopDiscount,
+      noRevive: this.runCovenantEffect().noRevive,
+    };
+  }
+
+  private openEvent(nodeId: string): void {
+    const ctx = this.eventContext();
+    if (!this.run || !ctx) return;
+    this.scene = 'shop';
+    this.syncViewportMode();
+    const eventId = pickEvent(this.run.map.seed, nodeId);
+    mountEventModal(this.modalLayer, {
+      view: describeEvent(eventId, ctx),
+      onChoose: (optionId) => {
+        const c = this.eventContext();
+        if (!this.run || !c) return;
+        const out = resolveEvent(eventId, optionId, c, this.run.map.seed, nodeId);
+        if (!out) return;
+        this.run = applyEventOutcome(this.run, out);
+        this.run.map = markNodeCleared(this.run.map);
+        if (optionId !== 'leave') this.run.eventsResolved = (this.run.eventsResolved ?? 0) + 1;
+        if (out.message && optionId !== 'leave') this.showToast(out.message, out.tone);
+        if (out.tone === 'epic') this.audio.playSfx('epic_fanfare');
+        else if (optionId !== 'leave') this.audio.playSfx('boon_pick');
+        if (out.followUp === 'equipment') {
+          const item = generateEquipmentDrop({
+            rarity: out.equipmentRarity,
+            act: this.run.map.currentAct,
+            classId: this.run.classId,
+          });
+          this.run.itemsLooted.push(item);
+          this.showToast(`获得遗物：${item.name}`, 'epic');
+        }
+        if (out.followUp === 'boon_draft') {
+          // Not saved until the draft is picked: a reload re-opens this event, and
+          // the seeded roll gives the same result, so nothing is lost or re-rolled.
+          this.openBoonDraft('event');
+        } else {
+          this.enterMap();
+        }
+      },
+    });
   }
 
   private renderShopModal(): void {
@@ -819,11 +1491,16 @@ class AbyssApp {
     layer: number;
     bgKey?: string;
     endlessDepth?: number;
+    seed?: number;
+    bossPair?: boolean;
   }): void {
     if (!this.run) return;
     this.scene = 'combat';
+    this.paused = false;
+    this.accumSec = 0;
     this.destroyCombatUi();
     this.modalLayer.innerHTML = '';
+    this.syncPlayerLook(this.run.classId);
 
     const mods = this.computeCurrentMods();
     const bonuses = this.computeBuildBonuses();
@@ -838,6 +1515,9 @@ class AbyssApp {
       endlessDepth: opts.endlessDepth ?? this.run.endlessDepth,
       bgKey: opts.bgKey,
       isDaily: this.run.isDaily,
+      seed: opts.seed,
+      bossPair: opts.bossPair,
+      modifier: this.run.challenge ? undefined : this.currentRoomModifier(),
       mods,
       playerBonuses: bonuses,
       initialHpRatio: this.run.hpRatio,
@@ -856,8 +1536,12 @@ class AbyssApp {
         onAwakeningCutIn: (_cls, moveName) => {
           this.hud?.triggerCutIn(moveName);
         },
+        onPlayerHurt: (heavy) => this.vibrate(heavy ? 40 : 18),
       },
     });
+    this.tutorial = this.save.tutorial.combatDone || this.run.challenge
+      ? null
+      : new TutorialTracker(this.touchLayoutActive());
 
     const classDef = getClassDef(this.run.classId);
     this.hud = new CombatHudView(this.uiLayer, classDef, {
@@ -869,10 +1553,9 @@ class AbyssApp {
         this.world?.usePotion(kind);
       },
       onToggleAudio: this.toggleAudioMode,
-      onBackToHub: () => {
-        this.enterHub();
-      },
+      onPause: () => this.openPauseMenu(),
       onToggleFullscreen: this.toggleFullscreen,
+      onSkipTutorial: () => this.finishTutorial(true),
     });
 
     this.touchControls = new TouchControlsView(this.touchDeck, classDef, {
@@ -904,12 +1587,33 @@ class AbyssApp {
       const diff = DIFFICULTIES[this.run.difficultyId] ?? DIFFICULTIES.normal;
       const tal = computeTalentBonuses(this.save.talents);
       const mult = this.run.extractionMult;
-      this.run.gold += Math.round(payload.goldEarned * diff.goldMult * (1 + tal.goldMult));
-      this.run.crystalsEarned += Math.round(
-        payload.crystalsEarned * diff.crystalMult * (1 + tal.crystalMult) * mult,
+      const daily = this.run.isDaily ? this.currentDailyModifier().rewards : null;
+      const cov = this.run.challenge ? null : this.runCovenantEffect();
+      this.run.gold += Math.round(
+        payload.goldEarned * diff.goldMult * (1 + tal.goldMult) * (daily?.goldMult ?? 1) * (cov?.goldMult ?? 1),
       );
-      this.run.soulsEarned += Math.round(payload.soulsEarned * mult);
+      this.run.crystalsEarned += Math.round(
+        payload.crystalsEarned * diff.crystalMult * (1 + tal.crystalMult) * mult * (daily?.crystalMult ?? 1) * (cov?.crystalMult ?? 1),
+      );
+      this.run.soulsEarned += Math.round(payload.soulsEarned * mult * (daily?.soulMult ?? 1) * (cov?.soulMult ?? 1));
       this.run.itemsLooted.push(...payload.itemsLooted);
+      if (cov && cov.bonusDropChance > 0 && Math.random() < cov.bonusDropChance) {
+        const bonus = generateEquipmentDrop({ act: payload.act, classId: this.run.classId });
+        this.run.itemsLooted.push(bonus);
+        this.showToast(`契约馈赠：额外获得 ${bonus.name}`, 'epic');
+      }
+      // Shards: bosses and affix elites. Codex: what was met this room.
+      let shards = this.world.affixKills * SHARDS_PER_AFFIX_ELITE;
+      if (payload.roomMode === 'boss') shards += SHARDS_PER_BOSS[payload.act] ?? 3;
+      this.run.shardsEarned = (this.run.shardsEarned ?? 0) + shards;
+      this.run.affixKills = (this.run.affixKills ?? 0) + this.world.affixKills;
+      const seen = new Set(this.run.affixesSeen ?? []);
+      for (const a of this.world.affixesDefeated) seen.add(a);
+      this.run.affixesSeen = [...seen];
+      const kbe = { ...(this.run.killsByEnemy ?? {}) };
+      for (const [id, n] of Object.entries(this.world.killsByEnemy)) kbe[id] = (kbe[id] ?? 0) + (n ?? 0);
+      this.run.killsByEnemy = kbe;
+      this.run.combatSeconds = (this.run.combatSeconds ?? 0) + payload.clearTimeSec;
       this.run.kills += payload.kills;
       this.run.elitesKilled += payload.elitesKilled;
       this.run.maxCombo = Math.max(this.run.maxCombo, payload.maxCombo);
@@ -923,11 +1627,29 @@ class AbyssApp {
   private handleRoomCleared(payload: CombatRoomClearPayload, isBoss: boolean): void {
     if (!this.run) return;
     this.syncRunFromWorld(payload);
+    if (isBoss) this.vibrate([30, 40, 60]);
+
+    if (this.run.challenge) {
+      if (isBoss) this.run.bossesKilled += 1;
+      this.handleChallengeStageCleared();
+      return;
+    }
+
+    if (this.world?.roomMode === 'endless_abyss') {
+      // Endless floors have no star-map node to return to: pick a boon, then the
+      // extract / descend decision again. (Previously this returned to an empty map.)
+      this.openBoonDraft('endless');
+      return;
+    }
 
     if (isBoss) {
       this.run.bossesKilled += 1;
       if (this.run.endlessDepth === 0) {
         this.run.map = markNodeCleared(this.run.map);
+        if (this.run.map.currentAct >= this.run.map.acts && this.run.weeklySeconds == null) {
+          this.run.weeklySeconds = this.run.combatSeconds ?? 0;
+          this.run.fullClear = true;
+        }
       }
       this.openExtractDecision();
     } else {
@@ -940,7 +1662,7 @@ class AbyssApp {
   // Boon Draft, Extract Decision, Victory Cards & Game Over
   // --------------------------------------------------------------------------
 
-  private openBoonDraft(origin: 'combat' | 'altar', excludeIds: string[] = []): void {
+  private openBoonDraft(origin: BoonOrigin, excludeIds: string[] = []): void {
     if (!this.run) return;
     this.scene = 'boon_draft';
     this.resetAllInputs();
@@ -960,7 +1682,7 @@ class AbyssApp {
   private renderBoonDraft(): void {
     if (!this.run) return;
     if (this.draftOptions.length === 0) {
-      this.enterMap();
+      this.afterBoonDraft();
       return;
     }
 
@@ -994,7 +1716,179 @@ class AbyssApp {
       this.showToast(`获得元素祝福：【${opt.name}】`, 'boon');
     }
     this.audio.playSfx('boon_pick');
-    this.enterMap();
+    this.afterBoonDraft();
+  }
+
+  private afterBoonDraft(): void {
+    if (this.boonOrigin === 'start') {
+      this.startDraftsLeft -= 1;
+      if (this.startDraftsLeft > 0) {
+        this.openBoonDraft('start');
+        return;
+      }
+      this.enterMap();
+      return;
+    }
+    if (this.boonOrigin === 'endless') this.openExtractDecision();
+    else if (this.boonOrigin === 'challenge') this.startChallengeStage();
+    else this.enterMap();
+  }
+
+  // --------------------------------------------------------------------------
+  // Challenge modes (Boss Rush / Time Trial)
+  // --------------------------------------------------------------------------
+
+  private currentDailyModifier() {
+    return getDailyModifier(this.run?.map.dailyDate ?? getDailyDateString());
+  }
+
+  private startChallenge(kind: ChallengeKind): void {
+    this.confirmDiscardPendingRun(() => {
+      clearRunSnapshot();
+      const talents = computeTalentBonuses(this.save.talents);
+      const potionMax = 3 + talents.potionMaxBonus;
+      this.save = {
+        ...this.save,
+        stats: { ...this.save.stats, runsStarted: this.save.stats.runsStarted + 1 },
+      };
+      this.persist();
+      this.run = {
+        map: generateRunMap({ seed: 1 }),
+        classId: this.save.selectedClass,
+        // Fixed difficulty so best times compare fairly between players.
+        difficultyId: 'normal',
+        isDaily: false,
+        hpRatio: 1,
+        mpRatio: 1,
+        awakeningCharge: 35,
+        potions: { hp: potionMax, mp: potionMax },
+        potionMax,
+        rerollsLeft: 1 + talents.rerolls,
+        // No revives in challenges: times and clears stay comparable.
+        reviveCoins: 0,
+        adReviveUsed: true,
+        gold: 0,
+        crystalsEarned: 0,
+        soulsEarned: 0,
+        itemsLooted: [],
+        boonIds: [],
+        duoIds: [],
+        campBonusAtkPct: 0,
+        endlessDepth: 0,
+        extractionMult: 1,
+        kills: 0,
+        elitesKilled: 0,
+        bossesKilled: 0,
+        pillarsCleared: 0,
+        treasureGoblinsKilled: 0,
+        maxCombo: 0,
+        duosTriggered: 0,
+        challenge: createChallengeRun(kind),
+      };
+      if (CHALLENGES[kind].boonAtStart) {
+        this.openBoonDraft('challenge');
+        return;
+      }
+      this.startChallengeStage();
+    });
+  }
+
+  private startChallengeStage(): void {
+    const ch = this.run?.challenge;
+    if (!this.run || !ch) return;
+    const plan = getStagePlan(ch);
+    if (!plan) {
+      this.finishChallenge();
+      return;
+    }
+    const def = CHALLENGES[ch.kind];
+    this.startCombatRoom({
+      roomMode: plan.roomMode,
+      act: plan.act,
+      layer: plan.layer,
+      bgKey: plan.bgKey,
+      seed: plan.seed,
+      bossPair: plan.bossPair,
+    });
+    this.showToast(`${def.name} · 第 ${ch.stage + 1}/${ch.stages} 关`, 'epic');
+  }
+
+  private handleChallengeStageCleared(): void {
+    const ch = this.run?.challenge;
+    if (!this.run || !ch || !this.world) return;
+    const def = CHALLENGES[ch.kind];
+    const res = advanceChallenge(ch, this.world.runTime);
+    this.run.challenge = res.state;
+    if (res.finished) {
+      this.finishChallenge();
+      return;
+    }
+    if (def.healBetween > 0) {
+      this.run.hpRatio = Math.min(1, this.run.hpRatio + def.healBetween);
+      // MP refills between bosses: the caster's mana shield shouldn't start the next fight empty.
+      this.run.mpRatio = 1;
+    }
+    this.showToast(`第 ${ch.stage + 1} 关完成 · 累计 ${formatSeconds(res.state.elapsed)}`, 'boon');
+    if (def.boonBetween) this.openBoonDraft('challenge');
+    else this.startChallengeStage();
+  }
+
+  private finishChallenge(): void {
+    const run = this.run;
+    const ch = run?.challenge;
+    if (!run || !ch) return;
+    const classId = run.classId;
+    const kind = ch.kind;
+    const seconds = ch.elapsed;
+    this.scene = 'victory_cards';
+    this.resetAllInputs();
+    this.syncViewportMode();
+    this.commitRunToSave(true);
+    const applied = applyChallengeResult(this.save, kind, classId, seconds, getDailyDateString());
+    this.save = evaluateAchievements(applied.save).save;
+    this.persist();
+    this.audio.playSfx('epic_fanfare');
+    mountChallengeResultModal(this.modalLayer, {
+      result: applied.result,
+      def: CHALLENGES[kind],
+      className: getClassDef(classId).name,
+      onDone: () => this.enterHub(),
+      onRetry: () => this.startChallenge(kind),
+    });
+  }
+
+  private challengeHudText(): string | null {
+    const ch = this.run?.challenge;
+    if (!ch || !this.world) return null;
+    const total = ch.elapsed + this.world.runTime;
+    return `${CHALLENGES[ch.kind].icon} ${ch.stage + 1}/${ch.stages} · ${formatSeconds(total)}`;
+  }
+
+  // --------------------------------------------------------------------------
+  // First-run tutorial & haptics
+  // --------------------------------------------------------------------------
+
+  private touchLayoutActive(): boolean {
+    return this.stageShell.classList.contains('touch-active');
+  }
+
+  private finishTutorial(skipped: boolean): void {
+    this.tutorial = null;
+    this.hud?.setTutorial(null);
+    if (this.save.tutorial.combatDone) return;
+    this.save = { ...this.save, tutorial: { combatDone: true } };
+    this.persist();
+    if (!skipped) this.showToast('引导完成！祝你在深渊里好运', 'boon');
+  }
+
+  private vibrate(pattern: number | number[]): void {
+    if (!this.save.settings.haptics) return;
+    if (!this.touchLayoutActive()) return;
+    try {
+      navigator.vibrate?.(pattern);
+    } catch {
+      /* unsupported */
+    }
   }
 
   private openExtractDecision(): void {
@@ -1002,8 +1896,11 @@ class AbyssApp {
     this.scene = 'extract_decision';
     this.resetAllInputs();
     this.syncViewportMode();
-    const nextMult =
-      this.run.extractionMult * EXTRACT_CONFIG.descendMultiplier;
+    // Capped so deep endless runs can't overflow the economy.
+    const nextMult = Math.min(
+      EXTRACT_CONFIG.maxMultiplier,
+      this.run.extractionMult * EXTRACT_CONFIG.descendMultiplier,
+    );
 
     mountExtractDecisionModal(this.modalLayer, {
       act: this.run.map.currentAct,
@@ -1137,8 +2034,17 @@ class AbyssApp {
     this.resetAllInputs();
     this.syncViewportMode();
     this.gameOverReason = reason;
-    const goldRetained = Math.round(this.run.gold * 0.45);
-    const crystalsRetained = Math.round(this.run.crystalsEarned * 0.5 + 4);
+    // A refresh on this screen must not roll back to the pre-room snapshot.
+    clearRunSnapshot();
+    const { gold: goldRetained, crystals: crystalsRetained } = this.retainedOnFailure();
+    const swMode = this.rewardedMode();
+    const secondWind =
+      !this.run.adReviveUsed && swMode !== 'none'
+        ? {
+            label: swMode === 'free' ? '💪 再战一次（支持者特权）' : '📺 看广告再战一次（半血复活）',
+            onClick: () => void this.useSecondWind(),
+          }
+        : null;
 
     mountGameOverModal(this.modalLayer, {
       reason: this.gameOverReason,
@@ -1146,6 +2052,7 @@ class AbyssApp {
       goldRetained,
       crystalsRetained,
       itemsLostCount: this.run.itemsLooted.length,
+      secondWind,
       onRevive: () => {
         if (!this.run || !this.world || this.run.reviveCoins <= 0) return;
         this.run.reviveCoins -= 1;
@@ -1167,6 +2074,23 @@ class AbyssApp {
     });
   }
 
+  private async useSecondWind(): Promise<void> {
+    if (!this.run || !this.world || this.run.adReviveUsed) return;
+    const ok = await this.earnReward('second_wind');
+    if (!ok || !this.run || !this.world || this.scene !== 'gameover') {
+      if (this.scene === 'gameover') this.handleGameOver(this.gameOverReason);
+      return;
+    }
+    this.run.adReviveUsed = true;
+    this.world.revivePlayer();
+    // Second wind is weaker than a revive coin: half HP.
+    this.world.player.hp = Math.max(1, Math.round(this.world.player.maxHp * 0.5));
+    this.scene = 'combat';
+    this.modalLayer.innerHTML = '';
+    this.syncViewportMode();
+    this.showToast('再战一次！生命恢复一半', 'epic');
+  }
+
   private commitRunToSave(cleared: boolean): void {
     if (!this.run) return;
     const dailyDate =
@@ -1178,7 +2102,7 @@ class AbyssApp {
         ? 35
         : 0;
 
-    let updated = applyRunResultsToSave(this.save, {
+    const detailed = applyRunResultsToSaveDetailed(this.save, {
       goldGained: this.run.gold,
       crystalsGained: this.run.crystalsEarned + dailyBonusCrystals,
       soulsGained: this.run.soulsEarned,
@@ -1192,19 +2116,75 @@ class AbyssApp {
       duosTriggered: this.run.duosTriggered,
       highestCombo: this.run.maxCombo,
       endlessDepth: this.run.endlessDepth,
-      cleared,
+      // Challenge clears are tracked separately and don't count as map clears.
+      cleared: cleared && !this.run.challenge,
       dailyClearedDate: dailyDate ?? null,
     });
 
-    const evalRes = evaluateAchievements(updated);
-    updated = evalRes.save;
-    this.save = updated;
-    saveGame(this.save);
+    // Round-3 progression: shards, codex, covenant heat, weekly board.
+    const run = this.run;
+    let next = detailed.save;
+    const notes: Array<[string, 'info' | 'boon' | 'epic']> = [];
+    const heat = run.challenge ? 0 : this.runCovenantEffect().heat;
+    // Beating the act-3 boss counts even if the player later dies in the endless abyss.
+    const fullClear = !run.challenge && Boolean(run.fullClear);
+    const clearShards = fullClear ? covenantClearShards(heat) : 0;
+    const shards = (run.shardsEarned ?? 0) + clearShards;
+    next = {
+      ...next,
+      abyssShards: next.abyssShards + shards,
+      stats: {
+        ...next.stats,
+        eventsResolved: next.stats.eventsResolved + (run.eventsResolved ?? 0),
+        affixElitesKilled: next.stats.affixElitesKilled + (run.affixKills ?? 0),
+        bestCovenantHeat:
+          fullClear && !run.weekKey ? Math.max(next.stats.bestCovenantHeat, heat) : next.stats.bestCovenantHeat,
+      },
+      covenant:
+        fullClear && !run.weekKey
+          ? { ...next.covenant, bestHeatCleared: Math.max(next.covenant.bestHeatCleared, heat) }
+          : next.covenant,
+    };
+    if (shards > 0) notes.push([`本局获得 ${shards} 个深渊残片${clearShards ? `（含契约通关 ${clearShards}）` : ''}`, 'boon']);
+    const codex = mergeCodex(next, {
+      killsByEnemy: run.killsByEnemy,
+      affixes: run.affixesSeen,
+      itemTemplateIds: run.itemsLooted.map((it) => it.templateId),
+      boonIds: [...run.boonIds, ...run.duoIds],
+    });
+    next = codex.save;
+    for (const g of codex.granted) notes.push([`图鉴里程碑「${g.label}」：+${g.crystals} 💎 +${g.shards} 残片`, 'epic']);
+    if (fullClear && run.weekKey && run.weeklySeconds != null) {
+      const w = applyWeeklyResult(next, run.weekKey, {
+        seconds: Math.round(run.weeklySeconds * 10) / 10,
+        classId: run.classId,
+        date: getDailyDateString(),
+      });
+      next = w.save;
+      notes.push([
+        `每周挑战用时 ${formatSeconds(run.weeklySeconds)}，本机周榜第 ${w.rank || '-'} 名${w.newBest ? '（新纪录）' : ''}${w.crystals ? ` · 本周首通 +${w.crystals} 💎` : ''}`,
+        'epic',
+      ]);
+    }
+
+    const evalRes = evaluateAchievements(next);
+    this.save = evalRes.save;
+    this.persist();
+    clearRunSnapshot();
+    this.run = null;
+    for (const [msg, tone] of notes) this.showToast(msg, tone);
+
+    if (detailed.overflowCount > 0) {
+      this.showToast(
+        `仓库已满，${detailed.overflowCount} 件低品质装备已自动分解为 +${detailed.overflowSouls} 深渊之魂`,
+        'info',
+      );
+    }
 
     if (dailyBonusCrystals > 0) {
       this.showToast(`每日深渊首通成功！额外获得 +${dailyBonusCrystals} 💎`, 'epic');
     } else if (cleared) {
-      this.showToast('凯旋归来！所有战利品已存入艾尔文仓库', 'epic');
+      this.showToast('凯旋归来！所有战利品已存入营地仓库', 'epic');
     }
   }
 
@@ -1219,6 +2199,17 @@ class AbyssApp {
     window.addEventListener('pointerdown', unlockOnce, { passive: true });
     window.addEventListener('keydown', (e) => {
       this.audio.unlock();
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      if (e.code === 'Escape' || e.code === 'KeyP') {
+        if (this.scene === 'combat' && this.world) {
+          if (this.paused) this.resumeFromPause();
+          else this.openPauseMenu();
+        }
+        return;
+      }
+      if (this.paused) return;
 
       if (this.scene === 'boon_draft') {
         if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
