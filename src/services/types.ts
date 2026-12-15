@@ -8,6 +8,7 @@
  */
 import type { ClassId, SaveData } from '../types.ts';
 import type { RedeemOutcome } from '../monetization/redeem-service.ts';
+import type { ErrorEntry } from '../platform/diagnostics.ts';
 
 export type ServiceMode = 'offline' | 'online';
 
@@ -71,12 +72,22 @@ export interface RedeemGateway {
   redeem(save: SaveData, code: string): Promise<RedeemOutcome>;
 }
 
+/**
+ * Where game errors go besides the on-device log. The single-player build keeps them local
+ * (players copy the report from Settings); an online build can upload them here.
+ */
+export interface DiagnosticsService {
+  readonly remote: boolean;
+  report(entry: ErrorEntry): Promise<void>;
+}
+
 export interface GameServices {
   readonly mode: ServiceMode;
   account: AccountService;
   leaderboard: LeaderboardService;
   saveSync: SaveSyncService;
   redeem: RedeemGateway;
+  diagnostics: DiagnosticsService;
 }
 
 export function boardOrder(board: BoardId): 'asc' | 'desc' {

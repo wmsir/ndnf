@@ -9,6 +9,8 @@
  *   mobile            — phone-sized landscape window with touch emulation and the touch layout
  *   restore           — wipes the WebView's localStorage first and checks the save comes back
  *                       from the app's own save files
+ *   practical         — settings tabs, key rebinding, FPS counter, run history, a simulated
+ *                       controller (move + pause + menu navigation) and the error log
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -153,6 +155,147 @@ function attach(win, { outDir, userData }) {
     await shot('4-combat');
   }
 
+  async function runPractical() {
+    await shot('1-title');
+    const hint = await js('(document.querySelector(".title-hint, .title-screen") || document.body).textContent');
+    step('title-hint', { hasPad: /手柄/.test(hint) });
+
+    // Settings: every tab opens
+    if (!(await click('#title-settings-btn'))) fail('title: no settings button');
+    if (!(await waitFor('document.querySelector(\'[data-modal="settings"]\')'))) fail('settings did not open');
+    for (const tab of ['general', 'display', 'controls', 'save', 'help']) {
+      if (!(await click(`[data-settings-tab="${tab}"]`))) fail(`settings tab ${tab} missing`);
+      await sleep(250);
+      const active = await js(`document.querySelector('[data-settings-tab="${tab}"]').classList.contains('active')`);
+      if (!active) fail(`settings tab ${tab} not active after click`);
+      await shot(`2-settings-${tab}`);
+    }
+    step('settings-tabs', { ok: true });
+
+    // Rebind attack's first key to H through the real capture flow
+    await click('[data-settings-tab="controls"]');
+    await sleep(200);
+    await click('[data-bind-action="attack"][data-bind-slot="0"]');
+    await sleep(200);
+    const listening = await js('Boolean(document.querySelector(".bind-key.is-listening"))');
+    await key('H');
+    await sleep(300);
+    const attackKeys = await js('JSON.stringify(window.__ABYSS_DEBUG__.save.settings.keyBindings.attack)');
+    step('rebind', { listening, attackKeys });
+    if (!listening) fail('bind key did not enter listening state');
+    if (!String(attackKeys).includes('KeyH')) fail(`rebind failed: ${attackKeys}`);
+    await shot('3-rebound');
+    await click('#settings-bind-reset');
+    await sleep(200);
+    const resetKeys = await js('JSON.stringify(window.__ABYSS_DEBUG__.save.settings.keyBindings.attack)');
+    step('rebind-reset', { resetKeys });
+    if (!String(resetKeys).includes('KeyJ')) fail('reset did not restore KeyJ');
+
+    // Display: FPS counter + reduced shake
+    await click('[data-settings-tab="display"]');
+    await sleep(200);
+    await click('#settings-fps');
+    await sleep(200);
+    await click('[data-shake="0.5"]');
+    await sleep(200);
+    const shakeSaved = await js('window.__ABYSS_DEBUG__.save.settings.shake');
+    await click('#settings-close');
+    await sleep(1300);
+    const fpsText = await js('(() => { const el = document.querySelector(".fps-counter"); return el && !el.classList.contains("ui-hidden") && getComputedStyle(el).display !== "none" ? el.textContent : ""; })()');
+    step('display', { fpsText, shakeSaved });
+    if (!/\d/.test(String(fpsText))) fail('FPS counter not shown');
+    if (shakeSaved !== 0.5) fail('shake setting not saved');
+
+    // Run history (empty on a fresh save, must still render)
+    if (!(await click('#title-history-btn'))) fail('title: no history button');
+    if (!(await waitFor('document.querySelector(\'[data-modal="history"]\')'))) fail('history did not open');
+    await sleep(500);
+    await shot('4-history');
+    await click('[data-modal="history"] [data-back]');
+    await sleep(300);
+    step('history', { closed: await js('!document.querySelector(\'[data-modal="history"]\')') });
+
+    // Simulated controller: stick right moves the player, Start pauses, B resumes
+    await js(`(() => {
+      const pad = { id: 'Smoke Pad (STANDARD GAMEPAD)', index: 0, connected: true, mapping: 'standard',
+        axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
+      window.__smokePad = pad;
+      navigator.getGamepads = () => [pad];
+    })()`);
+    const press = async (i, ms = 120) => {
+      await js(`window.__smokePad.buttons[${i}] = { pressed: true, value: 1 }`);
+      await sleep(ms);
+      await js(`window.__smokePad.buttons[${i}] = { pressed: false, value: 0 }`);
+      await sleep(150);
+    };
+    if (await js('Boolean(document.querySelector("#title-resume-btn"))')) {
+      // An earlier smoke mode left a run in progress: resume it instead.
+      await click('#title-resume-btn');
+      for (let i = 0; i < 30 && (await scene()) !== 'combat'; i++) {
+        await sleep(400);
+        if (await click('[data-modal="boon-draft"] .boon-card')) continue;
+        if (await click('[data-modal="event"] [data-event-option="leave"]')) continue;
+        if ((await scene()) === 'map') await click('[data-node-id]:not([disabled])');
+      }
+      step('resumed-run', { scene: await scene() });
+      await sleep(1500);
+    } else {
+      await toCombat();
+    }
+    const px = () => js('window.__ABYSS_DEBUG__.snapshot && window.__ABYSS_DEBUG__.snapshot.player ? window.__ABYSS_DEBUG__.snapshot.player.x : null');
+    const before = await px();
+    await js('window.__smokePad.axes[0] = 1');
+    await sleep(800);
+    await js('window.__smokePad.axes[0] = 0');
+    const after = await px();
+    step('pad-move', { before, after });
+    if (!(after > before)) fail(`controller stick did not move the player (${before} -> ${after})`);
+    const tags = await js('Array.from(document.querySelectorAll(".skill-key-tag")).map((e) => e.textContent).join(",")');
+    step('hud-key-tags', { tags });
+    await shot('5-combat-pad');
+    await press(9); // Start
+    await sleep(300);
+    const paused = await js('Boolean(document.querySelector(\'[data-modal="pause"]\'))');
+    const focused = await js('(document.querySelector(".pad-focus") || {}).id || ""');
+    await shot('6-pad-pause');
+    await press(1); // B = back/resume
+    await sleep(300);
+    const resumed = await js('!document.querySelector(\'[data-modal="pause"]\')');
+    step('pad-pause', { paused, focused, resumed });
+    if (!paused) fail('Start did not pause');
+    if (!resumed) fail('B did not resume');
+
+    // Error log: a caught page error is recorded, the game keeps running
+    await js('setTimeout(() => { throw new Error("smoke-test error") }, 0)');
+    await sleep(600);
+    const log = await js('localStorage.getItem("abyss_covenant_v1:errors")');
+    const stillCombat = await scene();
+    step('error-log', { logged: String(log || '').includes('smoke-test error'), scene: stillCombat });
+    if (!String(log || '').includes('smoke-test error')) fail('error not recorded');
+    if (stillCombat !== 'combat') fail('game left combat after a page error');
+    // That error was thrown on purpose; drop it from the console error list.
+    report.consoleErrors = report.consoleErrors.filter((m) => !m.includes('smoke-test error'));
+    await shot('7-after-error');
+
+    // Abandon from the pause menu: the run must land in the history list
+    await key('Escape');
+    await sleep(300);
+    await click('#pause-abandon');
+    await sleep(200);
+    await click('#pause-abandon-yes');
+    await sleep(800);
+    const records = await js('window.__ABYSS_DEBUG__.save.history.map((r) => r.result).join(",")');
+    step('history-record', { records, scene: await scene() });
+    if (!String(records).includes('abandon')) fail(`abandoned run not in history: ${records}`);
+    const opener = (await js('Boolean(document.querySelector("#hub-history-btn"))')) ? '#hub-history-btn' : '#title-history-btn';
+    await click(opener);
+    await sleep(600);
+    const rows = await js('document.querySelectorAll(\'[data-modal="history"] tbody tr\').length');
+    step('history-rows', { rows });
+    if (!(rows >= 1)) fail('history table has no rows');
+    await shot('8-history-filled');
+  }
+
   async function runRestore() {
     const before = await js('window.__ABYSS_DEBUG__.save.stats.runsStarted');
     const local = await js('localStorage.getItem("abyss_covenant_v1") ? "present" : "missing"');
@@ -180,6 +323,7 @@ function attach(win, { outDir, userData }) {
       await sleep(600);
       if (mode === 'mobile') await runMobile();
       else if (mode === 'restore') await runRestore();
+      else if (mode === 'practical') await runPractical();
       else await runDesktop();
     } catch (err) {
       fail(String(err && err.stack ? err.stack : err));

@@ -72,6 +72,24 @@ export class CombatHudView {
     this.renderShell();
   }
 
+  /**
+   * Shows the keys the player actually uses (custom bindings or controller buttons) on the
+   * skill and potion slots and in the bottom hint. Touch layouts hide these tags anyway.
+   */
+  setControlLabels(labels: { skills: string[]; hp: string; mp: string; hint: string }): void {
+    this.root.querySelectorAll<HTMLElement>('[data-skill-key] .skill-key-tag').forEach((tag, i) => {
+      if (labels.skills[i] !== undefined) tag.textContent = labels.skills[i];
+    });
+    const hpTag = this.root.querySelector<HTMLElement>('#hud-pot-hp .skill-key-tag');
+    if (hpTag) hpTag.textContent = labels.hp;
+    const mpTag = this.root.querySelector<HTMLElement>('#hud-pot-mp .skill-key-tag');
+    if (mpTag) mpTag.textContent = labels.mp;
+    this.root.querySelector('#hud-pot-hp')?.setAttribute('title', `使用生命药水 [${labels.hp}]`);
+    this.root.querySelector('#hud-pot-mp')?.setAttribute('title', `使用魔力药水 [${labels.mp}]`);
+    const hint = this.root.querySelector<HTMLElement>('.hud-kb-hint');
+    if (hint) hint.textContent = labels.hint;
+  }
+
   setClassDef(classDef: ClassDef): void {
     this.classDef = classDef;
     this.lastSkillHtmlSig = '';

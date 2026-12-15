@@ -38,6 +38,9 @@ export const MAX_VFX_EVENTS = 64;
 // Persistence & Progression Constants
 // ----------------------------------------------------------------------------
 
+/** Shown on the title screen and in error reports; keep in step with package.json. */
+export const GAME_VERSION = '1.2.0';
+
 export const SAVE_STORAGE_KEY = 'abyss_covenant_v1';
 export const SAVE_VERSION = 2;
 export const MAX_INVENTORY_SIZE = 60;

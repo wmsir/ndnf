@@ -317,10 +317,50 @@ export interface SaveStats {
 
 export type QualitySetting = 'auto' | 'high' | 'low';
 
+/** Damage numbers: everything, only crits and damage taken, or none. */
+export type DamageNumberMode = 'all' | 'important' | 'off';
+
 export interface SaveSettings {
   quality: QualitySetting;
   /** Vibration feedback on touch devices (hits taken, boss kills) */
   haptics: boolean;
+  /** Camera shake strength: 0 off, 0.5 reduced, 1 full */
+  shake: number;
+  damageNumbers: DamageNumberMode;
+  /** Red edge flash on hits and the low-HP pulse */
+  flashes: boolean;
+  /** Small frame-rate counter in the corner */
+  showFps: boolean;
+  /** Game controller support */
+  gamepad: boolean;
+  /** Keyboard bindings (see input/bindings.ts) */
+  keyBindings: Record<string, string[]>;
+}
+
+export type RunMode = 'normal' | 'daily' | 'weekly' | 'boss_rush' | 'time_trial';
+export type RunResult = 'clear' | 'extract' | 'fail' | 'abandon';
+
+/** One finished run, newest first in SaveData.history (capped, see systems/run-history.ts). */
+export interface RunRecord {
+  /** Finish time, ISO 8601 */
+  at: string;
+  classId: ClassId;
+  mode: RunMode;
+  difficultyId: DifficultyId;
+  result: RunResult;
+  /** Furthest act reached (1..3) */
+  act: number;
+  endlessDepth: number;
+  kills: number;
+  bossesKilled: number;
+  maxCombo: number;
+  gold: number;
+  crystals: number;
+  /** Total combat seconds */
+  seconds: number;
+  /** Covenant heat signed for the run */
+  heat: number;
+  boons: number;
 }
 
 /** Combat rule tweaks applied to one room (daily-challenge modifiers). */
@@ -450,6 +490,8 @@ export interface SaveData {
   camp: Record<CampFacilityId, number>;
   codex: CodexSave;
   weekly: WeeklySave;
+  /** Recent finished runs, newest first */
+  history: RunRecord[];
 }
 
 /** In-progress run, persisted between rooms so a refresh/crash can resume from the map. */

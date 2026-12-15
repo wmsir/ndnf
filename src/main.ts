@@ -66,6 +66,29 @@ import { getOnlinePaymentProviders, PAYMENT_PROVIDERS } from './monetization/pay
 import { createAdProvider, type RewardedPlacement } from './monetization/ads.ts';
 import { monetizationConfig } from './monetization/config.ts';
 import { FpsSampler, LOW_QUALITY_SCALE, renderQuality, setLowQuality } from './render/quality.ts';
+import {
+  actionForCode,
+  bindingLabel,
+  createDefaultBindings,
+  keyboardHint,
+  keyLabel,
+  rebindKey,
+  unbindKey,
+  type BindAction,
+  type KeyBindings,
+} from './input/bindings.ts';
+import { GamepadTracker, PAD_HINT, padCombatAction, padCombatInput, type PadFrame, type RawPad } from './input/gamepad.ts';
+import { activateFocus, clearFocus, moveFocus } from './ui/focus-nav.ts';
+import { appendRunRecord, buildRunRecord } from './systems/run-history.ts';
+import type { RunResult } from './types.ts';
+import { mountHistoryModal } from './ui/history-ui.ts';
+import { clearErrors, formatErrorReport, loadErrors, recordError } from './platform/diagnostics.ts';
+import { setDisplayOptions } from './render/renderer.ts';
+import { BIND_ACTIONS } from './input/bindings.ts';
+
+const BIND_LABELS = Object.fromEntries(BIND_ACTIONS.map((a) => [a.id, a.label])) as Record<BindAction, string>;
+import { stopKeyCapture, type SettingsTab } from './ui/settings-ui.ts';
+import { getBrowserStorage as getStorageForDiagnostics } from './systems/meta-save.ts';
 import { mountConfirmModal, mountPauseModal, mountSettingsModal } from './ui/settings-ui.ts';
 import type { StoreView } from './ui/store-ui.ts';
 import {
@@ -196,6 +219,29 @@ class AbyssApp {
     attack: false,
     dash: false,
   };
+  private padInput: InputState = {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    jump: false,
+    attack: false,
+    dash: false,
+  };
+  private readonly gamepad = new GamepadTracker();
+  private padName: string | null = null;
+  /** Last input device the player used, for button prompts */
+  private lastDevice: 'keyboard' | 'pad' = 'keyboard';
+  private settingsTab: SettingsTab = 'general';
+  private bindListening: { action: BindAction; slot: number } | null = null;
+  private bindMessage: string | null = null;
+  private fpsEl: HTMLElement | null = null;
+  private fpsFrames = 0;
+  private fpsTime = 0;
+  /** Game-loop errors in a row; a crash dialog shows instead of a frozen screen */
+  private loopErrors = 0;
+  private crashShown = false;
+  private errorToastShown = false;
   private lastFrameMs = 0;
   private accumSec = 0;
 
@@ -243,17 +289,20 @@ class AbyssApp {
     this.touchDeck = this.appRoot.querySelector<HTMLElement>('#touch-deck')!;
     this.modalLayer = this.appRoot.querySelector<HTMLElement>('#modal-layer')!;
     this.toastStack = this.appRoot.querySelector<HTMLElement>('#toast-stack')!;
+    this.fpsEl = document.createElement('div');
+    this.fpsEl.className = 'fps-counter ui-hidden';
+    this.appRoot.querySelector('.stage-viewport')?.appendChild(this.fpsEl);
   }
 
   private getEffectiveInput(): InputState {
     return {
-      left: this.keyInput.left || this.touchInput.left,
-      right: this.keyInput.right || this.touchInput.right,
-      up: this.keyInput.up || this.touchInput.up,
-      down: this.keyInput.down || this.touchInput.down,
-      jump: this.keyInput.jump || this.touchInput.jump,
-      attack: this.keyInput.attack || this.touchInput.attack,
-      dash: this.keyInput.dash || this.touchInput.dash,
+      left: this.keyInput.left || this.touchInput.left || this.padInput.left,
+      right: this.keyInput.right || this.touchInput.right || this.padInput.right,
+      up: this.keyInput.up || this.touchInput.up || this.padInput.up,
+      down: this.keyInput.down || this.touchInput.down || this.padInput.down,
+      jump: this.keyInput.jump || this.touchInput.jump || this.padInput.jump,
+      attack: this.keyInput.attack || this.touchInput.attack || this.padInput.attack,
+      dash: this.keyInput.dash || this.touchInput.dash || this.padInput.dash,
     };
   }
 
@@ -269,6 +318,8 @@ class AbyssApp {
     };
     this.keyInput = { ...empty };
     this.touchInput = { ...empty };
+    this.padInput = { ...empty };
+    this.gamepad.suppressHeld();
     this.touchControls?.resetInput();
   }
 
@@ -334,8 +385,11 @@ class AbyssApp {
     this.audio.setMode(this.save.audioMode);
     this.audio.setVolumes(this.save.bgmVolume, this.save.sfxVolume);
     this.applyQualitySetting(this.save.settings.quality);
+    this.applyComfortSettings();
     this.requestPersistentStorage();
     this.installLifecycleHandlers();
+    this.installErrorHandlers();
+    this.installGamepadEvents();
 
     const bootFill = document.getElementById('boot-fill');
     const bootMsg = document.getElementById('boot-msg');
@@ -513,10 +567,22 @@ class AbyssApp {
   }
 
   private loop = (nowMs: number): void => {
+    // Schedule the next frame first so one bad frame can never stop the game loop.
+    requestAnimationFrame(this.loop);
     const dt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
+    try {
+      this.frame(dt);
+      this.loopErrors = 0;
+    } catch (err) {
+      this.handleLoopError(err);
+    }
+    this.updateFpsCounter(dt);
+  };
 
+  private frame(dt: number): void {
     this.audio.update(dt);
+    this.pollGamepad(dt);
 
     if (this.scene === 'combat' && this.world && !this.paused) {
       this.accumSec += dt;
@@ -539,9 +605,7 @@ class AbyssApp {
     } else if (this.world && (this.paused || this.scene === 'boon_draft' || this.scene === 'extract_decision' || this.scene === 'gameover')) {
       this.renderWorldFrame(this.world);
     }
-
-    requestAnimationFrame(this.loop);
-  };
+  }
 
   private sampleFps(dt: number): void {
     if (this.save.settings.quality !== 'auto' || renderQuality.low) return;
@@ -612,7 +676,7 @@ class AbyssApp {
     this.run.gold = retained.gold;
     this.run.crystalsEarned = retained.crystals;
     this.run.itemsLooted = [];
-    this.commitRunToSave(false);
+    this.commitRunToSave(false, 'abandon');
     this.paused = false;
     this.showToast('已放弃本次探索，返回破晓营地', 'info');
     this.enterHub();
@@ -620,10 +684,34 @@ class AbyssApp {
 
   private openSettings(onClose: () => void): void {
     const inRun = this.run !== null;
+    this.bindListening = null;
+    this.bindMessage = null;
+    const close = (): void => {
+      stopKeyCapture();
+      this.bindListening = null;
+      onClose();
+    };
+    const setSettings = (patch: Partial<SaveData['settings']>): void => {
+      this.save = { ...this.save, settings: { ...this.save.settings, ...patch } };
+      this.persist();
+      this.applyComfortSettings();
+    };
+    const applyBindResult = (res: ReturnType<typeof rebindKey>): void => {
+      this.bindListening = null;
+      if (!res.ok) {
+        this.bindMessage = res.reason;
+      } else {
+        this.bindMessage = res.movedFrom ? `已与「${BIND_LABELS[res.movedFrom]}」互换按键` : null;
+        setSettings({ keyBindings: res.bindings });
+      }
+      render();
+    };
     const render = (): void => {
+      const errors = loadErrors(getStorageForDiagnostics());
       mountSettingsModal(
         this.modalLayer,
         {
+          tab: this.settingsTab,
           quality: this.save.settings.quality,
           effectiveLow: renderQuality.low,
           bgmVolume: this.save.bgmVolume,
@@ -636,8 +724,29 @@ class AbyssApp {
             ? '存档保存在本机的游戏数据里，并自动多存一份备份；卸载游戏会删除存档。换设备或卸载前，先复制存档码保存好，到新设备粘贴导入即可。'
             : undefined,
           fullscreen: this.platform.kind === 'desktop' ? this.platform.isFullscreen() : undefined,
+          shake: this.save.settings.shake,
+          damageNumbers: this.save.settings.damageNumbers,
+          flashes: this.save.settings.flashes,
+          showFps: this.save.settings.showFps,
+          gamepadEnabled: this.save.settings.gamepad,
+          gamepadName: this.padName,
+          bindings: this.bindings(),
+          listening: this.bindListening,
+          bindMessage: this.bindMessage,
+          canExportFile: this.platform.kind === 'web' || this.platform.kind === 'desktop',
+          errorReport: formatErrorReport(errors, {
+            platform: this.platform.kind,
+            userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
+          }),
+          errorCount: errors.length,
         },
         {
+          onTab: (tab) => {
+            this.settingsTab = tab;
+            this.bindListening = null;
+            this.bindMessage = null;
+            render();
+          },
           onQuality: (q) => {
             this.save = { ...this.save, settings: { ...this.save.settings, quality: q } };
             this.applyQualitySetting(q);
@@ -655,14 +764,64 @@ class AbyssApp {
           },
           onToggleHaptics: () => {
             const haptics = !this.save.settings.haptics;
-            this.save = { ...this.save, settings: { ...this.save.settings, haptics } };
-            this.persist();
+            setSettings({ haptics });
             if (haptics) this.vibrate(30);
             render();
           },
           onToggleFullscreen:
             this.platform.kind === 'desktop' ? () => this.toggleFullscreen() : undefined,
+          onShake: (v) => {
+            setSettings({ shake: v });
+            render();
+          },
+          onDamageNumbers: (m) => {
+            setSettings({ damageNumbers: m });
+            render();
+          },
+          onToggleFlashes: () => {
+            setSettings({ flashes: !this.save.settings.flashes });
+            render();
+          },
+          onToggleFps: () => {
+            setSettings({ showFps: !this.save.settings.showFps });
+            render();
+          },
+          onToggleGamepad: () => {
+            setSettings({ gamepad: !this.save.settings.gamepad });
+            render();
+          },
+          onListen: (action, slot) => {
+            this.bindListening = { action, slot };
+            this.bindMessage = null;
+            render();
+          },
+          onCaptureKey: (code) => {
+            const target = this.bindListening;
+            if (!target) return;
+            applyBindResult(rebindKey(this.bindings(), target.action, target.slot, code));
+          },
+          onUnbindListening: () => {
+            const target = this.bindListening;
+            if (!target) return;
+            if (target.slot >= this.bindings()[target.action].length) {
+              this.bindListening = null;
+              render();
+              return;
+            }
+            applyBindResult(unbindKey(this.bindings(), target.action, target.slot));
+          },
+          onCancelListen: () => {
+            this.bindListening = null;
+            render();
+          },
+          onResetBindings: () => {
+            this.bindListening = null;
+            this.bindMessage = '已恢复默认按键';
+            setSettings({ keyBindings: createDefaultBindings() });
+            render();
+          },
           onExportSave: () => exportSaveCode(this.save),
+          onExportFile: () => this.downloadSaveFile(),
           onImportSave: (code) => {
             const res = importSaveCode(code, this.save);
             if (!res.ok) {
@@ -673,16 +832,276 @@ class AbyssApp {
             this.persist();
             clearRunSnapshot();
             this.applyQualitySetting(this.save.settings.quality);
+            this.applyComfortSettings();
             this.audio.setVolumes(this.save.bgmVolume, this.save.sfxVolume);
             this.showToast('存档导入成功', 'epic');
-            onClose();
+            close();
             this.rerenderCurrentUi();
           },
-          onClose,
+          onClearErrors: () => {
+            clearErrors(getStorageForDiagnostics());
+            render();
+          },
+          onClose: close,
         },
       );
     };
     render();
+  }
+
+  /** Saves the transfer code as a .txt file (web download / desktop save dialog). */
+  private downloadSaveFile(): void {
+    try {
+      const code = exportSaveCode(this.save);
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+      const blob = new Blob([`${code}\n`], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `深渊契约存档-${stamp}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      this.showToast('存档文件已生成，请留意下载提示', 'info');
+    } catch {
+      this.showToast('无法保存文件，请改用「生成存档码」并复制', 'warn');
+    }
+  }
+
+  private openHistory(onClose: () => void): void {
+    mountHistoryModal(
+      this.modalLayer,
+      { history: this.save.history, stats: this.save.stats },
+      { onClose },
+    );
+  }
+
+  /** Applies shake / damage numbers / flashes / fps / controller settings. */
+  private applyComfortSettings(): void {
+    const st = this.save.settings;
+    setDisplayOptions({ shake: st.shake, damageNumbers: st.damageNumbers, flashes: st.flashes });
+    this.fpsEl?.classList.toggle('ui-hidden', !st.showFps);
+    this.gamepad.enabled = st.gamepad;
+    if (!st.gamepad) {
+      this.padInput = { left: false, right: false, up: false, down: false, jump: false, attack: false, dash: false };
+      clearFocus();
+    }
+    this.refreshControlPrompts();
+  }
+
+  private updateFpsCounter(dt: number): void {
+    if (!this.fpsEl || !this.save.settings.showFps) return;
+    this.fpsFrames += 1;
+    this.fpsTime += dt;
+    if (this.fpsTime >= 0.5) {
+      this.fpsEl.textContent = `${Math.round(this.fpsFrames / this.fpsTime)} FPS${renderQuality.low ? ' · 流畅' : ''}`;
+      this.fpsFrames = 0;
+      this.fpsTime = 0;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Controller
+  // --------------------------------------------------------------------------
+
+  private installGamepadEvents(): void {
+    window.addEventListener('gamepadconnected', (e) => {
+      const pad = (e as GamepadEvent).gamepad;
+      if (!this.save.settings.gamepad || !pad) return;
+      this.showToast(`已连接手柄：${pad.id.replace(/\s*\(.*$/, '').slice(0, 40) || '标准手柄'}`, 'info');
+    });
+    window.addEventListener('gamepaddisconnected', () => {
+      this.padInput = { left: false, right: false, up: false, down: false, jump: false, attack: false, dash: false };
+      if (this.padName) this.showToast('手柄已断开', 'info');
+      this.padName = null;
+      if (this.lastDevice === 'pad') {
+        this.lastDevice = 'keyboard';
+        this.refreshControlPrompts();
+      }
+      // Losing the controller mid-fight pauses, like a phone going to the background.
+      if (this.scene === 'combat' && this.world && !this.paused) this.openPauseMenu();
+    });
+  }
+
+  private readPads(): ReadonlyArray<RawPad | null> {
+    const nav = navigator as Navigator & { getGamepads?: () => ReadonlyArray<Gamepad | null> };
+    if (!nav.getGamepads) return [];
+    try {
+      return nav.getGamepads() as unknown as ReadonlyArray<RawPad | null>;
+    } catch {
+      return [];
+    }
+  }
+
+  private pollGamepad(dt: number): void {
+    if (!this.save.settings.gamepad) return;
+    const frame = this.gamepad.poll(this.readPads(), dt);
+    if (!frame.active) {
+      if (this.padName && !frame.id) this.padName = null;
+      return;
+    }
+    this.padName = frame.id.replace(/\s*\(.*$/, '').slice(0, 40) || '标准手柄';
+    if (frame.justPressed.length && this.lastDevice !== 'pad') {
+      this.lastDevice = 'pad';
+      this.audio.unlock();
+      this.refreshControlPrompts();
+    }
+    const modal = this.topModal();
+    const inLiveCombat = this.scene === 'combat' && this.world && !this.paused && !modal;
+    if (inLiveCombat) {
+      clearFocus();
+      this.padInput = padCombatInput(frame.state, this.gamepad.suppressedButtons);
+      for (const b of frame.justPressed) {
+        const act = padCombatAction(b);
+        if (!act || !this.world) continue;
+        if (act.kind === 'skill') this.world.triggerSkill(act.index);
+        else if (act.kind === 'potion') this.world.usePotion(act.which);
+        else if (act.kind === 'pause') {
+          this.gamepad.suppress('start');
+          this.openPauseMenu();
+        }
+      }
+      return;
+    }
+    this.padInput = { left: false, right: false, up: false, down: false, jump: false, attack: false, dash: false };
+    this.handlePadMenu(frame, modal);
+  }
+
+  /** The dialog on top, if any (pause, settings, boon draft, …). */
+  private topModal(): HTMLElement | null {
+    const all = this.stageShell.querySelectorAll<HTMLElement>('.modal-overlay');
+    return all.length ? all[all.length - 1] : null;
+  }
+
+  private handlePadMenu(frame: PadFrame, modal: HTMLElement | null): void {
+    // Settings is waiting for a keyboard key: the pad only cancels.
+    const root: ParentNode | null = modal ?? (this.scene === 'combat' ? null : this.uiLayer);
+    if (!root) return;
+    if (frame.nav) moveFocus(root, frame.nav);
+    for (const b of frame.justPressed) {
+      if (b === 'a') {
+        this.gamepad.suppress('a');
+        activateFocus(root);
+      } else if (b === 'b') {
+        this.gamepad.suppress('b');
+        clearFocus();
+        this.handleBack();
+      } else if (b === 'start') {
+        this.gamepad.suppress('start');
+        if (this.scene === 'combat' && this.paused) this.resumeFromPause();
+        else if (this.scene === 'combat') this.handleBack();
+      } else if (b === 'lb' || b === 'rb') {
+        // Bumpers flip through the hub / settings tabs.
+        this.cycleTabs(root, b === 'rb' ? 1 : -1);
+      }
+    }
+  }
+
+  private cycleTabs(root: ParentNode, dir: 1 | -1): void {
+    const tabs = Array.from(root.querySelectorAll<HTMLElement>('[data-hub-tab], [data-settings-tab]'));
+    if (tabs.length < 2) return;
+    const cur = tabs.findIndex((t) => t.classList.contains('active'));
+    const next = tabs[(cur + dir + tabs.length) % tabs.length];
+    next?.click();
+  }
+
+  /** Key / button prompts in the HUD and tutorial follow the bindings and the last device. */
+  private refreshControlPrompts(): void {
+    const b = this.bindings();
+    const pad = this.lastDevice === 'pad';
+    this.hud?.setControlLabels(
+      pad
+        ? { skills: ['Y', 'LB', 'RB', 'LT', 'RT'], hp: 'Back', mp: 'R3', hint: PAD_HINT }
+        : {
+            skills: (['skill1', 'skill2', 'skill3', 'skill4', 'skill5'] as const).map((a) => bindingLabel(b, a)),
+            hp: bindingLabel(b, 'potionHp', 1),
+            mp: bindingLabel(b, 'potionMp', 1),
+            hint: keyboardHint(b),
+          },
+    );
+    this.tutorial?.setPrompts(this.tutorialPrompts());
+  }
+
+  private tutorialPrompts(): Record<'move' | 'attack' | 'skill' | 'evade', string> {
+    if (this.lastDevice === 'pad') {
+      return {
+        move: '用左摇杆或十字键移动角色',
+        attack: '按 X 普攻，连按打出连段',
+        skill: '按 Y / LB / RB / LT 释放技能',
+        evade: '按 B 闪避，闪避中无敌',
+      };
+    }
+    const b = this.bindings();
+    const moveKeys = (['up', 'left', 'down', 'right'] as const).map((a) => keyLabel(b[a].find((c) => /^Key[A-Z]$/.test(c)) ?? b[a][0])).join('');
+    return {
+      move: `用 ${moveKeys} 或方向键移动角色`,
+      attack: `按 ${bindingLabel(b, 'attack', 1)} 或鼠标左键普攻，连按打出连段`,
+      skill: `按 ${(['skill1', 'skill2', 'skill3', 'skill4'] as const).map((a) => bindingLabel(b, a, 1)).join(' / ')} 释放技能`,
+      evade: `按 ${bindingLabel(b, 'dash', 1)} 或鼠标右键闪避，闪避中无敌`,
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // Error guard
+  // --------------------------------------------------------------------------
+
+  private installErrorHandlers(): void {
+    window.addEventListener('error', (e) => {
+      // Resource load failures (images, audio) arrive without an Error; the asset loader handles them.
+      if (!(e instanceof ErrorEvent) || (!e.error && !e.message)) return;
+      this.noteError(e.error ?? e.message, 'window');
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      this.noteError(e.reason, 'promise');
+    });
+  }
+
+  private noteError(err: unknown, source: string): void {
+    const entry = recordError(getStorageForDiagnostics(), err, { source, scene: this.scene });
+    if (!entry) return;
+    void this.services.diagnostics.report(entry).catch(() => undefined);
+    if (!this.errorToastShown) {
+      this.errorToastShown = true;
+      this.showToast('游戏遇到一个错误，已记录在「设置 → 反馈」里，可复制发给客服', 'warn');
+    }
+  }
+
+  private handleLoopError(err: unknown): void {
+    this.noteError(err, 'game-loop');
+    this.loopErrors += 1;
+    if (this.scene === 'combat' && this.world && this.run && !this.crashShown) {
+      // Stop simulating and let the player choose, instead of freezing or spamming errors.
+      this.crashShown = true;
+      this.paused = true;
+      this.resetAllInputs();
+      const canRetry = this.loopErrors < 3;
+      mountConfirmModal(this.modalLayer, {
+        title: '战斗出现异常',
+        body: canRetry
+          ? '游戏刚才出了一个错误，已自动暂停。可以试着继续；如果再出错，回到标题后可从本局上一个房间继续探索。'
+          : '错误反复出现。回到标题后可以从本局上一个房间继续探索，进度不会丢。',
+        confirmLabel: canRetry ? '继续战斗' : '回到标题',
+        cancelLabel: canRetry ? '回到标题' : '关闭',
+        onConfirm: () => {
+          this.crashShown = false;
+          if (canRetry) this.resumeFromPause();
+          else this.recoverToTitle();
+        },
+        onCancel: () => {
+          this.crashShown = false;
+          this.recoverToTitle();
+        },
+      });
+    }
+  }
+
+  /** Leaves a broken fight without settling the run; the snapshot from the last room stays resumable. */
+  private recoverToTitle(): void {
+    this.run = null;
+    this.loopErrors = 0;
+    this.enterTitle();
   }
 
   private syncPlayerLook(classId: ClassId): void {
@@ -900,6 +1319,10 @@ class AbyssApp {
         onToggleAudio: this.toggleAudioMode,
         onOpenSettings: () => this.openSettings(() => {
           this.modalLayer.innerHTML = '';
+          this.renderTitle();
+        }),
+        onOpenHistory: () => this.openHistory(() => {
+          this.modalLayer.innerHTML = '';
         }),
         onResumeRun: pending
           ? () => {
@@ -910,6 +1333,7 @@ class AbyssApp {
         onExit: this.platform.canExit ? () => this.confirmExit() : undefined,
       },
       resumeLabel,
+      keyboardHint(this.bindings()),
     );
   }
 
@@ -946,7 +1370,7 @@ class AbyssApp {
         this.run.gold = retained.gold;
         this.run.crystalsEarned = retained.crystals;
         this.run.itemsLooted = [];
-        this.commitRunToSave(false);
+        this.commitRunToSave(false, 'abandon');
         this.run = null;
         proceed();
       },
@@ -1100,6 +1524,9 @@ class AbyssApp {
         onOpenSettings: () => this.openSettings(() => {
           this.modalLayer.innerHTML = '';
           this.renderHub();
+        }),
+        onOpenHistory: () => this.openHistory(() => {
+          this.modalLayer.innerHTML = '';
         }),
         store: {
           onRedeem: (code) => void this.handleRedeem(code),
@@ -1645,7 +2072,7 @@ class AbyssApp {
     });
     this.tutorial = this.save.tutorial.combatDone || this.run.challenge
       ? null
-      : new TutorialTracker(this.touchLayoutActive());
+      : new TutorialTracker(this.touchLayoutActive(), this.tutorialPrompts());
 
     const classDef = getClassDef(this.run.classId);
     this.hud = new CombatHudView(this.uiLayer, classDef, {
@@ -1661,6 +2088,8 @@ class AbyssApp {
       onToggleFullscreen: this.toggleFullscreen,
       onSkipTutorial: () => this.finishTutorial(true),
     });
+
+    this.refreshControlPrompts();
 
     this.touchControls = new TouchControlsView(this.touchDeck, classDef, {
       onTouchInputChange: (next) => {
@@ -2194,8 +2623,9 @@ class AbyssApp {
     this.showToast('再战一次！生命恢复一半', 'epic');
   }
 
-  private commitRunToSave(cleared: boolean): void {
+  private commitRunToSave(cleared: boolean, outcome?: RunResult): void {
     if (!this.run) return;
+    const result: RunResult = outcome ?? (cleared ? (this.run.endlessDepth > 0 ? 'extract' : 'clear') : 'fail');
     const dailyDate =
       cleared && this.run.isDaily ? getDailyDateString() : undefined;
     const dailyBonusCrystals =
@@ -2248,6 +2678,7 @@ class AbyssApp {
           ? { ...next.covenant, bestHeatCleared: Math.max(next.covenant.bestHeatCleared, heat) }
           : next.covenant,
     };
+    next = appendRunRecord(next, buildRunRecord(run, { result, heat }));
     if (shards > 0) notes.push([`本局获得 ${shards} 个深渊残片${clearShards ? `（含契约通关 ${clearShards}）` : ''}`, 'boon']);
     const codex = mergeCodex(next, {
       killsByEnemy: run.killsByEnemy,
@@ -2320,7 +2751,8 @@ class AbyssApp {
         if (!e.repeat) this.toggleFullscreen();
         return;
       }
-      if (e.code === 'Escape' || e.code === 'KeyP') {
+      const isPauseKey = e.code === 'Escape' || actionForCode(this.bindings(), e.code) === 'pause';
+      if (isPauseKey) {
         if (this.scene === 'combat' && this.world) {
           if (this.paused) {
             // Esc inside a sub-dialog of the pause menu (settings, abandon confirm) backs out of it first.
@@ -2346,18 +2778,20 @@ class AbyssApp {
         return;
       }
 
+      this.lastDevice = 'keyboard';
       this.setKeyInput(e.code, true);
 
       if (this.scene === 'combat' && this.world) {
-        if (e.code === 'Digit1') this.world.triggerSkill(0);
-        else if (e.code === 'Digit2') this.world.triggerSkill(1);
-        else if (e.code === 'Digit3') this.world.triggerSkill(2);
-        else if (e.code === 'Digit4') this.world.triggerSkill(3);
-        else if (e.code === 'Digit5' || e.code === 'Space') {
-          e.preventDefault();
-          this.world.triggerSkill(4);
-        } else if (e.code === 'KeyQ') this.world.usePotion('hp');
-        else if (e.code === 'KeyE') this.world.usePotion('mp');
+        const action = actionForCode(this.bindings(), e.code);
+        if (action === 'skill1') this.world.triggerSkill(0);
+        else if (action === 'skill2') this.world.triggerSkill(1);
+        else if (action === 'skill3') this.world.triggerSkill(2);
+        else if (action === 'skill4') this.world.triggerSkill(3);
+        else if (action === 'skill5') this.world.triggerSkill(4);
+        else if (action === 'potionHp') this.world.usePotion('hp');
+        else if (action === 'potionMp') this.world.usePotion('mp');
+        // Keep the page from scrolling or clicking a focused button with game keys.
+        if (action && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault();
       }
     });
 
@@ -2399,20 +2833,22 @@ class AbyssApp {
     });
   }
 
+  private bindings(): KeyBindings {
+    return this.save.settings.keyBindings as KeyBindings;
+  }
+
   private setKeyInput(code: string, down: boolean): void {
-    if (code === 'ArrowLeft' || code === 'KeyA') this.keyInput.left = down;
-    else if (code === 'ArrowRight' || code === 'KeyD') this.keyInput.right = down;
-    else if (code === 'ArrowUp' || code === 'KeyW') this.keyInput.up = down;
-    else if (code === 'ArrowDown' || code === 'KeyS') this.keyInput.down = down;
-    else if (code === 'KeyJ' || code === 'KeyZ') this.keyInput.attack = down;
-    else if (code === 'KeyK' || code === 'KeyX') this.keyInput.jump = down;
-    else if (
-      code === 'ShiftLeft' ||
-      code === 'ShiftRight' ||
-      code === 'KeyL' ||
-      code === 'KeyC'
+    const action = actionForCode(this.bindings(), code);
+    if (
+      action === 'left' ||
+      action === 'right' ||
+      action === 'up' ||
+      action === 'down' ||
+      action === 'attack' ||
+      action === 'jump' ||
+      action === 'dash'
     ) {
-      this.keyInput.dash = down;
+      this.keyInput[action] = down;
     }
   }
 

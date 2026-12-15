@@ -26,8 +26,8 @@ android {
         applicationId "cn.fwpt.abyss"
         minSdkVersion rootProject.ext.minSdkVersion
         // Raise versionCode for every store upload; keep versionName in step with package.json
-        versionCode 10100
-        versionName "1.1.0"
+        versionCode 10200
+        versionName "1.2.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

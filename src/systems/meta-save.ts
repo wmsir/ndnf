@@ -1,3 +1,5 @@
+import { createDefaultBindings, normalizeBindings } from '../input/bindings.ts';
+import { normalizeHistory } from './run-history.ts';
 import type {
   ActiveRunState,
   ChallengeRecords,
@@ -107,7 +109,16 @@ export const RUN_STORAGE_KEY = `${SAVE_STORAGE_KEY}:run`;
 export const PROFILE_STORAGE_KEY = `${SAVE_STORAGE_KEY}:profile`;
 
 export function createDefaultSettings(): SaveSettings {
-  return { quality: 'auto', haptics: true };
+  return {
+    quality: 'auto',
+    haptics: true,
+    shake: 1,
+    damageNumbers: 'all',
+    flashes: true,
+    showFps: false,
+    gamepad: true,
+    keyBindings: createDefaultBindings(),
+  };
 }
 
 export function createDefaultCosmetics(): CosmeticLoadout {
@@ -165,6 +176,7 @@ export function createDefaultSave(): SaveData {
     camp: createDefaultCamp(),
     codex: createDefaultCodex(),
     weekly: createDefaultWeekly(),
+    history: [],
   };
 }
 
@@ -188,6 +200,12 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
   };
   if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
   settings.haptics = settings.haptics !== false;
+  settings.shake = [0, 0.5, 1].includes(settings.shake) ? settings.shake : 1;
+  if (!['all', 'important', 'off'].includes(settings.damageNumbers)) settings.damageNumbers = 'all';
+  settings.flashes = settings.flashes !== false;
+  settings.showFps = settings.showFps === true;
+  settings.gamepad = settings.gamepad !== false;
+  settings.keyBindings = normalizeBindings(settings.keyBindings);
   const stats: SaveStats = { ...base.stats };
   if (parsed.stats && typeof parsed.stats === 'object') {
     for (const key of Object.keys(stats) as (keyof SaveStats)[]) {
@@ -254,6 +272,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     records,
     tutorial: { combatDone: tutorialDone },
     ...normalizeProgression(parsed),
+    history: normalizeHistory(parsed.history),
   };
 }
 

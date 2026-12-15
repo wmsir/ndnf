@@ -11,6 +11,7 @@ import {
   boardOrder,
   type AccountService,
   type BoardId,
+  type DiagnosticsService,
   type GameServices,
   type LeaderboardService,
   type PlayerProfile,
@@ -162,6 +163,14 @@ export const localRedeemGateway: RedeemGateway = {
   redeem: (save, code) => redeemCode(save, code),
 };
 
+/** Errors stay in the on-device log (see platform/diagnostics.ts). */
+export const localDiagnostics: DiagnosticsService = {
+  remote: false,
+  async report() {
+    // nothing to upload in the single-player build
+  },
+};
+
 export function createLocalServices(storage: StorageLike | null, getSave: () => SaveData): GameServices {
   const account = new LocalAccountService(storage);
   return {
@@ -170,5 +179,6 @@ export function createLocalServices(storage: StorageLike | null, getSave: () => 
     leaderboard: new LocalLeaderboardService(getSave, account),
     saveSync: offlineSaveSync,
     redeem: localRedeemGateway,
+    diagnostics: localDiagnostics,
   };
 }

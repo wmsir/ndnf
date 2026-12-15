@@ -46,7 +46,7 @@ import {
   weeklyCovenants,
   type CodexCategory,
 } from '../systems/progression.ts';
-import { EXTRACT_CONFIG } from '../data/constants.ts';
+import { EXTRACT_CONFIG, GAME_VERSION } from '../data/constants.ts';
 
 export type HubTabId =
   | 'expedition'
@@ -78,6 +78,7 @@ export interface TitleScreenHandlers {
   onQuickDaily: () => void;
   onToggleAudio: () => void;
   onOpenSettings: () => void;
+  onOpenHistory: () => void;
   /** Present when an unfinished run was saved on this device. */
   onResumeRun?: () => void;
   /** Present in the Android and desktop apps, which can quit themselves. */
@@ -89,6 +90,7 @@ export function mountTitleScreen(
   save: SaveData,
   handlers: TitleScreenHandlers,
   resumeLabel: string | null = null,
+  controlsHint = 'WASD 移动 · J/左键 普攻 · K 跳 · Shift/右键 闪避 · 12345 技能',
 ): void {
   const titleBg =
     assets.getUrl('title-bg') || './assets/backgrounds/title-bg.png';
@@ -100,13 +102,14 @@ export function mountTitleScreen(
       <div class="title-scrim"></div>
       <div class="title-topbar">
         <div style="display:flex;gap:8px;align-items:center">
-          <span class="badge-pill">VER 1.1.1</span>
+          <span class="badge-pill">VER ${GAME_VERSION}</span>
           <span class="badge-pill">已通关 ${save.stats.runsCleared} 次 · 无尽最高 ${save.stats.endlessBestDepth} 层</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
           <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="title-audio-btn" type="button">
             ${save.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
+          <button class="iron-btn" id="title-history-btn" type="button">📊 战绩</button>
           <button class="iron-btn" id="title-settings-btn" type="button">⚙️ 设置</button>
           ${handlers.onExit ? '<button class="iron-btn" id="title-exit-btn" type="button">退出游戏</button>' : ''}
         </div>
@@ -128,7 +131,7 @@ export function mountTitleScreen(
       </div>
 
       <div class="title-footer">
-        <span class="title-kb-hint">快捷键：WASD 移动 · J/鼠标左键 普攻 · K 跳跃 · Shift/L/鼠标右键 闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
+        <span class="title-kb-hint">快捷键：${esc(controlsHint)} · Esc 暂停 · 支持手柄，可在设置里改键</span>
         <span>${ICON_GOLD} ${save.gold} · ${ICON_CRYSTAL} ${save.abyssCrystals} · ${ICON_SOUL} ${save.abyssSouls}</span>
       </div>
     </div>
@@ -138,6 +141,7 @@ export function mountTitleScreen(
   container.querySelector('#title-daily-btn')?.addEventListener('click', handlers.onQuickDaily);
   container.querySelector('#title-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
   container.querySelector('#title-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  container.querySelector('#title-history-btn')?.addEventListener('click', handlers.onOpenHistory);
   const onExit = handlers.onExit;
   if (onExit) container.querySelector('#title-exit-btn')?.addEventListener('click', onExit);
   const resume = handlers.onResumeRun;
@@ -174,6 +178,7 @@ export interface HubHandlers {
   onToggleAudio: () => void;
   onBackToTitle: () => void;
   onOpenSettings: () => void;
+  onOpenHistory: () => void;
   store: StoreHandlers;
   abyss: AbyssTabHandlers;
 }
@@ -686,7 +691,8 @@ export function mountHubScreen(
           <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="hub-audio-btn" type="button">
             ${save.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
-          <button class="iron-btn" id="hub-settings-btn" type="button">⚙️</button>
+          <button class="iron-btn" id="hub-history-btn" type="button" title="战绩">📊</button>
+          <button class="iron-btn" id="hub-settings-btn" type="button" title="设置">⚙️</button>
           <button class="iron-btn" id="hub-title-btn" type="button">标题</button>
         </div>
       </div>
@@ -705,6 +711,7 @@ export function mountHubScreen(
   container.querySelector('#hub-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
   container.querySelector('#hub-title-btn')?.addEventListener('click', handlers.onBackToTitle);
   container.querySelector('#hub-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  container.querySelector('#hub-history-btn')?.addEventListener('click', handlers.onOpenHistory);
   if (view.activeTab === 'store') wireStoreTab(container, view.store, handlers.store);
   wireAbyssTabs(container, handlers.abyss);
   container.querySelector('#hub-covenant-link')?.addEventListener('click', () => handlers.onSelectTab('covenant'));

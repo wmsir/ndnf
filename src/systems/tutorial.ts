@@ -11,7 +11,7 @@ export interface TutorialStepView {
   text: string;
 }
 
-interface TutorialStep {
+export interface TutorialStep {
   id: 'move' | 'attack' | 'skill' | 'evade';
   keyboard: string;
   touch: string;
@@ -36,8 +36,17 @@ export class TutorialTracker {
   private doneHold = 0;
   private readonly touch: boolean;
 
-  constructor(touch: boolean) {
+  /** Keyboard/controller prompts that replace the default ones (custom keys, gamepad). */
+  private readonly prompts: Partial<Record<TutorialStep['id'], string>>;
+
+  constructor(touch: boolean, prompts: Partial<Record<TutorialStep['id'], string>> = {}) {
     this.touch = touch;
+    this.prompts = prompts;
+  }
+
+  /** Swaps the prompts mid-tutorial, e.g. when the player picks up a controller. */
+  public setPrompts(prompts: Partial<Record<TutorialStep['id'], string>>): void {
+    Object.assign(this.prompts, prompts);
   }
 
   public get stepIndex(): number {
@@ -85,7 +94,7 @@ export class TutorialTracker {
     return {
       index: this.index,
       total: TUTORIAL_STEPS.length,
-      text: this.touch ? cur.touch : cur.keyboard,
+      text: this.touch ? cur.touch : this.prompts[cur.id] ?? cur.keyboard,
     };
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "abyss-breaker",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "productName": "深渊契约",
   "description": "深渊契约：破晓回响，横版动作 Roguelite（网页版、手机版、电脑版）",
   "author": "wmsir",
@@ -14,7 +14,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview --port 4174 --host 127.0.0.1",
-    "test": "node --experimental-strip-types scripts/test-systems.mjs && node --experimental-strip-types scripts/test-combat.mjs && node --experimental-strip-types scripts/test-monetization.mjs && node --experimental-strip-types scripts/test-modes.mjs && node --experimental-strip-types scripts/test-progression.mjs && node --experimental-strip-types scripts/test-platform.mjs && node scripts/test-electron-policy.cjs",
+    "test": "node --experimental-strip-types scripts/test-systems.mjs && node --experimental-strip-types scripts/test-combat.mjs && node --experimental-strip-types scripts/test-monetization.mjs && node --experimental-strip-types scripts/test-modes.mjs && node --experimental-strip-types scripts/test-progression.mjs && node --experimental-strip-types scripts/test-practical.mjs && node --experimental-strip-types scripts/test-platform.mjs && node scripts/test-electron-policy.cjs",
     "assets:optimize": "node scripts/optimize-assets.mjs",
     "redeem:keygen": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs keygen",
     "redeem:issue": "node --experimental-strip-types --no-warnings scripts/redeem-codes.mjs issue",

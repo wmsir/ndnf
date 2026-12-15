@@ -886,13 +886,27 @@ export function renderParticles(
   }
 }
 
+/** Plain damage numbers look like "123" or "123!" (crit). Everything else is a callout. */
+const DAMAGE_TEXT = /^\d+!?$/;
+/** Colour the combat code uses for damage the player takes. */
+const DAMAGE_TAKEN_COLOR = '#ff4256';
+
+/** Whether a floating text is shown under the chosen damage-number mode. */
+export function showFloatingText(ft: Pick<FloatingText, 'text' | 'color' | 'isCrit'>, mode: 'all' | 'important' | 'off'): boolean {
+  if (mode === 'all' || !DAMAGE_TEXT.test(ft.text)) return true;
+  if (mode === 'off') return false;
+  return Boolean(ft.isCrit) || ft.color === DAMAGE_TAKEN_COLOR;
+}
+
 export function renderFloatingTexts(
   ctx: CanvasRenderingContext2D,
   texts: readonly FloatingText[],
-  camX: number
+  camX: number,
+  mode: 'all' | 'important' | 'off' = 'all',
 ): void {
   for (let i = 0; i < texts.length; i++) {
     const ft = texts[i];
+    if (!showFloatingText(ft, mode)) continue;
     const t = clamp01(ft.age / Math.max(0.01, ft.maxAge));
     const alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
     const sx = ft.x - camX;

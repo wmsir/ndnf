@@ -1,4 +1,4 @@
-import type { Actor, DestructibleProp, LootDrop, ProjectileEntity } from '../types.ts';
+import type { Actor, DamageNumberMode, DestructibleProp, LootDrop, ProjectileEntity } from '../types.ts';
 import { ELITE_AFFIXES } from '../systems/elite-affixes.ts';
 import {
   FLOOR_MAX_Y,
@@ -24,6 +24,27 @@ const playerLook: { skin: SkinDef | null; auraColor: string | null; prism: boole
   prism: false,
   title: null,
 };
+
+/** Comfort options from Settings: camera shake, damage numbers, red flashes. */
+export interface DisplayOptions {
+  shake: number;
+  damageNumbers: DamageNumberMode;
+  flashes: boolean;
+}
+
+let display: DisplayOptions = { shake: 1, damageNumbers: 'all', flashes: true };
+
+export function setDisplayOptions(opts: DisplayOptions): void {
+  display = {
+    shake: Math.max(0, Math.min(1, Number.isFinite(opts.shake) ? opts.shake : 1)),
+    damageNumbers: opts.damageNumbers,
+    flashes: opts.flashes,
+  };
+}
+
+export function getDisplayOptions(): DisplayOptions {
+  return { ...display };
+}
 
 export function setPlayerLook(look: {
   skin: SkinDef | null;
@@ -740,7 +761,7 @@ export function renderCombatWorld(
   ctx.save();
 
   // Camera shake
-  const shakeAmt = world.shakeTimer > 0 ? Math.min(10, world.shakeTimer * 36) : 0;
+  const shakeAmt = world.shakeTimer > 0 ? Math.min(10, world.shakeTimer * 36) * display.shake : 0;
   const shakeX = shakeAmt > 0 ? Math.sin(world.simTime * 95) * shakeAmt : 0;
   const shakeY = shakeAmt > 0 ? Math.cos(world.simTime * 82) * shakeAmt * 0.6 : 0;
   ctx.translate(shakeX, shakeY);
@@ -773,7 +794,7 @@ export function renderCombatWorld(
   renderAfterimages(ctx, world.afterimages, camX);
   renderVfxEvents(ctx, world.vfxEvents, camX, world.simTime);
   renderParticles(ctx, world.particles, camX);
-  renderFloatingTexts(ctx, world.floatingTexts, camX);
+  renderFloatingTexts(ctx, world.floatingTexts, camX, display.damageNumbers);
   renderAwakeningSpeedLines(ctx, world.awakeningCutInTimer, world.simTime);
 
   ctx.restore();
@@ -786,9 +807,10 @@ function renderDangerOverlay(ctx: CanvasRenderingContext2D, world: CombatWorld):
   const p = world.player;
   const hpPct = p.maxHp > 0 ? p.hp / p.maxHp : 1;
   let alpha = 0;
-  if (world.hurtFlashTimer > 0) alpha = Math.max(alpha, Math.min(0.55, world.hurtFlashTimer * 1.7));
+  if (display.flashes && world.hurtFlashTimer > 0) alpha = Math.max(alpha, Math.min(0.55, world.hurtFlashTimer * 1.7));
   if (p.hp > 0 && hpPct < 0.3) {
-    const pulse = 0.5 + 0.5 * Math.sin(world.simTime * 5);
+    // With flashes off, low HP still tints the edges, just without the pulse.
+    const pulse = display.flashes ? 0.5 + 0.5 * Math.sin(world.simTime * 5) : 0;
     alpha = Math.max(alpha, (0.3 - hpPct) / 0.3 * 0.28 + pulse * 0.1);
   }
   if (alpha <= 0.01) return;

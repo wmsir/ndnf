@@ -37,7 +37,7 @@ if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.ABYSS_S
 }
 
 const outDir = resolve(opt('out', join(ROOT, 'smoke-output')));
-const modes = opt('modes', 'desktop,mobile,restore').split(',');
+const modes = opt('modes', 'desktop,mobile,restore,practical').split(',');
 const packaged = opt('app', '');
 const require = createRequire(import.meta.url);
 const [command, baseArgs] = packaged ? [resolve(packaged), []] : [require('electron'), [ROOT]];
