@@ -68,11 +68,11 @@ android {
     buildTypes {
         debug {
             versionNameSuffix "-debug"
-            resValue "string", "install_app_label", "深渊契约 v${appVersionName}-debug"
+            manifestPlaceholders = [installAppLabel: "深渊契约 v${appVersionName}-debug"]
         }
         release {
             debuggable false
-            resValue "string", "install_app_label", "深渊契约 v${appVersionName}"
+            manifestPlaceholders = [installAppLabel: "深渊契约 v${appVersionName}"]
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
             }

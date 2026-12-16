@@ -311,9 +311,9 @@ function testAndroidReleasePipelineConfig() {
   // Version & installer label consistency across web, desktop, Android and iOS
   const lockPkg = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
   assert.equal(lockPkg.version, pkg.version, 'package-lock.json version matches package.json');
-  assert.ok(gradle.includes('install_app_label'), 'Android build.gradle embeds visible version label for installer');
+  assert.ok(gradle.includes('installAppLabel'), 'Android build.gradle embeds visible version label for installer');
   const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
-  assert.ok(manifest.includes('@string/install_app_label'), 'AndroidManifest uses versioned installer label');
+  assert.ok(manifest.includes('${installAppLabel}'), 'AndroidManifest uses versioned installer label');
   const pbx = fs.readFileSync(path.join(root, 'ios/App/App.xcodeproj/project.pbxproj'), 'utf8');
   assert.ok(pbx.includes(`MARKETING_VERSION = ${pkg.version};`), 'iOS MARKETING_VERSION matches package.json');
   assert.ok(pkg.build?.nsis?.uninstallDisplayName?.includes('${version}'), 'Windows NSIS uninstallDisplayName includes version');
