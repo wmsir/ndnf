@@ -31,6 +31,7 @@ import {
   STAGE_W,
 } from './data/constants.ts';
 import { CLASSES, getClassDef } from './data/classes.ts';
+import { BOON_MAP } from './data/boons.ts';
 import { CLASS_ASPECTS, getAspectDef } from './data/aspects.ts';
 import { computeEquipmentBonuses, generateEquipmentDrop } from './data/equipment.ts';
 import { computeTalentBonuses } from './data/talents.ts';
@@ -72,7 +73,7 @@ import { getOnlinePaymentProviders, PAYMENT_PROVIDERS } from './monetization/pay
 import { createAdProvider, type RewardedPlacement } from './monetization/ads.ts';
 import { monetizationConfig } from './monetization/config.ts';
 import { FpsSampler, LOW_QUALITY_SCALE, createFpsSampler, renderQuality, setLowQuality } from './render/quality.ts';
-import { mountConfirmModal, mountPauseModal, mountSettingsModal } from './ui/settings-ui.ts';
+import { mountConfirmModal, mountLegalModal, mountPauseModal, mountSettingsModal } from './ui/settings-ui.ts';
 import { COSMETIC_UNLOCK_RULES, type StoreView } from './ui/store-ui.ts';
 import {
   STREAK_CAP,
@@ -333,11 +334,22 @@ class AbyssApp {
           <div id="ui-layer"></div>
         </div>
         <div id="touch-deck" class="touch-deck ui-hidden"></div>
+        <div id="portrait-combat-guard" class="portrait-combat-guard" role="dialog" aria-label="横屏提示">
+          <div class="gothic-panel portrait-guard-card">
+            <div class="portrait-guard-ico">📱↻</div>
+            <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">请将手机横置游玩</div>
+            <div style="font-size:12px;color:#d6cee6;line-height:1.6">横版动作连招与双轮盘触控针对横屏优化，旋转手机即可获得完整战斗视野。</div>
+            <button class="iron-btn" id="portrait-guard-continue" type="button" style="font-size:12px">仍以竖屏继续</button>
+          </div>
+        </div>
         <div id="modal-layer"></div>
         <div id="toast-stack" class="toast-stack"></div>
       </div>
     `;
     this.stageShell = this.appRoot.querySelector<HTMLElement>('.stage-shell')!;
+    this.stageShell.querySelector('#portrait-guard-continue')?.addEventListener('click', () => {
+      this.stageShell.classList.add('portrait-override');
+    });
     this.canvas = this.appRoot.querySelector<HTMLCanvasElement>('#game-canvas')!;
     this.ctx = this.canvas.getContext('2d')!;
     this.uiLayer = this.appRoot.querySelector<HTMLElement>('#ui-layer')!;
@@ -773,9 +785,23 @@ class AbyssApp {
         : node
           ? `第 ${node.act} 幕 · 第 ${node.layer + 1} 层`
           : '深渊探索中';
+    const aspectName = this.run.aspectId ? (getAspectDef(this.run.aspectId)?.name ?? null) : null;
+    const boonNames = this.run.boonIds.map((id) => BOON_MAP[id]?.name ?? id);
+    const controlsHint = inputBindings.buildCombatHintLine(
+      this.gamepad.getActiveDevice(),
+      this.gamepad.getGlyphStyle(),
+    );
     mountPauseModal(
       this.modalLayer,
-      { roomLabel, goldRetained: retained.gold, crystalsRetained: retained.crystals, itemsCount: this.run.itemsLooted.length },
+      {
+        roomLabel,
+        goldRetained: retained.gold,
+        crystalsRetained: retained.crystals,
+        itemsCount: this.run.itemsLooted.length,
+        aspectName,
+        boonNames,
+        controlsHint,
+      },
       {
         onResume: () => this.resumeFromPause(),
         onSettings: () => this.openSettings(() => this.openPauseMenu()),
@@ -956,6 +982,9 @@ class AbyssApp {
             onClose();
             this.rerenderCurrentUi();
           },
+          onOpenLegal: () => {
+            mountLegalModal(this.modalLayer, () => render());
+          },
           onClose,
         },
       );
@@ -989,8 +1018,19 @@ class AbyssApp {
    * switches the UI to pure single-player buyout presentation (Wardrobe Collection Gallery,
    * zero IAP prices / ads / daily-login red dots).
    */
+  /**
+   * Channel-based single-player collection mode: active across PC, Steam, Web, Android, and iOS
+   * by default so all platforms share identical fair progression/shard cosmetic unlocks with zero
+   * unpurchasable RMB tags, zero nonexistent ad-free claims, and zero App Store / Google Play
+   * external-billing violations. Only switches to licensed IAP if `VITE_ENABLE_STORE_IAP=1` is
+   * explicitly built for an authorized store channel.
+   */
   private isDesktopBuyoutMode(): boolean {
-    return this.isDesktopRuntime() || !this.touchLayoutActive();
+    const enableLicensedStore =
+      (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+        ?.VITE_ENABLE_STORE_IAP === '1';
+    if (!enableLicensedStore) return true;
+    return this.isDesktopRuntime() || this.platform.suppressExternalStore;
   }
 
   /** Grants any single-player milestone cosmetics satisfied by the player's current save stats. */
@@ -1287,6 +1327,11 @@ class AbyssApp {
         onOpenSettings: () => this.openSettings(() => {
           this.modalLayer.innerHTML = '';
         }),
+        onOpenLegal: () => {
+          mountLegalModal(this.modalLayer, () => {
+            this.modalLayer.innerHTML = '';
+          });
+        },
         onResumeRun: pending
           ? () => {
               this.audio.unlock();

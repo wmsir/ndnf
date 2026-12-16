@@ -139,7 +139,8 @@ export function renderFloorDecals(
 export function renderTelegraphs(
   ctx: CanvasRenderingContext2D,
   zones: readonly TelegraphZone[],
-  camX: number
+  camX: number,
+  colorblindMode = false,
 ): void {
   for (let i = 0; i < zones.length; i++) {
     const z = zones[i];
@@ -154,16 +155,29 @@ export function renderTelegraphs(
 
     if (z.kind === 'circle') {
       ctx.scale(1, 0.48);
-      ctx.fillStyle = 'rgba(255, 42, 72, 0.14)';
-      ctx.strokeStyle = dodgeWindow ? '#ffe07d' : z.color || '#ff425e';
-      ctx.lineWidth = dodgeWindow ? 3.5 : 2.5;
+      if (colorblindMode) ctx.setLineDash([10, 6]);
+      ctx.fillStyle = colorblindMode ? 'rgba(255, 200, 32, 0.18)' : 'rgba(255, 42, 72, 0.14)';
+      ctx.strokeStyle = colorblindMode
+        ? dodgeWindow
+          ? '#ffffff'
+          : '#ffcf24'
+        : dodgeWindow
+          ? '#ffe07d'
+          : z.color || '#ff425e';
+      ctx.lineWidth = dodgeWindow ? 3.8 : 2.6;
       ctx.beginPath();
       ctx.arc(0, 0, z.radius, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
       const fillR = z.radius * fillRatio;
-      ctx.fillStyle = dodgeWindow ? 'rgba(255, 118, 72, 0.42)' : 'rgba(255, 58, 86, 0.30)';
+      ctx.fillStyle = colorblindMode
+        ? dodgeWindow
+          ? 'rgba(255, 232, 92, 0.48)'
+          : 'rgba(255, 190, 40, 0.34)'
+        : dodgeWindow
+          ? 'rgba(255, 118, 72, 0.42)'
+          : 'rgba(255, 58, 86, 0.30)';
       ctx.beginPath();
       ctx.arc(0, 0, fillR, 0, Math.PI * 2);
       ctx.fill();
@@ -174,6 +188,18 @@ export function renderTelegraphs(
         ctx.beginPath();
         ctx.arc(0, 0, fillR, 0, Math.PI * 2);
         ctx.stroke();
+      }
+      if (colorblindMode) {
+        ctx.setLineDash([]);
+        ctx.scale(1, 1 / 0.48);
+        ctx.font = '900 18px Inter, "PingFang SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.strokeText('⚠', 0, -4);
+        ctx.fillStyle = dodgeWindow ? '#ffffff' : '#ffe04a';
+        ctx.fillText('⚠', 0, -4);
       }
     } else {
       const hw = z.width * 0.5;

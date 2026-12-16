@@ -34,12 +34,11 @@ export interface ProductDef {
 export const PRODUCTS: ProductDef[] = [
   {
     id: 'supporter_pack',
-    name: '破晓支持者礼包',
-    tagline: '支持开发 · 三职业专属外观 · 免广告',
+    name: '破晓典藏外观包',
+    tagline: '四职业「破晓金」外观 · 金焰武器光环 · 先驱称号',
     contents: [
-      '免广告特权：游戏内接入广告后，「再战一次」与每日补给加倍无需看广告',
-      '三职业「破晓金」配色外观',
-      '「破晓金焰」武器光环',
+      '四职业（猩红断刃 / 流光剑客 / 虚咒术士 / 霜戟守望）「破晓金」配色外观',
+      '「破晓金焰」全职业武器光环',
       '专属称号「破晓先驱」',
     ],
     priceFen: 1800,
@@ -50,8 +49,8 @@ export const PRODUCTS: ProductDef[] = [
   {
     id: 'skin_frost_pack',
     name: '霜月配色包',
-    tagline: '三职业冰蓝配色外观',
-    contents: ['狂战士 / 剑客 / 术士「霜月」配色外观'],
+    tagline: '全四职业冰蓝配色外观',
+    contents: ['猩红断刃 / 流光剑客 / 虚咒术士 / 霜戟守望「霜月」配色外观'],
     priceFen: 600,
     grants: ['skin_frost'],
     codeIndex: 2,
@@ -59,8 +58,8 @@ export const PRODUCTS: ProductDef[] = [
   {
     id: 'skin_venom_pack',
     name: '翠毒配色包',
-    tagline: '三职业翠绿配色外观',
-    contents: ['狂战士 / 剑客 / 术士「翠毒」配色外观'],
+    tagline: '全四职业翠绿配色外观',
+    contents: ['猩红断刃 / 流光剑客 / 虚咒术士 / 霜戟守望「翠毒」配色外观'],
     priceFen: 600,
     grants: ['skin_venom'],
     codeIndex: 3,
@@ -77,8 +76,8 @@ export const PRODUCTS: ProductDef[] = [
   {
     id: 'collector_bundle',
     name: '典藏全收集',
-    tagline: '以上全部内容，一次拥有',
-    contents: ['包含破晓支持者礼包、霜月 / 翠毒配色包、星辉光环包全部内容'],
+    tagline: '以上全部外观、光环与称号，一次拥有',
+    contents: ['包含破晓典藏外观包、霜月 / 翠毒配色包、星辉光环包全部内容（全四职业通用）'],
     priceFen: 3000,
     grants: [
       'perk_ad_free',

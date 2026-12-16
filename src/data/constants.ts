@@ -11,7 +11,7 @@ import type {
 declare const __APP_VERSION__: string | undefined;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '1.2.0';
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '1.2.1';
 
 // ----------------------------------------------------------------------------
 // 2.5D Belt-Scroller Stage & Physics Constants
@@ -65,8 +65,8 @@ export const EXTRACT_CONFIG = {
 export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
   normal: {
     id: 'normal',
-    name: '普通',
-    badge: 'Normal',
+    name: '晨曦',
+    badge: '初探',
     hpMult: 1.0,
     atkMult: 0.85,
     aggroMult: 0.9,
@@ -77,11 +77,11 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
   },
   expert: {
     id: 'expert',
-    name: '冒险',
-    badge: 'Expert',
-    hpMult: 1.25,
-    atkMult: 1.05,
-    aggroMult: 1.05,
+    name: '暮色',
+    badge: '进阶',
+    hpMult: 1.32,
+    atkMult: 1.22,
+    aggroMult: 1.12,
     epicChance: 0.32,
     goldMult: 1.25,
     crystalMult: 1.25,
@@ -89,11 +89,11 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
   },
   master: {
     id: 'master',
-    name: '勇士',
-    badge: 'Master',
-    hpMult: 1.55,
-    atkMult: 1.28,
-    aggroMult: 1.2,
+    name: '永夜',
+    badge: '高危',
+    hpMult: 1.72,
+    atkMult: 1.62,
+    aggroMult: 1.34,
     epicChance: 0.5,
     goldMult: 1.55,
     crystalMult: 1.6,
@@ -101,11 +101,11 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
   },
   king: {
     id: 'king',
-    name: '王者',
-    badge: 'King',
-    hpMult: 1.95,
-    atkMult: 1.55,
-    aggroMult: 1.38,
+    name: '深渊',
+    badge: '绝境',
+    hpMult: 2.22,
+    atkMult: 2.15,
+    aggroMult: 1.58,
     epicChance: 0.75,
     goldMult: 2.0,
     crystalMult: 2.2,
@@ -163,7 +163,7 @@ export const RARITY_META: Record<
   }
 > = {
   common: {
-    name: '普通',
+    name: '凡铁',
     color: '#c8cdd6',
     bg: 'rgba(200,205,214,0.12)',
     affixCount: 0,
@@ -171,7 +171,7 @@ export const RARITY_META: Record<
     sellGold: 35,
   },
   rare: {
-    name: '稀有',
+    name: '精良',
     color: '#5ec8ff',
     bg: 'rgba(94,200,255,0.14)',
     affixCount: 1,
@@ -179,7 +179,7 @@ export const RARITY_META: Record<
     sellGold: 85,
   },
   unique: {
-    name: '神器',
+    name: '圣遗',
     color: '#ff66d9',
     bg: 'rgba(255,102,217,0.16)',
     affixCount: 2,
@@ -187,7 +187,7 @@ export const RARITY_META: Record<
     sellGold: 180,
   },
   epic: {
-    name: '史诗',
+    name: '秘典',
     color: '#ffb038',
     bg: 'rgba(255,176,56,0.18)',
     affixCount: 3,
@@ -195,7 +195,7 @@ export const RARITY_META: Record<
     sellGold: 360,
   },
   mythic: {
-    name: '太初神话',
+    name: '太初',
     color: '#ff425e',
     bg: 'rgba(255,66,94,0.22)',
     affixCount: 4,

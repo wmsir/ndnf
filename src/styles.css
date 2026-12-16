@@ -3856,15 +3856,16 @@ textarea,
 
 .hud-tutorial {
   position: absolute;
-  top: 112px;
+  top: auto;
+  bottom: 108px;
   left: 50%;
   transform: translateX(-50%);
-  max-width: min(520px, 86%);
-  padding: 10px 14px;
+  max-width: min(560px, 88%);
+  padding: 9px 14px;
   border-radius: 10px;
-  background: rgba(18, 14, 30, 0.9);
+  background: rgba(18, 14, 30, 0.92);
   border: 1px solid #b46bff;
-  box-shadow: 0 0 18px rgba(180, 107, 255, 0.3);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55), 0 0 18px rgba(180, 107, 255, 0.3);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -3900,7 +3901,8 @@ textarea,
 }
 
 .stage-shell.is-mobile .hud-tutorial {
-  top: 64px;
+  top: auto;
+  bottom: 18px;
   padding: 6px 10px;
 }
 
@@ -4376,19 +4378,222 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
    ========================================================================== */
 
 .hud-bond-desktop {
-  max-width: 456px;
-  flex-shrink: 1;
+  max-width: none;
+  flex-shrink: 0;
 }
 
 .hud-bond-desktop .element-bond-strip {
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .hud-bond-desktop .bond-pill {
-  padding: 2px 6px;
-  font-size: 10.5px;
+  padding: 2px 5px;
+  font-size: 10px;
   white-space: nowrap;
+}
+
+.hud-kb-hint {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 10.5px !important;
+  padding: 3px 9px !important;
+}
+
+/* Title legal, 12+ badge & health notice */
+.title-footer {
+  flex-direction: column;
+  gap: 4px;
+  align-items: stretch;
+}
+
+.title-footer-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.age-badge-12 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #fff;
+  background: linear-gradient(135deg, #2596be, #1b6ca8);
+  border: 1px solid #7fe3ff;
+  letter-spacing: 0.04em;
+}
+
+.title-legal-btn {
+  padding: 2px 8px !important;
+  font-size: 11px !important;
+}
+
+.health-gaming-notice {
+  font-size: 10px;
+  color: rgba(206, 198, 224, 0.72);
+  text-align: center;
+  line-height: 1.4;
+}
+
+/* Codex glossary handbook */
+.handbook-box {
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  padding-top: 10px;
+  margin-top: 4px;
+}
+
+.handbook-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.handbook-item {
+  background: rgba(16, 13, 25, 0.85);
+  border: 1px solid #3c344f;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  color: #d6cee6;
+  line-height: 1.5;
+}
+
+/* Portrait phone combat rotate guard */
+.portrait-combat-guard {
+  display: none;
+}
+
+.stage-shell.is-portrait.scene-combat:not(.portrait-override) .portrait-combat-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(7, 6, 12, 0.94);
+  backdrop-filter: blur(8px);
+}
+
+.portrait-guard-card {
+  width: min(320px, 100%);
+  padding: 22px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.portrait-guard-ico {
+  font-size: 38px;
+  color: #ffe6ab;
+  animation: portrait-tilt 2.2s ease-in-out infinite;
+}
+
+@keyframes portrait-tilt {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-90deg); }
+}
+
+/* Portrait phone Hub layout: zero horizontal overflow, sticky start CTA, scrollable tabs */
+.stage-shell.is-portrait .hub-screen {
+  overflow-x: hidden;
+  padding: 8px !important;
+  gap: 8px !important;
+}
+
+.stage-shell.is-portrait .hub-header {
+  flex-direction: column-reverse;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px !important;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.stage-shell.is-portrait .hub-resources {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+
+.stage-shell.is-portrait .hub-resources .res-chip {
+  font-size: 11px;
+  padding: 2px 6px;
+}
+
+.stage-shell.is-portrait .hub-nav {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 6px;
+  width: 100%;
+  padding-bottom: 2px;
+}
+
+.stage-shell.is-portrait .hub-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.stage-shell.is-portrait .hub-tab-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.stage-shell.is-portrait .hub-body {
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  flex: 1;
+}
+
+.stage-shell.is-portrait .hok-stage-console {
+  overflow: visible;
+}
+
+.stage-shell.is-portrait .hok-start-bar {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 8px 0 4px;
+  background: linear-gradient(180deg, rgba(11, 9, 18, 0), rgba(11, 9, 18, 0.96) 30%);
+  z-index: 12;
+}
+
+.stage-shell.is-portrait .handbook-grid {
+  grid-template-columns: 1fr;
+}
+
+/* Desktop Hub Expedition balanced layout (fills center showcase richly) */
+@media (min-width: 1024px) {
+  .hok-lobby-grid {
+    grid-template-columns: 205px minmax(360px, 1.18fr) minmax(350px, 1fr) !important;
+    align-items: stretch;
+  }
+
+  .hok-hero-roster {
+    justify-content: space-between;
+  }
+
+  .hok-showcase-portrait {
+    width: 168px !important;
+    height: 168px !important;
+  }
 }
 
 .hub-group-wrap {

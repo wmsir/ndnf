@@ -1,6 +1,6 @@
 {
   "name": "abyss-breaker",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "productName": "深渊契约",
   "description": "深渊契约：破晓回响，横版动作 Roguelite（网页版、手机版、电脑版）",
   "author": "wmsir",
@@ -61,6 +61,9 @@
     },
     "files": [
       "dist/**/*",
+      "!dist/assets/backgrounds/*.png",
+      "!dist/assets/portraits/*.png",
+      "!dist/assets/sprites/*.png",
       "electron/**/*",
       "package.json"
     ],

@@ -77,6 +77,7 @@ export interface TitleScreenHandlers {
   onQuickDaily: () => void;
   onToggleAudio: () => void;
   onOpenSettings: () => void;
+  onOpenLegal?: () => void;
   /** Present when an unfinished run was saved on this device. */
   onResumeRun?: () => void;
   /** Present in the Android and desktop apps, which can quit themselves. */
@@ -112,10 +113,10 @@ export function mountTitleScreen(
       </div>
 
       <div class="title-center">
-        <div class="title-eyebrow">2.5D ROGUELIKE ACTION · 破晓回响</div>
+        <div class="title-eyebrow">横版动作肉鸽 · 破晓回响</div>
         <h1 class="title-logo">深渊契约</h1>
         <p class="title-subtitle">
-          四大职业连招 × 24 枚元素祝福与 12 项武器核心蜕变 × 极限闪避与韧性破防 × 键鼠/手柄/触控全适配
+          裂隙重开，以元素契约与刃锋寻回破晓。
         </p>
         <div class="title-actions">
           ${resumeLabel && handlers.onResumeRun ? `<button class="bronze-btn primary" id="title-resume-btn" type="button">▶ 继续上次探索 · ${esc(resumeLabel)}</button>` : ''}
@@ -127,9 +128,18 @@ export function mountTitleScreen(
       </div>
 
       <div class="title-footer">
-        <span class="title-kb-hint">快捷键：WASD 移动 · J/鼠标左键 普攻4连 · Space/K 跳跃 · 空中下劈 · Shift/L/右键 极限闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
-        <span class="title-mobile-hint">📱 双轮盘触控：左轮盘拉至外圈疾跑 · 右轮盘 4 段连招 + 滑指瞄准/上划取消施法 + 空中下劈</span>
-        <span>${ICON_GOLD} ${save.gold} · ${ICON_CRYSTAL} ${save.abyssCrystals} · ${ICON_SOUL} ${save.abyssSouls}</span>
+        <div class="title-footer-row">
+          <span class="title-kb-hint">快捷键：WASD 移动 · J/左键 4连击 · Space/K 跳跃 · Shift/右键 极限闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
+          <span class="title-mobile-hint">📱 双轮盘触控：左轮盘疾跑 · 右轮盘 4 段连招 + 滑指瞄准/上划取消施法</span>
+          <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span>${ICON_GOLD} ${save.gold} · ${ICON_CRYSTAL} ${save.abyssCrystals} · ${ICON_SOUL} ${save.abyssSouls}</span>
+            <span class="age-badge-12" title="本游戏适合 12 周岁及以上玩家体验">12+</span>
+            ${handlers.onOpenLegal ? '<button class="iron-btn title-legal-btn" id="title-legal-btn" type="button">隐私与协议</button>' : ''}
+          </span>
+        </div>
+        <div class="health-gaming-notice">
+          抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。
+        </div>
       </div>
     </div>
   `;
@@ -138,6 +148,7 @@ export function mountTitleScreen(
   container.querySelector('#title-daily-btn')?.addEventListener('click', handlers.onQuickDaily);
   container.querySelector('#title-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
   container.querySelector('#title-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  if (handlers.onOpenLegal) container.querySelector('#title-legal-btn')?.addEventListener('click', handlers.onOpenLegal);
   const onExit = handlers.onExit;
   if (onExit) container.querySelector('#title-exit-btn')?.addEventListener('click', onExit);
   const resume = handlers.onResumeRun;
@@ -236,10 +247,8 @@ export function mountHubScreen(
     },
     {
       id: 'store',
-      label: isDesktop
-        ? '👘 衣橱'
-        : `🛍️ 商城${view.store.daily.claimedToday ? '' : ' (1)'}`,
-      title: isDesktop ? '外观收藏馆与衣橱' : '外观商城与衣橱',
+      label: view.store.isDesktopBuyout ? '👘 衣橱' : `🛍️ 商城${view.store.daily.claimedToday ? '' : ' (1)'}`,
+      title: view.store.isDesktopBuyout ? '破晓外观收藏馆与衣橱' : '外观商城与衣橱',
       active: view.activeTab === 'store',
     },
   ];
@@ -303,7 +312,7 @@ export function mountHubScreen(
               <span>${esc(d.name)}</span><span>${d.badge}</span>
             </div>
             <div class="diff-sub-line">
-              史诗 ${Math.round(d.epicChance * 100)}% · ×${d.crystalMult}
+              秘典 ${Math.round(d.epicChance * 100)}% · ×${d.crystalMult}
             </div>
           </button>
         `;
@@ -436,7 +445,7 @@ export function mountHubScreen(
         <div class="gothic-panel expedition-side hok-stage-console">
           <div class="hok-console-scroll">
             <div>
-              <div class="hok-sec-label">关卡难度 · 地下城等级</div>
+              <div class="hok-sec-label">远征契阶 · 深渊深度</div>
               <div class="diff-grid">${diffBtns}</div>
             </div>
 
@@ -469,9 +478,11 @@ export function mountHubScreen(
               : `⏱️ 节奏：单房 ${SESSION_PACING_SUMMARY.roomSeconds} · 单幕 ${SESSION_PACING_SUMMARY.actMinutes} · 满通 ${SESSION_PACING_SUMMARY.fullRunMinutes}`}
           </div>
 
-          <button class="bronze-btn primary hok-start-cta" id="hub-start-run-btn" type="button">
-            ⚔️ 立即出征 · 选关开战 →
-          </button>
+          <div class="hok-start-bar">
+            <button class="bronze-btn primary hok-start-cta" id="hub-start-run-btn" type="button">
+              ⚔️ 立即出征 · 选关开战 →
+            </button>
+          </div>
         </div>
       </div>
     `;

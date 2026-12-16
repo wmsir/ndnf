@@ -1244,13 +1244,14 @@ function renderProp(
     ctx.restore();
 
     ctx.save();
+    const labelX = Math.max(52, Math.min(STAGE_W - 52, sx));
     ctx.font = '800 11px Inter, "PingFang SC", sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(0,0,0,0.88)';
-    ctx.strokeText('❄ 霜晶柱', sx, sy - h - 12);
+    ctx.strokeText('❄ 霜晶柱', labelX, sy - h - 12);
     ctx.fillStyle = '#a8f0ff';
-    ctx.fillText('❄ 霜晶柱', sx, sy - h - 12);
+    ctx.fillText('❄ 霜晶柱', labelX, sy - h - 12);
     if (prop.hp > 0 && prop.hp < prop.maxHp) {
       const pct = Math.max(0, Math.min(1, prop.hp / Math.max(1, prop.maxHp)));
       ctx.fillStyle = 'rgba(0,0,0,0.82)';
@@ -1391,13 +1392,14 @@ function renderProp(
     ctx.fillRect(sx - barW * 0.5, sy - h - 13, barW * pct, 6);
 
     const bounceY = sy - h - 22 - Math.sin(simTime * 7) * 4;
+    const pylonLabelX = Math.max(76, Math.min(STAGE_W - 76, sx));
     ctx.font = '900 12px Inter, "PingFang SC", sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 3.5;
     ctx.strokeStyle = 'rgba(8, 6, 14, 0.92)';
-    ctx.strokeText('▼ 优先击碎充能柱!', sx, bounceY);
+    ctx.strokeText('▼ 优先击碎充能柱!', pylonLabelX, bounceY);
     ctx.fillStyle = '#ffe082';
-    ctx.fillText('▼ 优先击碎充能柱!', sx, bounceY);
+    ctx.fillText('▼ 优先击碎充能柱!', pylonLabelX, bounceY);
     ctx.restore();
     return;
   }
@@ -1685,7 +1687,7 @@ export function renderCombatWorld(
   drawBackground(ctx, world.bgKey, camX, world.simTime);
 
   renderFloorDecals(ctx, world.decals, camX);
-  renderTelegraphs(ctx, world.telegraphs, camX);
+  renderTelegraphs(ctx, world.telegraphs, camX, world.colorblindMode);
   renderVoidRifts(ctx, world.voidRifts, camX, world.simTime);
 
   const activeBoss = world.enemies.find((e) => e.isBoss && e.hp > 0 && e.state !== 'dead') ?? null;

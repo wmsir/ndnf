@@ -202,6 +202,8 @@ export class CombatWorld {
   public screenShakeScale = 1;
   public showDamageNumbers = true;
   public reduceFlash = false;
+  public colorblindMode = false;
+  public assistMode = false;
   /** Real-time seconds of slow motion left (final kill of a room, boss kills) */
   public slowmoTimer = 0;
   /** Red screen-edge flash after the player takes damage */
@@ -358,10 +360,17 @@ export class CombatWorld {
     }
 
     this.bonuses = opts.playerBonuses ?? {};
-    this.potionMax = Math.max(2, this.bonuses.potionMax ?? 3);
+    const diffPotionDelta =
+      this.difficultyId === 'king' ? -2 : this.difficultyId === 'master' ? -1 : 0;
+    const minPots = this.difficultyId === 'king' ? 1 : 2;
+    this.potionMax = Math.max(minPots, (this.bonuses.potionMax ?? 3) + diffPotionDelta);
+    const mpBonusPots = this.classId === 'elementalist' ? 1 : 0;
     this.potions = opts.initialPotions
-      ? { ...opts.initialPotions }
-      : { hp: this.potionMax, mp: this.potionMax };
+      ? {
+          hp: Math.min(this.potionMax, opts.initialPotions.hp),
+          mp: Math.min(this.potionMax + mpBonusPots, opts.initialPotions.mp),
+        }
+      : { hp: this.potionMax, mp: this.potionMax + mpBonusPots };
 
     this.audio = opts.audio;
     this.callbacks = opts.callbacks;
@@ -633,10 +642,13 @@ export class CombatWorld {
     }
 
     // Standard combat room: 3-wave encounter + theme-matched room trial challenge
+    // Keep Act 1 Layer 0 completely calm (no countdown trial during onboarding) and avoid timed speed trials on Layer 1.
     this.totalWaves = 3;
     this.waveIndex = 1;
     const speedTarget = this.act <= 1 ? 36 : this.act === 2 ? 44 : 52;
-    if (this.roomTheme === 'trial') {
+    if (this.act === 1 && this.layer === 0) {
+      this.roomTrialState = null;
+    } else if (this.roomTheme === 'trial') {
       this.roomTrialState = {
         kind: 'combo',
         target: 24,
@@ -647,7 +659,7 @@ export class CombatWorld {
         failed: false,
         rewarded: false,
       };
-    } else if (this.roomTheme === 'blitz' || this.rng() < 0.5) {
+    } else if (!(this.act === 1 && this.layer <= 1) && (this.roomTheme === 'blitz' || this.rng() < 0.5)) {
       this.roomTrialState = {
         kind: 'speed',
         target: speedTarget,
@@ -1803,8 +1815,19 @@ export class CombatWorld {
     p.superArmor = false;
     this.activeChainCancelMult = 1;
 
-    p.dodgeCooldown = this.aspectId === 'bm_aerial_tempest' ? 0.48 : 0.62;
-    p.invulnTimer = Math.max(p.invulnTimer, isPerfect ? 0.34 : 0.24);
+    const baseDodgeCd =
+      p.classId === 'elementalist'
+        ? 0.48
+        : this.aspectId === 'bm_aerial_tempest'
+          ? 0.48
+          : 0.62;
+    const extraIFrames =
+      (p.classId === 'elementalist' ? 0.08 : 0) + (this.assistMode ? 0.1 : 0);
+    p.dodgeCooldown = baseDodgeCd;
+    p.invulnTimer = Math.max(p.invulnTimer, (isPerfect ? 0.34 : 0.24) + extraIFrames);
+    if (p.classId === 'elementalist') {
+      p.mp = Math.min(p.maxMp, p.mp + 18);
+    }
 
     if (isPerfect) {
       this.triggerSlowmo(0.28);
@@ -3935,6 +3958,7 @@ export class CombatWorld {
       actors: [this.player, ...this.enemies],
       mods: this.mods,
       aspectId: this.aspectId,
+      assistMode: this.assistMode,
       voidRifts: this.voidRifts,
       projectiles: this.projectiles,
       rng: this.rng,

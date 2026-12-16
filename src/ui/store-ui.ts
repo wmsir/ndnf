@@ -63,7 +63,7 @@ export const COSMETIC_UNLOCK_RULES: Record<EntitlementId, CosmeticUnlockRule> = 
   aura_jade: {
     entitlement: 'aura_jade',
     shardCost: 8,
-    milestoneLabel: '击破 3 深渊柱或 8 残片',
+    milestoneLabel: '击破 3 裂隙魔碑或 8 残片',
     checkMilestone: (s) => s.stats.pillarsCleared >= 3,
   },
   aura_dawn: {
@@ -319,8 +319,8 @@ export function renderStoreTab(view: StoreView): string {
         <div class="store-daily">
           <div>
             <div style="font-size:14px;font-weight:900;color:#ffe6ab">🎁 每日补给</div>
-            <div class="settings-hint">连续第 ${d.streak} 天：${ICON_GOLD} ${d.gold} · ${ICON_CRYSTAL} ${d.crystals}${d.doubleMode !== 'none' ? '（可加倍）' : ''}</div>
-            <div class="settings-hint">连续领取奖励逐日增加，第 7 天额外 +10 结晶；断签只会从第 1 天重新开始。</div>
+            <div class="settings-hint">累计第 ${d.streak} 天：${ICON_GOLD} ${d.gold} · ${ICON_CRYSTAL} ${d.crystals}${d.doubleMode !== 'none' ? '（可加倍）' : ''}</div>
+            <div class="settings-hint">累计领取奖励逐日递增，第 7 天起额外 +10 结晶；漏领不会重置进度。</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">${dailyBtns}</div>
         </div>

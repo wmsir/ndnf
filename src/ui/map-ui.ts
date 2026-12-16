@@ -38,9 +38,9 @@ const NODE_STYLE: Record<
   },
   hell_pillar: {
     icon: '🔮',
-    tag: '深渊狂宴柱',
+    tag: '裂隙魔碑',
     color: '#c27dff',
-    desc: '击碎异界柱召唤深渊恶魔与宝藏哥布林，必掉神器/史诗光柱！',
+    desc: '击碎异界魔碑召唤裂隙魔潮与贪婪秘匣妖，必掉圣遗/秘典光柱！',
   },
   campfire: {
     icon: '🔥',
@@ -56,7 +56,7 @@ const NODE_STYLE: Record<
   },
   shop: {
     icon: ICON_SHOP,
-    tag: '哥布林黑市',
+    tag: '裂隙行商',
     color: '#ffd24c',
     desc: '用局内金币购买高阶装备、祝福卷轴、药水与复活币。',
   },
@@ -340,7 +340,7 @@ export function mountMapScreen(
             </div>
             <div class="map-legend">
               <span>⚔️ 战斗</span>
-              <span style="color:#c27dff">🔮 深渊狂宴柱</span>
+              <span style="color:#c27dff">🔮 裂隙魔碑</span>
               <span style="color:#ff9d3b">🔥 篝火</span>
               <span style="color:#ff425e">🩸 祭坛</span>
               <span style="color:#ffd24c">${ICON_SHOP} 黑市</span>
@@ -571,7 +571,7 @@ export function mountGoblinShopModal(
       <div class="gothic-panel" style="width:740px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <div>
-            <div style="font-size:21px;font-weight:900;color:#ffd24c;font-family:var(--font-display)">${ICON_SHOP} 哥布林黑市商行</div>
+            <div style="font-size:21px;font-weight:900;color:#ffd24c;font-family:var(--font-display)">${ICON_SHOP} 裂隙行商</div>
             <div style="font-size:12px;color:var(--text-secondary)">“冒险家，只要金币够多，太初神器也能弄到手！”</div>
           </div>
           <div class="res-chip" style="border-color:#ffd24c;color:#ffe69e">当前金币：${ICON_GOLD} ${opts.gold}</div>

@@ -26,7 +26,7 @@ function esc(s: string): string {
 }
 
 const CLASS_LABELS: Record<ClassId, string> = {
-  berserker: '狂战士',
+  berserker: '猩红断刃',
   blademaster: '流光剑客',
   elementalist: '虚咒术士',
   warden: '霜戟守望',
@@ -90,6 +90,7 @@ export interface SettingsHandlers {
   onOpenSavesFolder?: () => void;
   onExportSave: () => string;
   onImportSave: (code: string) => void;
+  onOpenLegal?: () => void;
   onClose: () => void;
 }
 
@@ -158,9 +159,9 @@ export function mountSettingsModal(
               <div class="settings-seg-row">${intensityGroup('gamepadRumble', a11y.gamepadRumble, ['关闭', '柔和 50%', '标准 100%'])}</div>
             </div>
             <div>
-              <div class="settings-hint" style="margin-bottom:4px">HUD 界面缩放（掌机 / Steam Deck 推荐 115%）</div>
+              <div class="settings-hint" style="margin-bottom:4px">HUD 界面与文字缩放（掌机 / 手机推荐 115%~140%）</div>
               <div class="settings-seg-row">
-                ${([1, 1.15, 1.25] as HudScaleLevel[])
+                ${([1, 1.15, 1.25, 1.4, 1.5] as HudScaleLevel[])
                   .map(
                     (sc) =>
                       `<button class="diff-btn ${a11y.hudScale === sc ? 'active' : ''}" data-a11y-hud="${sc}" type="button">${Math.round(sc * 100)}%</button>`,
@@ -192,6 +193,12 @@ export function mountSettingsModal(
               </button>
               <button class="audio-toggle-btn ${a11y.reduceFlash ? 'is-synth' : ''}" data-a11y-bool="reduceFlash" type="button">
                 ${a11y.reduceFlash ? '🌙 光敏减弱：开' : '☀️ 光敏减弱：关'}
+              </button>
+              <button class="audio-toggle-btn ${a11y.colorblindMode ? 'is-synth' : ''}" data-a11y-bool="colorblindMode" type="button">
+                ${a11y.colorblindMode ? '👁️ 色盲高对比：开' : '👁️ 色盲高对比：关'}
+              </button>
+              <button class="audio-toggle-btn ${a11y.assistMode ? 'is-synth' : ''}" data-a11y-bool="assistMode" type="button" title="开启后受到伤害降低 30%，闪避无敌帧延长 +0.10 秒">
+                ${a11y.assistMode ? '🛡️ 辅助模式：开 (-30%伤)' : '🛡️ 辅助模式：关'}
               </button>
             </div>
           </div>
@@ -316,14 +323,20 @@ export function mountSettingsModal(
         </div>
         <textarea class="code-input" id="settings-export-box" rows="2" readonly placeholder="点「生成存档码」后会出现在这里"></textarea>
         <textarea class="code-input" id="settings-import-box" rows="2" placeholder="在这里粘贴其他设备的存档码"></textarea>
-        <button class="iron-btn" id="settings-import" type="button">导入存档码（会覆盖当前进度）</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="iron-btn" id="settings-import" type="button">导入存档码（会覆盖当前进度）</button>
+          ${handlers.onOpenLegal ? '<button class="iron-btn" id="settings-legal-btn" type="button">📜 隐私政策与用户协议</button>' : ''}
+        </div>
       </section>
     `
     : `
       <section class="settings-section">
         <div class="settings-label">存档管理</div>
         <div class="settings-hint">当前正在深渊探索中，进度已自动保存。返回标题界面或破晓营地后，即可切换 3 个独立存档位或导入/导出存档码。</div>
-        ${view.canOpenSavesFolder && handlers.onOpenSavesFolder ? '<button class="iron-btn" id="settings-open-saves-dir" type="button" style="align-self:flex-start">📂 打开本地存档文件夹</button>' : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${view.canOpenSavesFolder && handlers.onOpenSavesFolder ? '<button class="iron-btn" id="settings-open-saves-dir" type="button">📂 打开本地存档文件夹</button>' : ''}
+          ${handlers.onOpenLegal ? '<button class="iron-btn" id="settings-legal-btn" type="button">📜 隐私政策与用户协议</button>' : ''}
+        </div>
       </section>
     `;
 
@@ -430,9 +443,15 @@ export function mountSettingsModal(
       });
       container.querySelectorAll<HTMLButtonElement>('[data-a11y-bool]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const key = btn.dataset.a11yBool as 'showDamageNumbers' | 'reduceFlash';
+          const key = btn.dataset.a11yBool as
+            | 'showDamageNumbers'
+            | 'reduceFlash'
+            | 'colorblindMode'
+            | 'assistMode';
           if (key === 'showDamageNumbers') onUpdateA11y({ showDamageNumbers: !a11y.showDamageNumbers });
           else if (key === 'reduceFlash') onUpdateA11y({ reduceFlash: !a11y.reduceFlash });
+          else if (key === 'colorblindMode') onUpdateA11y({ colorblindMode: !a11y.colorblindMode });
+          else if (key === 'assistMode') onUpdateA11y({ assistMode: !a11y.assistMode });
         });
       });
     }
@@ -549,6 +568,12 @@ export function mountSettingsModal(
       const code = box?.value.trim() ?? '';
       if (code) handlers.onImportSave(code);
     });
+    if (handlers.onOpenLegal) {
+      container.querySelector('#settings-legal-btn')?.addEventListener('click', () => {
+        clearActiveRebind();
+        handlers.onOpenLegal?.();
+      });
+    }
   };
 
   renderTabContent();
@@ -562,14 +587,31 @@ export interface PauseHandlers {
 
 export function mountPauseModal(
   container: HTMLElement,
-  info: { roomLabel: string; goldRetained: number; crystalsRetained: number; itemsCount: number },
+  info: {
+    roomLabel: string;
+    goldRetained: number;
+    crystalsRetained: number;
+    itemsCount: number;
+    aspectName?: string | null;
+    boonNames?: string[];
+    controlsHint?: string;
+  },
   handlers: PauseHandlers,
 ): void {
+  const boonsHtml =
+    info.boonNames && info.boonNames.length > 0
+      ? info.boonNames.map((n) => `<span class="badge-pill" style="font-size:11px">${esc(n)}</span>`).join('')
+      : '<span style="color:var(--text-secondary);font-size:11px">本局尚未获得祝福</span>';
   container.innerHTML = `
     <div class="modal-overlay" data-modal="pause">
-      <div class="gothic-panel" style="width:420px;max-width:100%;padding:24px;display:flex;flex-direction:column;gap:12px;text-align:center">
+      <div class="gothic-panel" style="width:480px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:12px;text-align:center">
         <div style="font-size:24px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">⏸ 已暂停</div>
-        <div style="font-size:12px;color:var(--text-secondary)">${esc(info.roomLabel)}</div>
+        <div style="font-size:12px;color:var(--text-secondary)">${esc(info.roomLabel)}${info.aspectName ? ` · ⚒️ ${esc(info.aspectName)}` : ''}</div>
+        <div style="text-align:left;background:rgba(16,13,25,0.82);border:1px solid #3c344f;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;">
+          <div style="font-size:11px;font-weight:800;color:#ffe6ab">本局祝福一览（${info.boonNames?.length ?? 0}）</div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:76px;overflow-y:auto">${boonsHtml}</div>
+          ${info.controlsHint ? `<div style="font-size:11px;color:#c9c1d9;border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;margin-top:2px">🎮 ${esc(info.controlsHint)}</div>` : ''}
+        </div>
         <button class="bronze-btn primary" id="pause-resume" type="button" data-back="1">继续战斗</button>
         <button class="iron-btn" id="pause-settings" type="button">⚙️ 设置</button>
         <button class="iron-btn" id="pause-abandon" type="button" style="color:#ff8ea0">放弃本局</button>
@@ -593,6 +635,40 @@ export function mountPauseModal(
     confirmBox?.classList.add('ui-hidden');
   });
   container.querySelector('#pause-abandon-yes')?.addEventListener('click', handlers.onAbandon);
+}
+
+export function mountLegalModal(
+  container: HTMLElement,
+  onClose: () => void,
+): void {
+  container.innerHTML = `
+    <div class="modal-overlay" data-modal="legal">
+      <div class="gothic-panel settings-panel" style="width:560px;text-align:left">
+        <div class="settings-head">
+          <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">📜 隐私政策、用户协议与适龄提示</div>
+          <button class="iron-btn" id="legal-close" type="button" data-back="1">关闭</button>
+        </div>
+        <div style="font-size:12px;color:#dcd4ea;line-height:1.65;display:flex;flex-direction:column;gap:10px;max-height:66vh;overflow-y:auto;padding-right:4px">
+          <div style="background:rgba(28,22,42,0.85);border:1px solid #4e3f69;border-radius:8px;padding:10px">
+            <strong style="color:#ffd87a">适龄提示（12+）与《健康游戏忠告》</strong><br/>
+            本游戏适合 12 周岁及以上玩家体验。抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。
+          </div>
+          <div>
+            <strong style="color:#ffe6ab">一、隐私保护声明（纯单机零收集）</strong><br/>
+            1. 本游戏当前为纯单机离线版本，不收集任何个人身份信息、手机号、地理位置、通讯录或设备广告标识符。<br/>
+            2. 当前版本未接入第三方广告或统计埋点 SDK；所有存档、键位偏好与设置仅保存于您的本地设备中。<br/>
+            3. 您可随时在「设置 → 存档管理」导出存档码、清除或重置本地存档；卸载或清理浏览器缓存即可彻底删除。
+          </div>
+          <div>
+            <strong style="color:#ffe6ab">二、用户协议与版权声明</strong><br/>
+            1. 本游戏仅限个人非商业娱乐游玩；全部外观收藏均可通过通关成就与局内深渊残片免费解锁，不提供诱导消费或数值付费。<br/>
+            2. 如未来版本上线联机、云存档或商城功能，将在启用前依法完成合规资质并再次弹窗明示征求您的同意。
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  container.querySelector('#legal-close')?.addEventListener('click', onClose);
 }
 
 export function mountConfirmModal(

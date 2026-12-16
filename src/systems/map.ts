@@ -33,10 +33,10 @@ export function hashDateSeed(dateStr: string): number {
 
 const NODE_LABELS: Record<MapNodeType, string> = {
   combat: '深渊激战',
-  hell_pillar: '深渊狂宴柱',
+  hell_pillar: '裂隙魔碑',
   campfire: '营地篝火',
   altar: '祝福祭坛',
-  shop: '哥布林黑市',
+  shop: '裂隙行商',
   event: '未知事件',
   boss: '领主殿堂',
 };

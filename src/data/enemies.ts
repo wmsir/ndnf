@@ -3,7 +3,7 @@ import type { EnemyDef, EnemyId, MoveDef } from '../types.ts';
 export const ENEMIES: Record<EnemyId, EnemyDef> = {
   goblin: {
     id: 'goblin',
-    name: '哥布林刀兵',
+    name: '蚀骨掠刃者',
     maxHp: 460,
     atk: 18,
     def: 10,
@@ -26,7 +26,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
 
   goblin_thrower: {
     id: 'goblin_thrower',
-    name: '哥布林掷石手',
+    name: '蚀骨掷火手',
     maxHp: 380,
     atk: 20,
     def: 8,
@@ -49,7 +49,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
 
   lugaru: {
     id: 'lugaru',
-    name: '影爪猫魔',
+    name: '夜影猎犬',
     maxHp: 580,
     atk: 23,
     def: 12,
@@ -72,7 +72,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
 
   elite_lugaru: {
     id: 'elite_lugaru',
-    name: '猩红狂爪猫魔',
+    name: '猩红噬影兽',
     isElite: true,
     maxHp: 1550,
     atk: 32,
@@ -97,7 +97,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
 
   treasure_goblin: {
     id: 'treasure_goblin',
-    name: '黄金宝藏哥布林',
+    name: '贪婪秘匣妖',
     isElite: true,
     isTreasure: true,
     maxHp: 1150,

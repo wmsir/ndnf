@@ -25,5 +25,18 @@ export default defineConfig({
     cssTarget: ['chrome70', 'safari13', 'firefox78', 'edge79'],
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/src/data/')) return 'game-data';
+          if (id.includes('/src/engine/') || id.includes('/src/render/')) return 'game-engine';
+          if (id.includes('/src/ui/')) return 'game-ui';
+          if (id.includes('/src/systems/') || id.includes('/src/platform/') || id.includes('/src/services/') || id.includes('/src/monetization/')) {
+            return 'game-systems';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

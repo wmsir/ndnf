@@ -44,7 +44,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_pillar_breaker',
     name: '狂宴征服者',
-    desc: '累计击碎并通关 3 座深渊狂宴柱。',
+    desc: '累计击碎并通关 3 座裂隙魔碑。',
     icon: '🔮',
     rewardCrystals: 30,
     target: 3,
@@ -53,7 +53,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_goblin_snatcher',
     name: '财宝截击',
-    desc: '累计击杀 2 只逃跑的黄金宝藏哥布林。',
+    desc: '累计击杀 2 只逃跑的贪婪秘匣妖。',
     icon: '🪙',
     rewardCrystals: 35,
     target: 2,

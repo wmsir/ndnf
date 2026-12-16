@@ -143,7 +143,7 @@ export class AssetRegistry {
     const item = this.assets.get(key);
     if (item) return item.url;
     const meta = this.manifest[key];
-    return meta ? resolvePublicUrl(meta.path) : '';
+    return meta ? resolvePublicUrl(meta.webp || meta.path) : '';
   }
 
   getManifest(): Record<string, AssetMeta> {

@@ -16,7 +16,12 @@ const MANIFEST_PATH = path.join(ASSETS_DIR, 'manifest.json');
 const AUDIO_MANIFEST_PATH = path.join(ASSETS_DIR, 'audio', 'manifest.json');
 
 const NEW_BACKGROUNDS = ['bg-hub', 'bg-abyss'];
-const NEW_PORTRAITS = ['portrait-elementalist', 'boss-abyss-lord-portrait'];
+const NEW_PORTRAITS = [
+  'portrait-elementalist',
+  'boss-abyss-lord-portrait',
+  'portrait-berserker',
+  'portrait-warden',
+];
 const NEW_SPRITES = [
   { key: 'hero-elementalist-idle', keyColor: 'green', scaleH: 176 },
   { key: 'hero-elementalist-walk1', keyColor: 'green', scaleH: 176 },
@@ -32,8 +37,16 @@ const NEW_SPRITES = [
 ];
 
 const BASE_EXTRA_SPRITES = [
+  { key: 'hero-berserker-idle', keyColor: 'green', scaleH: 176 },
   { key: 'hero-berserker-walk1', keyColor: 'green', scaleH: 176 },
   { key: 'hero-berserker-walk2', keyColor: 'green', scaleH: 176 },
+  { key: 'hero-berserker-attack', keyColor: 'green', scaleH: 184 },
+  { key: 'hero-berserker-skill', keyColor: 'green', scaleH: 196 },
+  { key: 'hero-warden-idle', keyColor: 'green', scaleH: 176 },
+  { key: 'hero-warden-walk1', keyColor: 'green', scaleH: 176 },
+  { key: 'hero-warden-walk2', keyColor: 'green', scaleH: 176 },
+  { key: 'hero-warden-attack', keyColor: 'green', scaleH: 186 },
+  { key: 'hero-warden-skill', keyColor: 'green', scaleH: 194 },
   { key: 'hero-blademaster-walk1', keyColor: 'magenta', scaleH: 176 },
   { key: 'hero-blademaster-walk2', keyColor: 'magenta', scaleH: 176 },
   { key: 'enemy-goblin-walk', keyColor: 'magenta', scaleH: 132 },

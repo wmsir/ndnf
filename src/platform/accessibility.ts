@@ -8,7 +8,7 @@
 import type { StorageLike } from '../systems/meta-save.ts';
 
 export type IntensityLevel = 0 | 0.5 | 1;
-export type HudScaleLevel = 1 | 1.15 | 1.25;
+export type HudScaleLevel = 1 | 1.15 | 1.25 | 1.4 | 1.5;
 export type GamepadGlyphPref = 'auto' | 'xbox' | 'playstation' | 'steamdeck';
 
 export interface AccessibilityConfig {
@@ -20,9 +20,13 @@ export interface AccessibilityConfig {
   showDamageNumbers: boolean;
   /** Photosensitivity mode: softens red damage flashes & bright full-screen blooms. */
   reduceFlash: boolean;
+  /** High-contrast colorblind assist: adds geometric patterns & icons on telegraphs/elements. */
+  colorblindMode: boolean;
+  /** Assist mode: reduces incoming damage (-30%) and widens dodge i-frames (+0.10s). */
+  assistMode: boolean;
   /** Controller dual-rumble multiplier (Xbox / DualSense / Steam Deck). */
   gamepadRumble: IntensityLevel;
-  /** UI / HUD readability scale (auto-defaults to 1.15 on Steam Deck 7" screens). */
+  /** UI / HUD readability scale (supports up to 1.5× for handhelds & small screens). */
   hudScale: HudScaleLevel;
   /** Button prompt icon set (`auto` detects Xbox / DualSense / Steam Deck from controller id). */
   gamepadGlyph: GamepadGlyphPref;
@@ -35,6 +39,8 @@ export interface AccessibilityWorldTarget {
   screenShakeScale?: number;
   showDamageNumbers?: boolean;
   reduceFlash?: boolean;
+  colorblindMode?: boolean;
+  assistMode?: boolean;
 }
 
 export const ACCESSIBILITY_STORAGE_KEY = 'abyss_covenant_v1:accessibility';
@@ -44,6 +50,8 @@ export const DEFAULT_ACCESSIBILITY: Readonly<AccessibilityConfig> = Object.freez
   hitstop: 1,
   showDamageNumbers: true,
   reduceFlash: false,
+  colorblindMode: false,
+  assistMode: false,
   gamepadRumble: 1,
   hudScale: 1,
   gamepadGlyph: 'auto',
@@ -55,7 +63,7 @@ function pickIntensity(v: unknown, fallback: IntensityLevel): IntensityLevel {
 }
 
 function pickHudScale(v: unknown, fallback: HudScaleLevel): HudScaleLevel {
-  return v === 1 || v === 1.15 || v === 1.25 ? v : fallback;
+  return v === 1 || v === 1.15 || v === 1.25 || v === 1.4 || v === 1.5 ? v : fallback;
 }
 
 function pickGlyphPref(v: unknown, fallback: GamepadGlyphPref): GamepadGlyphPref {
@@ -77,6 +85,14 @@ export function normalizeAccessibilityConfig(
         : DEFAULT_ACCESSIBILITY.showDamageNumbers,
     reduceFlash:
       typeof src.reduceFlash === 'boolean' ? src.reduceFlash : DEFAULT_ACCESSIBILITY.reduceFlash,
+    colorblindMode:
+      typeof src.colorblindMode === 'boolean'
+        ? src.colorblindMode
+        : DEFAULT_ACCESSIBILITY.colorblindMode,
+    assistMode:
+      typeof src.assistMode === 'boolean'
+        ? src.assistMode
+        : DEFAULT_ACCESSIBILITY.assistMode,
     gamepadRumble: pickIntensity(src.gamepadRumble, DEFAULT_ACCESSIBILITY.gamepadRumble),
     hudScale: pickHudScale(src.hudScale, defaultScale),
     gamepadGlyph: pickGlyphPref(src.gamepadGlyph, DEFAULT_ACCESSIBILITY.gamepadGlyph),
@@ -142,16 +158,19 @@ export class AccessibilityStore {
     if (!root) return;
     root.style.setProperty('--hud-scale', String(this.config.hudScale));
     root.dataset.reduceFlash = this.config.reduceFlash ? '1' : '0';
+    root.dataset.colorblind = this.config.colorblindMode ? '1' : '0';
     root.dataset.hudScale = String(this.config.hudScale);
   }
 
-  /** Pushes all four combat/render accessibility switches onto a live `CombatWorld`. */
+  /** Pushes all combat/render accessibility switches onto a live `CombatWorld`. */
   applyToWorld(world: AccessibilityWorldTarget | null | undefined): void {
     if (!world) return;
     world.screenShakeScale = this.config.screenShake;
     world.hitstopScale = this.config.hitstop;
     world.showDamageNumbers = this.config.showDamageNumbers;
     world.reduceFlash = this.config.reduceFlash;
+    world.colorblindMode = this.config.colorblindMode;
+    world.assistMode = this.config.assistMode;
   }
 
   onChange(cb: (cfg: AccessibilityConfig) => void): () => void {

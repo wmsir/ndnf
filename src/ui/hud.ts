@@ -198,8 +198,8 @@ export class CombatHudView {
 
             <div class="hud-right-col">
               <div class="hud-minimap-bar">
-                <span id="hud-room-badge" style="font-weight:800;color:#ffe4a6">Act 1 · 1/${LAYERS_PER_ACT}</span>
-                <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">WAVE 1/1</span>
+                <span id="hud-room-badge" style="font-weight:800;color:#ffe4a6">第 1 幕 · 1/${LAYERS_PER_ACT}</span>
+                <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">第 1/1 波</span>
                 <span id="hud-enemy-badge" style="color:#ff8699;font-weight:800">魔物 0</span>
                 <span id="hud-mult-badge" style="color:#ff9d3b;font-weight:700">×1.0</span>
                 <button class="audio-toggle-btn" id="hud-audio-btn" type="button">🎵 原声</button>
@@ -208,7 +208,7 @@ export class CombatHudView {
               </div>
               <div class="combo-badge-box" id="hud-combo-box">
                 <div class="combo-rank-letter" id="hud-rank-letter" style="color:#6b7280">F</div>
-                <div id="hud-combo-count" style="font-size:12px;font-weight:800;color:#ffe8b8">0 HIT</div>
+                <div id="hud-combo-count" style="font-size:12px;font-weight:800;color:#ffe8b8">0 连击</div>
               </div>
             </div>
           </div>
@@ -258,7 +258,7 @@ export class CombatHudView {
           <div class="awakening-cutin-strip">
             <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:160px;height:160px;border-radius:12px;border:3px solid #ffe49e;object-fit:cover;box-shadow:0 0 30px rgba(255,215,100,0.6)" />
             <div>
-              <div style="font-size:14px;letter-spacing:0.28em;color:#fff2c6;font-weight:800">AWAKENING · 深渊觉醒奥义</div>
+              <div style="font-size:14px;letter-spacing:0.28em;color:#fff2c6;font-weight:800">深渊觉醒奥义</div>
               <div id="hud-cutin-title" style="font-size:40px;font-weight:900;color:#ffffff;font-family:var(--font-display);text-shadow:0 4px 16px rgba(0,0,0,0.85)">${esc(this.classDef.skills[4]?.name ?? '觉醒奥义')}</div>
             </div>
           </div>
@@ -390,14 +390,14 @@ export class CombatHudView {
       const base =
         snap.endlessDepth > 0
           ? `无尽深潜 第${snap.endlessDepth}层`
-          : `Act ${snap.act} · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
+          : `第 ${snap.act} 幕 · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
       const themeSuffix = snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
       const want = `${base}${themeSuffix}`;
       if (roomBadge.textContent !== want) roomBadge.textContent = want;
     }
     const waveBadge = this.root.querySelector<HTMLElement>('#hud-wave-badge');
     if (waveBadge) {
-      waveBadge.textContent = `WAVE ${snap.waveIndex}/${snap.totalWaves}`;
+      waveBadge.textContent = `第 ${snap.waveIndex}/${snap.totalWaves} 波`;
     }
     const enemyBadge = this.root.querySelector<HTMLElement>('#hud-enemy-badge');
     if (enemyBadge) {
@@ -405,7 +405,7 @@ export class CombatHudView {
     }
     const waveBanner = this.root.querySelector<HTMLElement>('#hud-wave-banner');
     if (waveBanner) {
-      if (snap.waveBannerTimer > 0 && snap.waveBannerText) {
+      if (!this.tutorialActive && snap.waveBannerTimer > 0 && snap.waveBannerText) {
         waveBanner.textContent = snap.waveBannerText;
         waveBanner.classList.remove('ui-hidden');
       } else {
@@ -417,7 +417,7 @@ export class CombatHudView {
     if (objEl) {
       const trial = snap.roomTrial ?? null;
       const objText = nav?.objectiveText ?? '';
-      if (objText || trial) {
+      if (!this.tutorialActive && (objText || trial)) {
         const sig = `${objText}|${trial ? `${trial.label}:${trial.progress}:${trial.completed ? 1 : 0}:${trial.failed ? 1 : 0}` : ''}`;
         if (sig !== this.lastObjSig) {
           this.lastObjSig = sig;
@@ -487,7 +487,7 @@ export class CombatHudView {
       rankLetter.textContent = snap.comboRank;
       rankLetter.style.color = getRankColor(snap.comboRank);
     }
-    if (comboCount) comboCount.textContent = `${snap.comboCount} HIT`;
+    if (comboCount) comboCount.textContent = `${snap.comboCount} 连击`;
 
     // Boss or Pillar Multi-Bar
     const bossWrap = this.root.querySelector<HTMLElement>('#hud-boss-wrap');
@@ -555,7 +555,7 @@ export class CombatHudView {
             <div style="font-size:24px">🔮</div>
             <div style="flex:1">
               <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
-                <span style="font-weight:900;color:#e5c8ff">${pil.activated ? '深渊狂宴降临 · 清剿魔物群！' : '深渊狂宴柱 · 击碎以召唤异界宝藏'}</span>
+                <span style="font-weight:900;color:#e5c8ff">${pil.activated ? '裂隙魔潮降临 · 清剿魔物群！' : '裂隙魔碑 · 击碎以召唤异界秘藏'}</span>
                 <span style="color:#d1a6ff">${Math.ceil(pil.hp)}/${Math.ceil(pil.maxHp)}</span>
               </div>
               <div class="boss-hp-track">

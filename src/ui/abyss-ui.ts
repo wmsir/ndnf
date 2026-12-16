@@ -179,6 +179,17 @@ export function renderCodexTab(save: SaveData, cat: CodexCategory): string {
       <div class="hub-nav" style="flex-wrap:wrap">${tabs}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px">里程碑（自动发放）：${milestones}</div>
       <div class="codex-grid">${entries}</div>
+      <section class="handbook-box">
+        <div style="font-size:14px;font-weight:900;color:#ffe6aa;margin-bottom:6px">🧭 新手手册 · 核心词条与战斗机制</div>
+        <div class="handbook-grid">
+          <div class="handbook-item"><strong>⚡ 极限闪避</strong>：敌招前摇或红圈即将命中瞬间按闪避，触发慢镜、必暴反击（+45%）并恢复觉醒能量。</div>
+          <div class="handbook-item"><strong>🛡️ 韧性破防</strong>：精英与领主自带金色韧性条，连招终结、背击与极限反击可击破韧性，进入 3.2 秒 +50% 易伤。</div>
+          <div class="handbook-item"><strong>⚒️ 武器蜕变</strong>：每局首战清场后 3 选 1，直接改写当前职业的核心招式形态，决定本局流派。</div>
+          <div class="handbook-item"><strong>🔥 契约热度</strong>：在「契约与周榜」叠加额外难度词条，通关结算大幅提升结晶与残片收益。</div>
+          <div class="handbook-item"><strong>🧩 深渊残片</strong>：击败首领、词缀精英、高热度通关与图鉴里程碑产出，用于升级营地设施与解锁衣橱收藏。</div>
+          <div class="handbook-item"><strong>💎 结晶与灵魂</strong>：结晶点亮深渊天赋与锻造强化；分解多余装备获得灵魂用于高阶强化与重铸。</div>
+        </div>
+      </section>
     </div>`;
 }
 

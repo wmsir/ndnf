@@ -132,13 +132,13 @@ export function daysBetween(a: string, b: string): number | null {
   return Math.round((tb - ta) / 86_400_000);
 }
 
-/** Streak after claiming today: continues if the last claim was yesterday, else restarts at 1. */
+/** Cumulative claim days: never resets when a player misses days, avoiding FOMO pressure. */
 export function nextLoginStreak(lastClaimDate: string | null, today: string, streak: number): number {
   if (!lastClaimDate) return 1;
   const gap = daysBetween(lastClaimDate, today);
   if (gap === 0) return Math.max(1, streak);
-  if (gap === 1) return Math.max(1, streak) + 1;
-  return 1;
+  if (gap !== null && gap >= 1) return Math.max(0, streak) + 1;
+  return Math.max(1, streak);
 }
 
 /**

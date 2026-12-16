@@ -41,7 +41,8 @@ function testWardenClass() {
   }
   assert.equal(w.skills.length, 5, 'four skills plus awakening');
   assert.equal(w.skills.filter((s) => s.requiresAwakening).length, 1, 'one awakening');
-  assert.ok(w.spriteTint && w.portraitFilter, 'placeholder art is recoloured');
+  assert.equal(w.portrait, 'portrait-warden', 'warden uses dedicated portrait');
+  assert.equal(w.sprites.idle, 'hero-warden-idle', 'warden uses dedicated halberd sprite');
   // Balance sanity: tankiest class, but not the hardest hitter.
   const others = ['berserker', 'blademaster', 'elementalist'].map((id) => CLASSES[id]);
   assert.ok(others.every((c) => w.maxHp >= c.maxHp), 'warden has the most HP');
@@ -191,7 +192,7 @@ function testLoginStreak() {
   assert.equal(nextLoginStreak(null, '2026-12-13', 0), 1);
   assert.equal(nextLoginStreak('2026-12-12', '2026-12-13', 3), 4);
   assert.equal(nextLoginStreak('2026-12-13', '2026-12-13', 3), 3);
-  assert.equal(nextLoginStreak('2026-12-10', '2026-12-13', 6), 1);
+  assert.equal(nextLoginStreak('2026-12-10', '2026-12-13', 6), 7, 'missed days keep cumulative progress');
   assert.equal(nextLoginStreak('2026-12-31', '2027-01-01', 2), 3, 'year boundary');
   assert.ok(getDailySupply(2).gold > getDailySupply(1).gold);
   assert.deepEqual(getDailySupply(STREAK_CAP + 20), getDailySupply(STREAK_CAP), 'caps at a week');

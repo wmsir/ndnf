@@ -23,6 +23,7 @@ export interface CombatContext {
   actors: Actor[];
   mods: BoonCombatMods;
   aspectId?: string | null;
+  assistMode?: boolean;
   voidRifts: VoidRiftZone[];
   projectiles: ProjectileEntity[];
   rng: () => number;
@@ -70,7 +71,7 @@ const lifestealBudgets = new WeakMap<Actor, { timer: number; healed: number }>()
 /** Short ICD for Elementalist skill/finisher MP flow recovery. */
 const eleMpFlowIcds = new WeakMap<Actor, number>();
 
-export const GLOBAL_LIFESTEAL_CAP = 0.075;
+export const GLOBAL_LIFESTEAL_CAP = 0.045;
 
 /**
  * Reduces an elite/boss actor's toughness bar. When depleted, triggers a 3.2s
@@ -269,10 +270,10 @@ export function resolveAttackHit(
   if (isPlayerAttack) {
     baseAtk = baseAtk * (1 + mods.atkPct);
 
-    // Berserker passive + Blood low-HP scaling
+    // Crimson Cleaver passive + Blood low-HP scaling (capped so high difficulties remain tense)
     const missingHpRatio = clamp(1 - attacker.hp / Math.max(1, attacker.maxHp), 0, 1);
     if (attacker.classId === 'berserker') {
-      baseAtk *= 1 + missingHpRatio * 0.4;
+      baseAtk *= 1 + missingHpRatio * 0.24;
     }
     if (mods.lowHpAtkPct > 0) {
       baseAtk *= 1 + missingHpRatio * mods.lowHpAtkPct;
@@ -365,12 +366,13 @@ export function resolveAttackHit(
     rawDmg *= 1 - clamp(defEnemy.frontArmorPct, 0, 0.75);
   }
 
-  // Player defensive reduction
+  // Player defensive reduction (includes optional Assist Mode -30% damage)
   if (defender.isPlayer) {
     const classReduction = defender.classId === 'warden' ? 0.12 : 0;
     const aspectReduction =
       ctx.aspectId === 'wd_aegis_counter' && defender.moveId === 'wd_skill2' ? 0.25 : 0;
-    rawDmg *= Math.max(0.22, 1 - mods.dmgReductionPct - classReduction - aspectReduction);
+    const assistReduction = ctx.assistMode ? 0.3 : 0;
+    rawDmg *= Math.max(0.2, 1 - mods.dmgReductionPct - classReduction - aspectReduction - assistReduction);
   }
 
   const finalDmg = Math.max(1, Math.round(sanitizeNumber(rawDmg, 1)));
@@ -460,15 +462,15 @@ export function resolveAttackHit(
 
     const effectiveLifesteal = Math.min(GLOBAL_LIFESTEAL_CAP, Math.max(0, mods.lifestealPct));
     if (effectiveLifesteal > 0) {
-      const maxWindowHeal = Math.max(6, Math.round(attacker.maxHp * 0.022));
-      const budget = lifestealBudgets.get(attacker) ?? { timer: 0.6, healed: 0 };
+      const maxWindowHeal = Math.max(4, Math.round(attacker.maxHp * 0.008));
+      const budget = lifestealBudgets.get(attacker) ?? { timer: 1.2, healed: 0 };
       const roomLeft = Math.max(0, maxWindowHeal - budget.healed);
       if (roomLeft > 0) {
         const rawHeal = Math.max(1, Math.round(finalDmg * effectiveLifesteal));
         const heal = Math.min(roomLeft, rawHeal);
         attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
         budget.healed += heal;
-        if (budget.timer <= 0) budget.timer = 0.6;
+        if (budget.timer <= 0) budget.timer = 1.2;
         lifestealBudgets.set(attacker, budget);
       }
     }
@@ -479,9 +481,9 @@ export function resolveAttackHit(
       (eleMpFlowIcds.get(attacker) ?? 0) <= 0
     ) {
       const mpGain =
-        ctx.aspectId === 'ele_twin_singularity' && move.kind === 'skill' ? 14 : 7;
+        ctx.aspectId === 'ele_twin_singularity' && move.kind === 'skill' ? 18 : 11;
       attacker.mp = Math.min(attacker.maxMp, attacker.mp + mpGain);
-      eleMpFlowIcds.set(attacker, 0.85);
+      eleMpFlowIcds.set(attacker, 0.72);
     }
 
     ctx.addCombo(1, isCrit ? 2.4 : 1.4);
@@ -837,7 +839,7 @@ export function triggerFrostShatter(
       mods.bloodNovaRadius,
       attacker.atk * mods.bloodNovaDmgMult,
     );
-    const heal = Math.round(attacker.maxHp * 0.04);
+    const heal = Math.round(attacker.maxHp * 0.022);
     attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
     ctx.emitText(attacker.x, attacker.y, attacker.height + 10, `+${heal} HP`, '#52e088', false);
   }
@@ -1022,9 +1024,9 @@ function triggerTianyuStrike(
   if (picked === 'blood') applyBleed(target, ctx.mods.bleedDps, 3.0);
 }
 
-/** 法力护盾: the elementalist absorbs 56% of incoming damage with efficient MP conversion (0.25 MP / dmg). */
-export const MANA_BARRIER_PCT = 0.56;
-export const MANA_BARRIER_MP_PER_DMG = 0.25;
+/** 法力护盾: the elementalist absorbs 66% of incoming damage with low MP conversion (0.14 MP / dmg, capped 14 MP/hit). */
+export const MANA_BARRIER_PCT = 0.66;
+export const MANA_BARRIER_MP_PER_DMG = 0.14;
 
 export function absorbWithManaBarrier(defender: Actor, dmg: number): number {
   if (!defender.isPlayer || defender.classId !== 'elementalist' || dmg <= 0) return dmg;
@@ -1033,7 +1035,11 @@ export function absorbWithManaBarrier(defender: Actor, dmg: number): number {
   const maxAbsorbByMp = Math.floor(defender.mp / MANA_BARRIER_MP_PER_DMG);
   const absorbed = Math.min(targetAbsorb, maxAbsorbByMp);
   if (absorbed <= 0) return dmg;
-  const mpCost = Math.min(defender.mp, Math.max(1, Math.round(absorbed * MANA_BARRIER_MP_PER_DMG)));
+  const mpCost = Math.min(
+    defender.mp,
+    14,
+    Math.max(1, Math.round(absorbed * MANA_BARRIER_MP_PER_DMG)),
+  );
   defender.mp = Math.max(0, defender.mp - mpCost);
   return dmg - absorbed;
 }
