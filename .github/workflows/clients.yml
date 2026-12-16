@@ -85,10 +85,7 @@ jobs:
       - name: Read app version
         id: meta
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-      - name: Build debug APK
-        working-directory: android
-        run: ./gradlew --no-daemon assembleDebug
-      - name: Prepare optional release keystore
+      - name: Prepare fixed signing keystore
         id: sign
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -98,8 +95,16 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; release APK/AAB will be built unsigned."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; release APK/AAB will be built unsigned and debug APK will use ephemeral key."
           fi
+      - name: Build debug APK (fixed key when configured)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.sign.outputs.signed == 'true' && format('{0}/abyss-release.p12', runner.temp) || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleDebug
       - name: Build non-debug release APK & AAB
         working-directory: android
         env:
@@ -118,7 +123,13 @@ jobs:
           if [ "$IS_SIGNED" = "true" ] && [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
             APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1)"
             if [ -n "$APKSIGNER" ]; then
+              echo "=== Verifying release APK signature ==="
               "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
+              echo "=== Verifying debug APK matches same fixed signature ==="
+              "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk
+              REL_SHA="$("$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk | grep 'certificate SHA-256 digest:' | head -n1)"
+              DBG_SHA="$("$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | grep 'certificate SHA-256 digest:' | head -n1)"
+              test -n "$REL_SHA" && test "$REL_SHA" = "$DBG_SHA"
             fi
             cp android/app/build/outputs/apk/release/app-release.apk "release-android/release-apk/AbyssCovenant-${APP_VERSION}-android-release.apk"
             cp android/app/build/outputs/bundle/release/app-release.aab "release-android/release-aab/AbyssCovenant-${APP_VERSION}-android-release.aab"

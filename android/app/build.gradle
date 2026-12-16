@@ -16,7 +16,10 @@ def verParts = appVersionName.tokenize('.').collect { it.replaceAll('[^0-9]', ''
 def verMajor = (verParts.size() > 0 ? verParts[0].toInteger() : 1)
 def verMinor = (verParts.size() > 1 ? verParts[1].toInteger() : 0)
 def verPatch = (verParts.size() > 2 ? verParts[2].toInteger() : 0)
-def appVersionCode = verMajor * 10000 + verMinor * 100 + verPatch
+def baseVersionCode = verMajor * 10000 + verMinor * 100 + verPatch
+def ciRunNum = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').replaceAll('[^0-9]', '')
+def buildSeq = ciRunNum ? (ciRunNum.toInteger() % 1000) : 0
+def appVersionCode = baseVersionCode * 1000 + buildSeq
 
 // Release signing: either place credentials in android/keystore.properties (gitignored),
 // or pass CI env vars: ANDROID_KEYSTORE_PATH / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD.
@@ -69,6 +72,10 @@ android {
         debug {
             versionNameSuffix "-debug"
             manifestPlaceholders = [installAppLabel: "深渊契约 v${appVersionName}-debug"]
+            if (hasReleaseSigning) {
+                // Use the same fixed keystore in CI/local so debug & release can always overwrite-install cleanly.
+                signingConfig signingConfigs.release
+            }
         }
         release {
             debuggable false
