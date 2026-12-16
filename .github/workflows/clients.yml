@@ -7,11 +7,22 @@ name: clients
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_from_run_id:
+        description: 'Optional: publish GitHub Release directly from an existing successful clients run ID (skips rebuild)'
+        required: false
+        default: ''
+      release_tag:
+        description: 'Optional release tag (defaults to v<package.json version>)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: clients-${{ github.ref }}
@@ -27,6 +38,7 @@ env:
 jobs:
   web:
     name: Web (tests + build)
+    if: ${{ inputs.release_from_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +65,7 @@ jobs:
 
   android:
     name: Android APK & AAB (debug + release)
+    if: ${{ inputs.release_from_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,6 +149,7 @@ jobs:
 
   ios:
     name: iOS (simulator build, unsigned)
+    if: ${{ inputs.release_from_run_id == '' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -165,6 +179,7 @@ jobs:
 
   desktop:
     name: Desktop (${{ matrix.os }})
+    if: ${{ inputs.release_from_run_id == '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -219,3 +234,72 @@ jobs:
             release/*.deb
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: [web, android, ios, desktop]
+    if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || inputs.release_from_run_id != '') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version and tag
+        id: meta
+        run: |
+          VER="$(node -p "require('./package.json').version")"
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+              TAG="${{ github.ref_name }}"
+            else
+              TAG="v${VER}"
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Download build artifacts (current run)
+        if: ${{ inputs.release_from_run_id == '' }}
+        uses: actions/download-artifact@v4
+        with:
+          path: staged-artifacts
+      - name: Download build artifacts (existing run)
+        if: ${{ inputs.release_from_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p staged-artifacts
+          gh run download "${{ inputs.release_from_run_id }}" --dir staged-artifacts \
+            -n "web-dist-${TAG}" \
+            -n "android-debug-apk-${TAG}" \
+            -n "android-release-apk-${TAG}" \
+            -n "android-release-aab-${TAG}" \
+            -n "ios-simulator-app-${TAG}" \
+            -n "desktop-Windows-${TAG}" \
+            -n "desktop-macOS-${TAG}" \
+            -n "desktop-Linux-${TAG}"
+      - name: Collect release assets
+        run: |
+          mkdir -p release-assets
+          find staged-artifacts -type f \
+            ! -path '*/desktop-smoke-*' \
+            ! -path '*/dist/*' \
+            \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.apk' -o -name '*.aab' \) \
+            -exec cp -v {} release-assets/ \;
+          ls -lh release-assets
+          test -n "$(ls -A release-assets)"
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          TITLE="${TAG} - 深渊契约：破晓回响 全平台发布包"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "$TITLE" --latest
+          else
+            gh release create "$TAG" release-assets/* --title "$TITLE" --latest --generate-notes
+          fi
