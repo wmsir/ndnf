@@ -1,6 +1,6 @@
 import type { ClassId, SaveData } from '../types.ts';
 import { CLASSES } from '../data/classes.ts';
-import { AURAS, PRODUCTS, SKINS, TITLES, formatPrice } from '../monetization/catalog.ts';
+import { AURAS, PRODUCTS, SKINS, TITLES, formatPrice, type EntitlementId } from '../monetization/catalog.ts';
 import {
   isAuraUnlocked,
   isSkinUnlocked,
@@ -11,6 +11,7 @@ import {
 import { assets } from '../render/assets.ts';
 import { composeClassSkin, getTintedSprite } from '../render/skins.ts';
 import { ICON_CRYSTAL, ICON_GOLD } from './icons.ts';
+import { ICON_SHARD } from './abyss-ui.ts';
 
 function esc(s: string): string {
   return s
@@ -19,6 +20,71 @@ function esc(s: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+export interface CosmeticUnlockRule {
+  entitlement: EntitlementId;
+  shardCost: number;
+  milestoneLabel: string;
+  checkMilestone: (save: SaveData) => boolean;
+}
+
+/** Single-player progression unlock rules (desktop/Steam buyout mode: zero IAP, zero ads). */
+export const COSMETIC_UNLOCK_RULES: Record<EntitlementId, CosmeticUnlockRule> = {
+  perk_ad_free: {
+    entitlement: 'perk_ad_free',
+    shardCost: 0,
+    milestoneLabel: '买断版默认解锁',
+    checkMilestone: () => true,
+  },
+  skin_frost: {
+    entitlement: 'skin_frost',
+    shardCost: 6,
+    milestoneLabel: '通关 1 次或 6 残片',
+    checkMilestone: (s) => s.stats.runsCleared >= 1,
+  },
+  skin_venom: {
+    entitlement: 'skin_venom',
+    shardCost: 6,
+    milestoneLabel: '击杀 10 精英或 6 残片',
+    checkMilestone: (s) => s.stats.elitesKilled >= 10,
+  },
+  skin_dawn: {
+    entitlement: 'skin_dawn',
+    shardCost: 10,
+    milestoneLabel: '通关 2 次 / 热度🔥2 或 10 残片',
+    checkMilestone: (s) => s.stats.runsCleared >= 2 || s.covenant.bestHeatCleared >= 2,
+  },
+  aura_frost: {
+    entitlement: 'aura_frost',
+    shardCost: 6,
+    milestoneLabel: '击败 3 首领或 6 残片',
+    checkMilestone: (s) => s.stats.bossesKilled >= 3,
+  },
+  aura_jade: {
+    entitlement: 'aura_jade',
+    shardCost: 8,
+    milestoneLabel: '击破 3 深渊柱或 8 残片',
+    checkMilestone: (s) => s.stats.pillarsCleared >= 3,
+  },
+  aura_dawn: {
+    entitlement: 'aura_dawn',
+    shardCost: 10,
+    milestoneLabel: '强化至 +7 或 10 残片',
+    checkMilestone: (s) => s.stats.maxEnhanceReached >= 7,
+  },
+  aura_prism: {
+    entitlement: 'aura_prism',
+    shardCost: 14,
+    milestoneLabel: '无尽深潜 / 热度🔥4 或 14 残片',
+    checkMilestone: (s) => s.stats.endlessBestDepth >= 1 || s.covenant.bestHeatCleared >= 4,
+  },
+  title_pioneer: {
+    entitlement: 'title_pioneer',
+    shardCost: 8,
+    milestoneLabel: '通关 1 次 / 5 成就或 8 残片',
+    checkMilestone: (s) => s.stats.runsCleared >= 1 || s.unlockedAchievements.length >= 5,
+  },
+};
 
 export interface DailySupplyView {
   claimedToday: boolean;
@@ -39,6 +105,8 @@ export interface StoreView {
   storeUrl: string;
   onlineChannels: Array<{ channel: string; label: string }>;
   daily: DailySupplyView;
+  /** Desktop / Steam single-player buyout presentation: hides IAP shop, daily login & redeem box. */
+  isDesktopBuyout?: boolean;
 }
 
 export interface StoreHandlers {
@@ -47,11 +115,127 @@ export interface StoreHandlers {
   onEquipCosmetic: (kind: 'skin' | 'aura' | 'title', id: string | null) => void;
   onWardrobeClass: (classId: ClassId) => void;
   onClaimDaily: (double: boolean) => void;
+  onUnlockCosmeticShard?: (entitlement: EntitlementId, cost: number, label: string) => void;
 }
 
 export function renderStoreTab(view: StoreView): string {
   const { save } = view;
   const active = resolveActiveCosmetics(save, view.wardrobeClass);
+
+  const classTabs = (Object.keys(CLASSES) as ClassId[])
+    .map(
+      (cid) =>
+        `<button class="hub-tab-btn ${view.wardrobeClass === cid ? 'active' : ''}" data-wardrobe-class="${cid}" type="button" style="padding:5px 12px;font-size:12px">${esc(CLASSES[cid].name)}</button>`,
+    )
+    .join('');
+
+  if (view.isDesktopBuyout) {
+    const renderUnlockAction = (req: EntitlementId | null, label: string) => {
+      if (!req) return '';
+      const rule = COSMETIC_UNLOCK_RULES[req];
+      const canBuy = rule && rule.shardCost > 0 && save.abyssShards >= rule.shardCost;
+      return `
+        <div class="wardrobe-lock-hint">${esc(rule?.milestoneLabel ?? '成就解锁')}</div>
+        ${
+          rule && rule.shardCost > 0
+            ? `<button class="bronze-btn ${canBuy ? 'primary' : ''}" data-unlock-ent="${req}" data-unlock-cost="${rule.shardCost}" data-unlock-label="${esc(label)}" ${canBuy ? '' : 'disabled'} type="button" style="padding:3px 8px;font-size:10.5px;margin-top:2px">${ICON_SHARD} ${rule.shardCost} 提前解锁</button>`
+            : ''
+        }
+      `;
+    };
+
+    const skinCards = SKINS.map((s) => {
+      const unlocked = isSkinUnlocked(save, s.id);
+      const isOn = active.skinId === s.id;
+      return `
+        <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
+          <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="skin" data-cosmetic-id="${s.id}" ${unlocked ? '' : 'disabled'} type="button">
+            <canvas class="skin-preview" width="76" height="92" data-skin-preview="${s.id}"></canvas>
+            <span style="color:${s.swatch};font-weight:800">${esc(s.name)}</span>
+            <small>${isOn ? '已穿戴 ✓' : unlocked ? '点击穿戴' : '未解锁'}</small>
+          </button>
+          ${unlocked ? '' : renderUnlockAction(s.requires, `${s.name}配色`)}
+        </div>`;
+    }).join('');
+
+    const auraCards = AURAS.map((a) => {
+      const unlocked = isAuraUnlocked(save, a.id);
+      const isOn = active.auraId === a.id;
+      const swatch =
+        a.color ??
+        (a.id === 'prism'
+          ? 'linear-gradient(90deg,#ff6b6b,#ffd35c,#6bffb8,#6bb8ff,#c86bff)'
+          : '#5a4e6e');
+      return `
+        <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
+          <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="aura" data-cosmetic-id="${a.id}" ${unlocked ? '' : 'disabled'} type="button">
+            <span class="aura-swatch" style="background:${swatch}"></span>
+            <span style="font-weight:800">${esc(a.name)}</span>
+            <small>${isOn ? '使用中 ✓' : unlocked ? '点击使用' : '未解锁'}</small>
+          </button>
+          ${unlocked ? '' : renderUnlockAction(a.requires, `${a.name}光环`)}
+        </div>`;
+    }).join('');
+
+    const titleCards = [
+      `<div class="wardrobe-card ${active.titleId === null ? 'is-on' : ''}">
+         <button class="cosmetic-chip ${active.titleId === null ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="" type="button">
+           <span>不显示称号</span>
+           <small>${active.titleId === null ? '使用中 ✓' : '点击使用'}</small>
+         </button>
+       </div>`,
+      ...TITLES.map((t) => {
+        const unlocked = isTitleUnlocked(save, t.id);
+        const isOn = active.titleId === t.id;
+        return `
+          <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
+            <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="${t.id}" ${unlocked ? '' : 'disabled'} type="button">
+              <span style="color:${t.color};font-weight:800">【${esc(t.name)}】</span>
+              <small>${isOn ? '使用中 ✓' : unlocked ? '点击使用' : '未解锁'}</small>
+            </button>
+            ${unlocked ? '' : renderUnlockAction(t.requires, `称号【${t.name}】`)}
+          </div>`;
+      }),
+    ].join('');
+
+    const unlockedTotal =
+      SKINS.filter((s) => isSkinUnlocked(save, s.id)).length +
+      AURAS.filter((a) => isAuraUnlocked(save, a.id)).length +
+      TITLES.filter((t) => isTitleUnlocked(save, t.id)).length;
+    const totalCosmetics = SKINS.length + AURAS.length + TITLES.length;
+
+    return `
+      <div class="gothic-panel panel-scroll wardrobe-gallery" style="flex:1;display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
+          <div>
+            <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">👘 破晓外观收藏馆 · 已收集 ${unlockedTotal}/${totalCosmetics}</div>
+            <div class="settings-hint">所有职业配色、武器光环与称号均通过通关成就、高热度契约、无尽深渊或深渊残片免费解锁。</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="res-chip">${ICON_SHARD} 可用深渊残片：${save.abyssShards}</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">${classTabs}</div>
+          </div>
+        </div>
+
+        <div class="wardrobe-sections-grid">
+          <section class="wardrobe-section">
+            <div class="settings-label">职业配色（${esc(CLASSES[view.wardrobeClass].name)}）</div>
+            <div class="cosmetic-row">${skinCards}</div>
+          </section>
+
+          <section class="wardrobe-section">
+            <div class="settings-label">武器光环（全职业通用）</div>
+            <div class="cosmetic-row">${auraCards}</div>
+          </section>
+
+          <section class="wardrobe-section">
+            <div class="settings-label">冒险者称号</div>
+            <div class="cosmetic-row">${titleCards}</div>
+          </section>
+        </div>
+      </div>
+    `;
+  }
 
   const productCards = PRODUCTS.map((p) => {
     const owned = ownsProduct(save, p);
@@ -75,13 +259,6 @@ export function renderStoreTab(view: StoreView): string {
       </div>
     `;
   }).join('');
-
-  const classTabs = (Object.keys(CLASSES) as ClassId[])
-    .map(
-      (cid) =>
-        `<button class="hub-tab-btn ${view.wardrobeClass === cid ? 'active' : ''}" data-wardrobe-class="${cid}" type="button" style="padding:5px 10px;font-size:12px">${esc(CLASSES[cid].name)}</button>`,
-    )
-    .join('');
 
   const skinCards = SKINS.map((s) => {
     const unlocked = isSkinUnlocked(save, s.id);
@@ -211,6 +388,15 @@ export function wireStoreTab(container: HTMLElement, view: StoreView, handlers: 
     btn.addEventListener('click', () => {
       btn.disabled = true;
       handlers.onClaimDaily(btn.dataset.daily === 'double');
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-unlock-ent]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ent = btn.dataset.unlockEnt as EntitlementId;
+      const cost = Number(btn.dataset.unlockCost ?? 0);
+      const label = btn.dataset.unlockLabel ?? '外观';
+      if (ent && cost > 0) handlers.onUnlockCosmeticShard?.(ent, cost, label);
     });
   });
 

@@ -8,7 +8,7 @@
  * that the OS treats as app data:
  *
  * - Android / iOS: Capacitor Preferences (SharedPreferences / UserDefaults)
- * - Desktop: JSON files in the app's user-data folder, written atomically by the Electron main process
+ * - Desktop / Steam: JSON files in userData/saves, written atomically with `.bak` rollback
  *
  * Reads stay synchronous (from the local copy). At start-up `hydrate()` reconciles the two: each
  * key carries a revision number, and the copy with the higher revision wins.
@@ -77,6 +77,7 @@ export interface HydrateReport {
 
 export class MirroredStorage implements StorageLike {
   private chain: Promise<void> = Promise.resolve();
+  private pendingWrites = 0;
   private lastError: unknown = null;
 
   private readonly local: StorageLike;
@@ -103,6 +104,11 @@ export class MirroredStorage implements StorageLike {
     this.local.removeItem?.(key);
     this.local.removeItem?.(REV_PREFIX + key);
     this.enqueue(() => this.durable.remove(key));
+  }
+
+  /** Number of native disk/preference writes currently queued or in flight. */
+  getPendingCount(): number {
+    return this.pendingWrites;
   }
 
   /** Resolves once every queued native write has finished. */
@@ -173,9 +179,29 @@ export class MirroredStorage implements StorageLike {
   }
 
   private enqueue(task: () => Promise<void>): void {
-    this.chain = this.chain.then(task).catch((err: unknown) => {
-      this.lastError = err;
-    });
+    this.pendingWrites += 1;
+    this.chain = this.chain
+      .then(task)
+      .catch((err: unknown) => {
+        this.lastError = err;
+      })
+      .finally(() => {
+        this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+      });
+  }
+}
+
+let activeMirroredStorage: MirroredStorage | null = null;
+
+/** Registers the live MirroredStorage so exit / before-close hooks can flush pending disk writes. */
+export function setActiveMirroredStorage(storage: MirroredStorage | null): void {
+  activeMirroredStorage = storage;
+}
+
+/** Waits for any queued native writes to hit disk (no-op on web). */
+export async function flushActiveMirroredStorage(): Promise<void> {
+  if (activeMirroredStorage) {
+    await activeMirroredStorage.flush();
   }
 }
 

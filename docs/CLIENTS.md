@@ -40,13 +40,15 @@ npm run smoke:desktop    # 自动试玩：键鼠打一局、手机触屏布局�
 
 自动试玩也能对打好的包跑：`node scripts/run-desktop-smoke.mjs --app release/linux-unpacked/AbyssCovenant`。截图和报告在 `smoke-output/`。Linux 没有显示器时会自动用 xvfb。
 
-**操作**：键盘操作和网页版一样，另外鼠标左键普攻、右键闪避；`F11` 或 `Alt+Enter` 全屏；`Esc` 暂停或关闭弹窗。窗口可以随意拉大缩小，画面按比例缩放，不会变形。
+**操作**：支持键鼠（可自定义改键，默认 `WASD` 移动、`J`/左键普攻、`Space`/`K` 跳跃、`Shift`/右键无敌闪避、`1~5` 技能与觉醒、`Q/E` 药水）与完整游戏手柄（Xbox / DualSense / Steam Deck 自动识别图示、60Hz 摇杆+全菜单空间焦点导航+双马达震动）；`F11` 或 `Alt+Enter` 切换全屏（设置内支持窗口 / 无边框全屏 / 全屏三态）；`Esc` 或手柄 `B` 暂停/返回。窗口可自由缩放，`1280×800`（Steam Deck 16:10）与 `16:9` 均保持无拉伸比例。
 
-**存档位置**（卸载后重装存档还在）：
+**存档位置**（支持 3 存档位，原子写入 + `.bak` 滚动备份，关窗自动刷盘，卸载后重装存档还在；设置里可一键打开存档目录）：
 
 - Windows：`%APPDATA%\AbyssCovenant\saves\`
 - macOS：`~/Library/Application Support/AbyssCovenant/saves/`
-- Linux：`~/.config/AbyssCovenant/saves/`
+- Linux / Steam Deck：`~/.config/AbyssCovenant/saves/`
+
+> Steam 商业发行（Steamworks 集成、Auto-Cloud 路径映射、23 项成就 ID 表、Steam Deck Verified 自检）详见 [STEAM_RELEASE_CHECKLIST.md](./STEAM_RELEASE_CHECKLIST.md)。
 
 ### 签名
 
@@ -67,26 +69,37 @@ npm run android:open     # 用 Android Studio 打开工程，可以直接在模�
 
 支持 Android 8.0 及以上。游戏固定横屏、全屏沉浸（隐藏状态栏和导航栏），刘海和挖孔会自动让开；玩的时候屏幕常亮。返回键：战斗中暂停，弹窗里关闭弹窗，营地回到标题，标题和星图会问要不要退出。切到后台自动暂停并存档。
 
-### 正式版签名
+### 正式版签名与非 Debug 安卓包
 
-1. 生成上传密钥（只做一次，密钥和密码务必备份，丢了就没法更新应用）：
+仓库内置了一键生成正式签名密钥与统一打包脚本：
+
+1. 一键生成 PKCS#12 上传密钥并写入 `android/keystore.properties`（已在 `.gitignore` 中，绝不会提交到仓库，密钥请自行备份）：
 
    ```bash
-   keytool -genkeypair -v -keystore ~/abyss-upload.jks -alias abyss -keyalg RSA -keysize 2048 -validity 10000
+   npm run android:keystore
+   # 生成 keys/abyss-release.p12（alias: abyss）与 android/keystore.properties
    ```
 
-2. 新建 `android/keystore.properties`（已在 .gitignore 里，不会被提交）：
+2. 本地打包（产物自动归档到 `release/v<版本>/android/`）：
 
-   ```properties
-   storeFile=/Users/你/abyss-upload.jks
-   storePassword=你的密码
-   keyAlias=abyss
-   keyPassword=你的密码
+   ```bash
+   npm run android:release   # 仅构建非 debug 正式包（APK + AAB）
+   npm run android:all       # 同时构建 debug APK + release APK/AAB
    ```
 
-3. `npm run android:release`，得到 `android/app/build/outputs/bundle/release/app-release.aab`（Google Play 用）和 `apk/release/app-release.apk`（国内商店和直接分发用）。
+   - 已配置签名时生成 `AbyssCovenant-<版本>-android-release.apk` 与 `AbyssCovenant-<版本>-android-release.aab`。
+   - 未配置签名时构建未签名的 `*-release-unsigned.apk/.aab`。
 
-每次上架新版本前，把 `android/app/build.gradle` 里的 `versionCode` 加大，`versionName` 改成新版本号。
+3. GitHub Actions CI 自动出包：
+
+   在仓库 `Settings → Secrets and variables → Actions → Secrets` 中配置以下 4 项后，每次推送或运行 `clients` 工作流都会自动产出经过 `apksigner verify` 校验的正式非 debug APK 和 AAB：
+
+   - `ANDROID_KEYSTORE_BASE64`（`keys/abyss-release.p12` 的 Base64 编码）
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS`（默认为 `abyss`）
+   - `ANDROID_KEY_PASSWORD`
+
+版本号与 `package.json` 中的 `version` 自动保持一致（例如 `1.1.1` → `versionCode 10101`）。
 
 ## 四、iOS
 
@@ -119,15 +132,16 @@ iOS 版本不显示「去购买兑换码」的外部链接，因为 App Store �
 
 启动时比较两边的版本号，用新的那份（`src/platform/durable-storage.ts`）。原来的存档码（设置里导出/导入）在网页版、手机版、电脑版之间通用。
 
-## 七、以后做联网版
+## 七、Steam 发行与以后做联网版
 
-客户端相关的代码都在这两个目录，游戏逻辑不直接碰平台和网络：
+客户端与服务架构已按分层彻底解耦，详见 [STEAM_RELEASE_CHECKLIST.md](./STEAM_RELEASE_CHECKLIST.md) 与 [ONLINE_ARCHITECTURE.md](./ONLINE_ARCHITECTURE.md)：
 
-- `src/platform/`：平台差异（返回键、前后台、全屏、震动、外链、退出、存档镜像）。
-- `src/services/types.ts`：联网要用的接口 —— 账号 `AccountService`、排行榜 `LeaderboardService`、云存档 `SaveSyncService`、兑换 `RedeemGateway`。
-- `src/services/local-services.ts`：现在的单机实现（本机游客账号、本机榜单、没有云存档、本机验签兑换）。
+- `electron/steam.cjs`：可选 Steamworks 桥接（Steam Deck 检测、成就同步、Rich Presence、DLC 检测、外部买码合规屏蔽，无 SDK 时零报错降级）。
+- `src/platform/`：平台能力（返回键、前后台、窗口三态、触屏+手柄震动、关窗刷盘、`input-bindings.ts` 改键、`accessibility.ts` 无障碍/手感开关、`save-slots.ts` 3 存档位）。
+- `src/ui/gamepad.ts`：Xbox / DualSense / Steam Deck 完整手柄与全菜单 2D 空间导航引擎。
+- `src/services/`：`types.ts`（统一契约）、`local-services.ts`（单机实现 + 无损冲突合并）、`steam-services.ts`（Steam 实现与 `createGameServices` 工厂）、`online-protocol.ts`（未来联网/合作房 DTO、`wss:` 传输抽象与断网重试队列）。
 
-做联网版时新写一个 `online-services.ts` 实现同样的接口（登录、上传成绩、云存档、服务器核销兑换码），在 `src/main.ts` 里把 `createLocalServices` 换成它就行，界面和游戏逻辑不用动。安卓已经声明了网络权限，电脑版的安全策略只允许 https 请求。
+做联网版时只需新增 `online-services.ts` 实现相同接口并接入 `createGameServices`，游戏逻辑与 UI 无需重写；安卓已声明网络权限，Electron CSP 已支持 `https:` 与 `wss:`。
 
 ## 八、持续集成
 

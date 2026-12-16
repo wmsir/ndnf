@@ -7,6 +7,7 @@ import type {
   SetId,
 } from '../types.ts';
 import {
+  APP_VERSION,
   DIFFICULTIES,
   FORGE_CONFIG,
   RARITY_META,
@@ -30,6 +31,7 @@ import { renderStoreTab, wireStoreTab, type StoreHandlers, type StoreView } from
 import { getAchievementProgress } from '../systems/achievements.ts';
 import { assets } from '../render/assets.ts';
 import { ICON_CRYSTAL, ICON_GOLD, ICON_HP_POT, ICON_MP_POT, ICON_SOUL } from './icons.ts';
+import { ATTACK_ICONS, getSkillIconSvg } from './skill-icons.ts';
 import {
   ICON_SHARD,
   renderCampTab,
@@ -39,14 +41,10 @@ import {
   type AbyssTabHandlers,
 } from './abyss-ui.ts';
 import { computeCovenantEffect } from '../systems/covenants.ts';
-import {
-  CAMP_COSTS,
-  computeCampBonuses,
-  getIsoWeekKey,
-  weeklyCovenants,
-  type CodexCategory,
-} from '../systems/progression.ts';
+import { CAMP_COSTS, computeCampBonuses, getIsoWeekKey, weeklyCovenants, type CodexCategory } from '../systems/progression.ts';
+import { SESSION_PACING_SUMMARY } from '../systems/stage-director.ts';
 import { EXTRACT_CONFIG } from '../data/constants.ts';
+import type { ScoreEntry } from '../services/types.ts';
 
 export type HubTabId =
   | 'expedition'
@@ -68,9 +66,10 @@ function esc(s: string): string {
 }
 
 function renderGlyph(icon: string): string {
-  if (icon === '🪙') return ICON_GOLD;
-  if (icon === '🧪') return ICON_HP_POT;
-  return esc(icon);
+  const normalized = icon.replace(/❤️‍🔥|❤‍🔥/g, '🔥');
+  if (normalized === '🪙') return ICON_GOLD;
+  if (normalized === '🧪') return ICON_HP_POT;
+  return esc(normalized);
 }
 
 export interface TitleScreenHandlers {
@@ -100,7 +99,7 @@ export function mountTitleScreen(
       <div class="title-scrim"></div>
       <div class="title-topbar">
         <div style="display:flex;gap:8px;align-items:center">
-          <span class="badge-pill">VER 1.1.1</span>
+          <span class="badge-pill">VER ${esc(APP_VERSION)}</span>
           <span class="badge-pill">已通关 ${save.stats.runsCleared} 次 · 无尽最高 ${save.stats.endlessBestDepth} 层</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
@@ -116,7 +115,7 @@ export function mountTitleScreen(
         <div class="title-eyebrow">2.5D ROGUELIKE ACTION · 破晓回响</div>
         <h1 class="title-logo">深渊契约</h1>
         <p class="title-subtitle">
-          四大职业连招 × 20 枚元素祝福与双生协同 × +12 铁匠强化光效 × 深渊狂宴柱与无尽撤离抉择
+          四大职业连招 × 24 枚元素祝福与 12 项武器核心蜕变 × 极限闪避与韧性破防 × 键鼠/手柄/触控全适配
         </p>
         <div class="title-actions">
           ${resumeLabel && handlers.onResumeRun ? `<button class="bronze-btn primary" id="title-resume-btn" type="button">▶ 继续上次探索 · ${esc(resumeLabel)}</button>` : ''}
@@ -128,7 +127,8 @@ export function mountTitleScreen(
       </div>
 
       <div class="title-footer">
-        <span class="title-kb-hint">快捷键：WASD 移动 · J/鼠标左键 普攻 · K 跳跃 · Shift/L/鼠标右键 闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
+        <span class="title-kb-hint">快捷键：WASD 移动 · J/鼠标左键 普攻4连 · Space/K 跳跃 · 空中下劈 · Shift/L/右键 极限闪避 · 1~5 技能 · Q/E 药水 · Esc 暂停</span>
+        <span class="title-mobile-hint">📱 双轮盘触控：左轮盘拉至外圈疾跑 · 右轮盘 4 段连招 + 滑指瞄准/上划取消施法 + 空中下劈</span>
         <span>${ICON_GOLD} ${save.gold} · ${ICON_CRYSTAL} ${save.abyssCrystals} · ${ICON_SOUL} ${save.abyssSouls}</span>
       </div>
     </div>
@@ -154,6 +154,10 @@ export interface HubStateView {
   lastForgeOutcome: ForgeOutcome | null;
   selectedTalentId: string;
   store: StoreView;
+  /** Desktop / Steam single-player presentation (hides mobile daily red-dot nag & store-heavy framing). */
+  isDesktop?: boolean;
+  /** Weekly leaderboard entries fetched via `services.leaderboard.top()`. */
+  weeklyEntries?: ScoreEntry[] | null;
 }
 
 export interface HubHandlers {
@@ -198,40 +202,68 @@ export function mountHubScreen(
   const claimableCount = achList.filter((a) => a.unlocked && !a.claimed).length;
   const campUpgradable = Object.values(save.camp).some((lv) => lv < CAMP_COSTS.length && save.abyssShards >= CAMP_COSTS[lv]);
 
-  const tabs: Array<{ id: HubTabId; label: string }> = [
-    { id: 'expedition', label: '⚔️ 出征' },
-    { id: 'covenant', label: `📜 契约${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
-    { id: 'camp', label: `🏕️ 营地${campUpgradable ? ' (!)' : ''}` },
-    { id: 'codex', label: '📖 图鉴' },
-    { id: 'forge', label: '🔨 强化' },
-    { id: 'armory', label: '🛡️ 装备' },
-    { id: 'talents', label: '✨ 天赋' },
+  const isDesktop = Boolean(view.isDesktop);
+  const inForgeGroup = view.activeTab === 'forge' || view.activeTab === 'armory';
+  const inCampGroup = view.activeTab === 'camp' || view.activeTab === 'talents';
+  const inChronicleGroup =
+    view.activeTab === 'codex' || view.activeTab === 'achievements' || view.activeTab === 'covenant';
+
+  // Consolidated 5-section commercial single-player top navigation
+  const primaryTabs: Array<{ id: HubTabId; label: string; title: string; active: boolean }> = [
     {
-      id: 'achievements',
-      label: `🏆 成就${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
+      id: 'expedition',
+      label: '⚔️ 出征',
+      title: '出征选人与难度',
+      active: view.activeTab === 'expedition',
     },
-    { id: 'store', label: `🛍️ 商城${view.store.daily.claimedToday ? '' : ' (1)'}` },
+    {
+      id: 'forge',
+      label: '🔨 铁匠整备',
+      title: '铁匠强化炉与装备仓库',
+      active: inForgeGroup,
+    },
+    {
+      id: 'camp',
+      label: `🏕️ 营地成长${campUpgradable ? ' (!)' : ''}`,
+      title: '破晓营地设施与深渊天赋星盘',
+      active: inCampGroup,
+    },
+    {
+      id: 'codex',
+      label: `📖 冒险纪事${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
+      title: '深渊图鉴、成就与契约周榜',
+      active: inChronicleGroup,
+    },
+    {
+      id: 'store',
+      label: isDesktop
+        ? '👘 衣橱'
+        : `🛍️ 商城${view.store.daily.claimedToday ? '' : ' (1)'}`,
+      title: isDesktop ? '外观收藏馆与衣橱' : '外观商城与衣橱',
+      active: view.activeTab === 'store',
+    },
   ];
 
-  // Short labels keep all nine tabs and the resource bar on one row at 1280px wide;
-  // the full name sits in the tooltip.
-  const tabTitles: Record<HubTabId, string> = {
-    expedition: '出征选人',
-    covenant: '深渊契约与每周挑战',
-    camp: '深渊营地',
-    codex: '深渊图鉴',
-    forge: '铁匠强化炉',
-    armory: '装备库',
-    talents: '深渊天赋树',
-    achievements: '成就',
-    store: '商城与衣橱',
-  };
-  const tabsHtml = tabs
+  const tabsHtml = primaryTabs
     .map(
       (t) =>
-        `<button class="hub-tab-btn ${view.activeTab === t.id ? 'active' : ''}" data-hub-tab="${t.id}" title="${tabTitles[t.id]}" type="button">${t.label}</button>`,
+        `<button class="hub-tab-btn ${t.active ? 'active' : ''}" data-hub-tab="${t.id}" title="${t.title}" type="button">${t.label}</button>`,
     )
     .join('');
+
+  const renderSubNav = (items: Array<{ id: HubTabId; label: string }>, backToExpedition = false): string => `
+    <div class="hub-subnav">
+      <div class="hub-subnav-group">
+        ${items
+          .map(
+            (it) =>
+              `<button class="hub-subtab-btn ${view.activeTab === it.id ? 'active' : ''}" data-hub-tab="${it.id}" type="button">${it.label}</button>`,
+          )
+          .join('')}
+      </div>
+      ${backToExpedition ? '<button class="iron-btn" data-hub-tab="expedition" type="button" style="padding:4px 10px;font-size:11px">← 返回出征</button>' : ''}
+    </div>
+  `;
 
   let bodyHtml = '';
 
@@ -244,22 +276,16 @@ export function mountHubScreen(
           assets.getUrl(c.portrait) || `./assets/portraits/${c.portrait}.png`;
         const isSel = save.selectedClass === cid;
         return `
-          <div class="class-card ${isSel ? 'selected' : ''}" data-class-id="${cid}">
-            <div class="class-portrait-wrap">
+          <div class="class-card hok-hero-tile ${isSel ? 'selected' : ''}" data-class-id="${cid}" style="--hero-accent:${c.accent}">
+            <div class="class-portrait-wrap hok-tile-portrait">
               <img src="${esc(portraitUrl)}" alt="${esc(c.name)}"${c.portraitFilter ? ` style="filter:${esc(c.portraitFilter)}"` : ''} />
+              ${isSel ? '<span class="hok-tile-check">出战</span>' : ''}
             </div>
-            <div class="class-name-row">
-              <span class="class-name">${esc(c.name)}</span>
-              <span class="class-title">${esc(c.title)}</span>
-            </div>
-            <div style="font-size:11px;color:#d6cee3;line-height:1.45;min-height:34px">
-              <strong style="color:${c.accent}">${esc(c.passiveName)}：</strong>${esc(c.passiveDesc)}
-            </div>
-            <div class="stat-bars">
-              <div class="stat-bar-row"><span>爆发</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${c.statsGauge.power}%"></div></div></div>
-              <div class="stat-bar-row"><span>机动</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${c.statsGauge.speed}%"></div></div></div>
-              <div class="stat-bar-row"><span>范围</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${c.statsGauge.range}%"></div></div></div>
-              <div class="stat-bar-row"><span>生存</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${c.statsGauge.surv}%"></div></div></div>
+            <div class="hok-tile-info">
+              <div class="class-name-row">
+                <span class="class-name">${esc(c.name)}</span>
+              </div>
+              <div class="hok-role-tag" style="color:${c.accent}">${esc(c.roleTag)}</div>
             </div>
           </div>
         `;
@@ -273,11 +299,11 @@ export function mountHubScreen(
         const active = save.selectedDifficulty === did;
         return `
           <button class="diff-btn ${active ? 'active' : ''}" data-diff-id="${did}" type="button">
-            <div style="display:flex;justify-content:space-between;font-weight:800;font-size:13px;color:${d.color}">
+            <div style="display:flex;justify-content:space-between;font-weight:800;font-size:12px;color:${d.color}">
               <span>${esc(d.name)}</span><span>${d.badge}</span>
             </div>
-            <div style="font-size:11px;color:var(--text-secondary);margin-top:3px">
-              史诗掉率 ${Math.round(d.epicChance * 100)}% · 收益 ×${d.crystalMult}
+            <div class="diff-sub-line">
+              史诗 ${Math.round(d.epicChance * 100)}% · ×${d.crystalMult}
             </div>
           </button>
         `;
@@ -285,9 +311,10 @@ export function mountHubScreen(
       .join('');
 
     const activeCls = CLASSES[save.selectedClass];
+    const activePortrait =
+      assets.getUrl(activeCls.portrait) || `./assets/portraits/${activeCls.portrait}.png`;
     const campEff = computeCampBonuses(save.camp);
     const covEff = computeCovenantEffect(save.covenant.selected, campEff.covenantRewardPct);
-    // What the next run will actually start with, matching startNewRun().
     const previewCov =
       view.isWeeklySelected && !view.isDailySelected
         ? computeCovenantEffect(weeklyCovenants(getIsoWeekKey()), campEff.covenantRewardPct)
@@ -314,57 +341,136 @@ export function mountHubScreen(
       const best = (kind === 'boss_rush' ? save.records.bossRushBest : save.records.trialBest)[save.selectedClass];
       const doneToday = medals.includes(`${kind}_day_${dailyDate}`);
       return `
-        <button class="challenge-card" type="button" data-challenge="${kind}">
+        <button class="challenge-card hok-chal-btn" type="button" data-challenge="${kind}">
           <div class="challenge-card-title">${def.icon} ${esc(def.name)}${kind === 'time_trial' && medalIcons ? ` <span>${medalIcons}</span>` : ''}</div>
-          <div style="font-size:11px;color:var(--text-secondary);text-align:left">${esc(def.desc)}</div>
-          <div style="font-size:11px;color:#ffe6aa;text-align:left">
-            ${esc(activeCls.name)} 最佳：${best !== undefined ? formatSeconds(best) : '未通关'}${doneToday ? ' · 今日已领首通奖励' : ` · 今日首通 +${def.firstClearBonusCrystals} 结晶`}
+          <div class="hok-chal-meta">
+            ${best !== undefined ? `最佳 ${formatSeconds(best)}` : '未通关'}${doneToday ? ' · 已领✓' : ` · +${def.firstClearBonusCrystals}💎`}
           </div>
         </button>`;
     };
 
+    const previewSkills = [
+      {
+        idx: -1,
+        badge: '连击',
+        icon: ATTACK_ICONS[activeCls.id],
+        title: `${activeCls.name} · 四段连招 + 空中下劈`,
+        meta: '普攻 4 段可随时取消闪避 / 衔接技能 (+15% 连携增伤) · 空中二次连击可触发极速下劈',
+        desc: activeCls.passiveDesc,
+        isAwk: false,
+      },
+      ...activeCls.skills.map((sk, idx) => ({
+        idx,
+        badge: sk.requiresAwakening ? '觉醒' : `${idx + 1}技`,
+        icon: getSkillIconSvg(sk.moveId),
+        title: sk.name,
+        meta: sk.requiresAwakening ? `觉醒 100% 释放 · 冷却 ${sk.cd}s · 全程无敌` : `消耗 ${sk.mp} MP · 冷却 ${sk.cd}s`,
+        desc: sk.desc,
+        isAwk: Boolean(sk.requiresAwakening),
+      })),
+    ];
+
+    const skillPillsHtml = previewSkills
+      .map(
+        (ps, i) => `
+          <button
+            class="hok-skill-pill ${i === 1 ? 'active' : ''} ${ps.isAwk ? 'is-awk' : ''}"
+            data-preview-skill="${i}"
+            data-ps-title="${esc(ps.title)}"
+            data-ps-meta="${esc(ps.meta)}"
+            data-ps-desc="${esc(ps.desc)}"
+            type="button"
+          >
+            <span class="hok-skill-pill-ico">${ps.icon}</span>
+            <span class="hok-skill-pill-name">${esc(ps.idx < 0 ? '普攻连招' : (activeCls.skills[ps.idx]?.shortName ?? ps.title.replace(/[·•\s]/g, '').slice(0, 3)))}</span>
+          </button>
+        `,
+      )
+      .join('');
+
+    const initSkill = previewSkills[1] ?? previewSkills[0];
+
     bodyHtml = `
-      <div class="expedition-grid">
-        <div class="gothic-panel class-cards-row">
+      <div class="expedition-grid hok-lobby-grid">
+        <div class="gothic-panel hok-hero-roster class-cards-row">
           ${classCards}
         </div>
-        <div class="gothic-panel expedition-side">
-          <div style="display:flex;flex-direction:column;gap:12px;">
+
+        <div class="gothic-panel hok-hero-showcase" style="--hero-accent:${activeCls.accent}">
+          <div class="hok-showcase-top">
+            <div class="hok-showcase-portrait" id="hok-showcase-portrait">
+              <img src="${esc(activePortrait)}" alt="${esc(activeCls.name)}"${activeCls.portraitFilter ? ` style="filter:${esc(activeCls.portraitFilter)}"` : ''} />
+              <div class="hok-showcase-fx" id="hok-showcase-fx" aria-hidden="true"></div>
+            </div>
+            <div class="hok-showcase-meta">
+              <div class="hok-showcase-name-row">
+                <span class="hok-showcase-name">${esc(activeCls.name)}</span>
+                <span class="badge-pill" style="border-color:${activeCls.accent};color:${activeCls.accent};font-size:10px;padding:1px 7px">${esc(activeCls.title)}</span>
+              </div>
+              <div class="hok-passive-line">
+                <strong style="color:${activeCls.accent}">${esc(activeCls.passiveName)}：</strong>${esc(activeCls.passiveDesc)}
+              </div>
+              <div class="stat-bars hok-stat-grid">
+                <div class="stat-bar-row"><span>爆发</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.power}%"></div></div></div>
+                <div class="stat-bar-row"><span>机动</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.speed}%"></div></div></div>
+                <div class="stat-bar-row"><span>范围</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.range}%"></div></div></div>
+                <div class="stat-bar-row"><span>生存</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.surv}%"></div></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hok-skill-section">
+            <div class="hok-skill-bar" id="hok-skill-bar">
+              ${skillPillsHtml}
+            </div>
+            <div class="hok-skill-detail" id="hok-skill-detail">
+              <div class="hok-skill-detail-head">
+                <strong id="hok-skill-title" style="color:${activeCls.accent}">${esc(initSkill.title)}</strong>
+                <span id="hok-skill-meta" style="font-size:11px;color:#ffd88a">${esc(initSkill.meta)}</span>
+              </div>
+              <div id="hok-skill-desc" style="font-size:11px;color:#d8d0e8;line-height:1.4">${esc(initSkill.desc)}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="gothic-panel expedition-side hok-stage-console">
+          <div class="hok-console-scroll">
             <div>
-              <div style="font-size:15px;font-weight:900;color:#ffe6aa;margin-bottom:6px">难度选择 · 地下城等级</div>
+              <div class="hok-sec-label">关卡难度 · 地下城等级</div>
               <div class="diff-grid">${diffBtns}</div>
             </div>
 
-            <div class="daily-toggle-card ${view.isDailySelected ? 'active' : ''}" id="hub-daily-toggle">
-              <div>
-                <div style="font-size:13px;font-weight:800;color:#e5c8ff">📅 每日深渊挑战 (${dailyDate})</div>
-                <div style="font-size:11px;color:var(--text-secondary)">全服固定种子星图 · 首通额外奖励 +35 深渊结晶 ${dailyDone ? '· 今日已通关 ✓' : ''}</div>
-                <div class="daily-modifier-line">${dailyMod.icon} 今日词缀「${esc(dailyMod.name)}」：${esc(dailyMod.desc)}${dailyRewardBits.length ? ` · ${dailyRewardBits.join('、')}` : ''}</div>
+            <div class="daily-toggle-card ${view.isDailySelected ? 'active' : ''}" id="hub-daily-toggle" title="${esc(dailyMod.name)}：${esc(dailyMod.desc)}">
+              <div style="min-width:0">
+                <div style="font-size:12px;font-weight:800;color:#e5c8ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">📅 每日挑战 ${dailyDone ? '✓' : '+35💎'} · ${dailyMod.icon}${esc(dailyMod.name)}</div>
+                <div class="daily-modifier-line hok-daily-sub">${esc(dailyMod.desc)}${dailyRewardBits.length ? ` · ${dailyRewardBits.join('、')}` : ''}</div>
               </div>
-              <span class="badge-pill" style="border-color:${view.isDailySelected ? '#b46bff' : '#4a415f'}">${view.isDailySelected ? '已开启' : '未开启'}</span>
+              <span class="badge-pill" style="flex-shrink:0;border-color:${view.isDailySelected ? '#b46bff' : '#4a415f'}">${view.isDailySelected ? '已开' : '开启'}</span>
             </div>
 
-            <button class="covenant-link-card ${view.isWeeklySelected ? 'weekly' : ''}" id="hub-covenant-link" type="button">
-              ${view.isWeeklySelected
-                ? `🗓️ 已开启每周种子挑战 · 本周固定契约，点这里查看周榜`
-                : `📜 深渊契约：热度 🔥${covEff.heat}${covEff.heat ? ` · 金币 +${Math.round((covEff.goldMult - 1) * 100)}% · 结晶 +${Math.round((covEff.crystalMult - 1) * 100)}%` : ' · 未签订，点这里选择'}`}
-            </button>
-
-            <div style="background:rgba(17,14,26,0.85);border:1px solid #3c344f;border-radius:6px;padding:10px;font-size:12px;display:flex;flex-direction:column;gap:4px;">
-              <div style="font-weight:800;color:var(--gold)">出征战力预览 · ${esc(activeCls.name)}</div>
-              <div>基础+装备+天赋 ATK: <strong>${activeCls.baseAtk + eqBonuses.flatAtk + talentBonuses.atk}</strong> · HP: <strong>${activeCls.maxHp + eqBonuses.flatHp + talentBonuses.hp}</strong></div>
-              <div>武器强化光效: <strong>+${eqBonuses.weaponEnhanceLevel}</strong> · 初始复活币: <strong>${previewRevives}</strong>${previewCov.noRevive ? '（契约禁用）' : ''} · 重骰: <strong>${previewRerolls}</strong></div>
-              <div>开局药剂: <strong>${ICON_HP_POT}${previewHpPots} · ${ICON_MP_POT}${previewMpPots}</strong>${campEff.startDrafts ? ` · 开局祝福: <strong>${campEff.startDrafts}</strong> 次` : ''}${campEff.startAwakening ? ` · 觉醒预充: <strong>${Math.min(100, 35 + campEff.startAwakening)}%</strong>` : ''}</div>
+            <div class="hok-console-row">
+              <button class="covenant-link-card ${view.isWeeklySelected ? 'weekly' : ''}" id="hub-covenant-link" type="button">
+                ${view.isWeeklySelected
+                  ? '🗓️ 每周种子挑战'
+                  : `📜 契约 🔥${covEff.heat}${covEff.heat ? ` · +${Math.round((covEff.crystalMult - 1) * 100)}%💎` : ''}`}
+              </button>
+              <div class="hok-power-chip">ATK ${activeCls.baseAtk + eqBonuses.flatAtk + talentBonuses.atk} · HP ${activeCls.maxHp + eqBonuses.flatHp + talentBonuses.hp} · +${eqBonuses.weaponEnhanceLevel} · 复活${previewRevives} · ${ICON_HP_POT}${previewHpPots}/${ICON_MP_POT}${previewMpPots}</div>
             </div>
 
             <div>
-              <div style="font-size:15px;font-weight:900;color:#ffe6aa;margin-bottom:6px">挑战模式 · 不消耗星图进度</div>
+              <div class="hok-sec-label">挑战模式</div>
               <div class="challenge-row">${challengeCard('boss_rush')}${challengeCard('time_trial')}</div>
             </div>
           </div>
 
-          <button class="bronze-btn primary" id="hub-start-run-btn" style="padding:14px 20px;font-size:16px" type="button">
-            🔥 开启深渊星图出征 →
+          <div class="hok-guide-strip" id="hok-guide-strip">
+            ${save.stats.runsStarted === 0
+              ? '🧭 上手指引：① 左选职业点技能预览 → ② 选难度 → ③ 点下方「立即出征」进星图选关'
+              : `⏱️ 节奏：单房 ${SESSION_PACING_SUMMARY.roomSeconds} · 单幕 ${SESSION_PACING_SUMMARY.actMinutes} · 满通 ${SESSION_PACING_SUMMARY.fullRunMinutes}`}
+          </div>
+
+          <button class="bronze-btn primary hok-start-cta" id="hub-start-run-btn" type="button">
+            ⚔️ 立即出征 · 选关开战 →
           </button>
         </div>
       </div>
@@ -419,7 +525,12 @@ export function mountHubScreen(
       .join('');
 
     bodyHtml = `
-      <div class="split-panel">
+      <div class="hub-group-wrap">
+        ${renderSubNav([
+          { id: 'forge', label: '🔨 铁匠强化炉' },
+          { id: 'armory', label: `🛡️ 装备仓库 (${save.inventory.length})` },
+        ])}
+        <div class="split-panel">
         <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
           ${
             forgeTarget && preview
@@ -473,6 +584,7 @@ export function mountHubScreen(
         <div class="gothic-panel panel-scroll">
           <div style="font-size:14px;font-weight:800;color:var(--gold);margin-bottom:10px;">选择装备强化或分解获取深渊之魂 (${save.inventory.length})</div>
           <div class="inventory-grid">${invRows}</div>
+        </div>
         </div>
       </div>
     `;
@@ -547,7 +659,12 @@ export function mountHubScreen(
       .join('');
 
     bodyHtml = `
-      <div class="split-panel">
+      <div class="hub-group-wrap">
+        ${renderSubNav([
+          { id: 'forge', label: '🔨 铁匠强化炉' },
+          { id: 'armory', label: `🛡️ 装备仓库 (${save.inventory.length})` },
+        ])}
+        <div class="split-panel">
         <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:10px;">
           <div style="font-size:15px;font-weight:900;color:#ffe6aa">当前穿戴装备</div>
           ${equippedHtml}
@@ -557,6 +674,7 @@ export function mountHubScreen(
         <div class="gothic-panel panel-scroll">
           <div style="font-size:14px;font-weight:800;color:var(--gold);margin-bottom:10px;">装备仓库 (${save.inventory.length}/60)</div>
           <div class="inventory-grid">${invGrid}</div>
+        </div>
         </div>
       </div>
     `;
@@ -590,7 +708,12 @@ export function mountHubScreen(
     const upgCheck = canUpgradeTalent(selNode.id, save.talents, save.abyssCrystals);
 
     bodyHtml = `
-      <div class="constellation-layout">
+      <div class="hub-group-wrap">
+        ${renderSubNav([
+          { id: 'camp', label: `🏕️ 破晓营地${campUpgradable ? ' (!)' : ''}` },
+          { id: 'talents', label: '✨ 深渊天赋星盘' },
+        ])}
+        <div class="constellation-layout">
         <div class="gothic-panel constellation-canvas-box">
           <div style="position:absolute;top:12px;left:16px;z-index:3">
             <div style="font-size:16px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">✨ 深渊天赋星盘（永久强化）</div>
@@ -626,14 +749,44 @@ export function mountHubScreen(
             ${upgCheck.ok ? `💎 消耗 ${upgCheck.cost} 深渊结晶点亮升级` : esc(upgCheck.reason ?? '暂不可升级')}
           </button>
         </div>
+        </div>
       </div>
     `;
   } else if (view.activeTab === 'covenant') {
-    bodyHtml = renderCovenantTab(save, view.isWeeklySelected);
+    bodyHtml = `
+      <div class="hub-group-wrap">
+        ${renderSubNav(
+          [
+            { id: 'codex', label: '📖 深渊图鉴' },
+            { id: 'achievements', label: `🏆 冒险成就${claimableCount > 0 ? ` (${claimableCount})` : ''}` },
+            { id: 'covenant', label: `📜 深渊契约与周榜${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
+          ],
+          true,
+        )}
+        ${renderCovenantTab(save, view.isWeeklySelected, view.weeklyEntries)}
+      </div>
+    `;
   } else if (view.activeTab === 'camp') {
-    bodyHtml = renderCampTab(save);
+    bodyHtml = `
+      <div class="hub-group-wrap">
+        ${renderSubNav([
+          { id: 'camp', label: `🏕️ 破晓营地${campUpgradable ? ' (!)' : ''}` },
+          { id: 'talents', label: '✨ 深渊天赋星盘' },
+        ])}
+        ${renderCampTab(save)}
+      </div>
+    `;
   } else if (view.activeTab === 'codex') {
-    bodyHtml = renderCodexTab(save, view.codexCategory);
+    bodyHtml = `
+      <div class="hub-group-wrap">
+        ${renderSubNav([
+          { id: 'codex', label: '📖 深渊图鉴' },
+          { id: 'achievements', label: `🏆 冒险成就${claimableCount > 0 ? ` (${claimableCount})` : ''}` },
+          { id: 'covenant', label: `📜 深渊契约与周榜${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
+        ])}
+        ${renderCodexTab(save, view.codexCategory)}
+      </div>
+    `;
   } else if (view.activeTab === 'store') {
     bodyHtml = renderStoreTab(view.store);
   } else {
@@ -644,7 +797,7 @@ export function mountHubScreen(
           <div class="equip-item-card" style="border-color:${a.unlocked ? '#ffd35c' : '#3c344f'}">
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <div style="display:flex;align-items:center;gap:8px;">
-                <span style="font-size:22px">${a.def.icon}</span>
+                <span style="font-size:22px">${renderGlyph(a.def.icon)}</span>
                 <div>
                   <div style="font-size:14px;font-weight:800;color:#ffe8b8">${esc(a.def.name)}</div>
                   <div style="font-size:11px;color:var(--text-secondary)">${esc(a.def.desc)}</div>
@@ -661,20 +814,27 @@ export function mountHubScreen(
       .join('');
 
     bodyHtml = `
-      <div class="gothic-panel panel-scroll" style="flex:1;display:flex;flex-direction:column;gap:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <div style="font-size:16px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🏆 冒险成就图鉴（${save.unlockedAchievements.length}/${achList.length}）</div>
-          <button class="bronze-btn primary" id="hub-claim-all-ach" ${claimableCount > 0 ? '' : 'disabled'} type="button">
-            💎 一键领取全部奖励 (${claimableCount})
-          </button>
+      <div class="hub-group-wrap">
+        ${renderSubNav([
+          { id: 'codex', label: '📖 深渊图鉴' },
+          { id: 'achievements', label: `🏆 冒险成就${claimableCount > 0 ? ` (${claimableCount})` : ''}` },
+          { id: 'covenant', label: `📜 深渊契约与周榜${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
+        ])}
+        <div class="gothic-panel panel-scroll" style="flex:1;display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-size:16px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🏆 冒险成就图鉴（${save.unlockedAchievements.length}/${achList.length}）</div>
+            <button class="bronze-btn primary" id="hub-claim-all-ach" ${claimableCount > 0 ? '' : 'disabled'} type="button">
+              💎 一键领取全部奖励 (${claimableCount})
+            </button>
+          </div>
+          <div class="ach-grid">${cards}</div>
         </div>
-        <div class="ach-grid">${cards}</div>
       </div>
     `;
   }
 
   container.innerHTML = `
-    <div class="hub-screen" style="background-image:url('${esc(hubBg)}')">
+    <div class="hub-screen ${view.activeTab === 'expedition' ? 'is-expedition' : ''}" style="background-image:url('${esc(hubBg)}')">
       <div class="hub-scrim"></div>
       <div class="gothic-panel hub-header">
         <div class="hub-nav">${tabsHtml}</div>
@@ -727,6 +887,29 @@ export function mountHubScreen(
   container.querySelector('#hub-start-run-btn')?.addEventListener('click', handlers.onStartRun);
   container.querySelectorAll<HTMLElement>('[data-challenge]').forEach((el) => {
     el.addEventListener('click', () => handlers.onStartChallenge(el.dataset.challenge as ChallengeKind));
+  });
+
+  const skillPills = container.querySelectorAll<HTMLButtonElement>('[data-preview-skill]');
+  const titleEl = container.querySelector<HTMLElement>('#hok-skill-title');
+  const metaEl = container.querySelector<HTMLElement>('#hok-skill-meta');
+  const descEl = container.querySelector<HTMLElement>('#hok-skill-desc');
+  const portraitBox = container.querySelector<HTMLElement>('#hok-showcase-portrait');
+  const fxEl = container.querySelector<HTMLElement>('#hok-showcase-fx');
+  skillPills.forEach((pill) => {
+    pill.addEventListener('click', () => {
+      skillPills.forEach((p) => p.classList.remove('active'));
+      pill.classList.add('active');
+      if (titleEl) titleEl.textContent = pill.dataset.psTitle ?? '';
+      if (metaEl) metaEl.textContent = pill.dataset.psMeta ?? '';
+      if (descEl) descEl.textContent = pill.dataset.psDesc ?? '';
+      if (portraitBox && fxEl) {
+        portraitBox.classList.remove('is-striking');
+        fxEl.classList.remove('is-flashing');
+        void portraitBox.offsetWidth;
+        portraitBox.classList.add('is-striking');
+        fxEl.classList.add('is-flashing');
+      }
+    });
   });
 
   container.querySelectorAll<HTMLButtonElement>('[data-forge-select]').forEach((btn) => {

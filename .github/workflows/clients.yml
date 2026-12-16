@@ -37,14 +37,22 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Read app version & zip web bundle
+        id: meta
+        run: |
+          VER="$(node -p "require('./package.json').version")"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          (cd dist && zip -qry "$GITHUB_WORKSPACE/ndnf-v${VER}-web.zip" .)
       - uses: actions/upload-artifact@v4
         with:
-          name: web-dist
-          path: dist
+          name: web-dist-v${{ steps.meta.outputs.version }}
+          path: |
+            dist
+            ndnf-v${{ steps.meta.outputs.version }}-web.zip
           retention-days: 14
 
   android:
-    name: Android APK (debug)
+    name: Android APK & AAB (debug + release)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,13 +69,69 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx cap sync android
+      - name: Read app version
+        id: meta
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Build debug APK
         working-directory: android
         run: ./gradlew --no-daemon assembleDebug
+      - name: Prepare optional release keystore
+        id: sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/abyss-release.p12"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; release APK/AAB will be built unsigned."
+          fi
+      - name: Build non-debug release APK & AAB
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.sign.outputs.signed == 'true' && format('{0}/abyss-release.p12', runner.temp) || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease bundleRelease
+      - name: Verify & stage Android artifacts
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          IS_SIGNED: ${{ steps.sign.outputs.signed }}
+        run: |
+          mkdir -p release-android/debug release-android/release-apk release-android/release-aab
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-android/debug/AbyssCovenant-${APP_VERSION}-android-debug.apk"
+          if [ "$IS_SIGNED" = "true" ] && [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1)"
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
+            fi
+            cp android/app/build/outputs/apk/release/app-release.apk "release-android/release-apk/AbyssCovenant-${APP_VERSION}-android-release.apk"
+            cp android/app/build/outputs/bundle/release/app-release.aab "release-android/release-aab/AbyssCovenant-${APP_VERSION}-android-release.aab"
+          else
+            UNSIGNED_APK="$(ls android/app/build/outputs/apk/release/*.apk | head -n1)"
+            cp "$UNSIGNED_APK" "release-android/release-apk/AbyssCovenant-${APP_VERSION}-android-release-unsigned.apk"
+            cp android/app/build/outputs/bundle/release/app-release.aab "release-android/release-aab/AbyssCovenant-${APP_VERSION}-android-release-unsigned.aab"
+            {
+              echo "### Android Release Signing Notice"
+              echo "Non-debug release packages were built **unsigned**. Configure \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, and \`ANDROID_KEY_PASSWORD\` repository secrets to output directly installable signed \`-android-release.apk\` and \`.aab\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: android-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: android-debug-apk-v${{ steps.meta.outputs.version }}
+          path: release-android/debug/*.apk
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apk-v${{ steps.meta.outputs.version }}
+          path: release-android/release-apk/*.apk
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release-aab-v${{ steps.meta.outputs.version }}
+          path: release-android/release-aab/*.aab
           retention-days: 14
 
   ios:
@@ -83,17 +147,20 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx cap sync ios
+      - name: Read app version
+        id: meta
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Build for the iOS simulator
         run: >
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
           -derivedDataPath ios-build CODE_SIGNING_ALLOWED=NO build
       - name: Zip the app
-        run: cd ios-build/Build/Products/Debug-iphonesimulator && zip -qry "$GITHUB_WORKSPACE/AbyssCovenant-ios-simulator.zip" App.app
+        run: cd ios-build/Build/Products/Debug-iphonesimulator && zip -qry "$GITHUB_WORKSPACE/AbyssCovenant-${{ steps.meta.outputs.version }}-ios-simulator.zip" App.app
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-simulator-app
-          path: AbyssCovenant-ios-simulator.zip
+          name: ios-simulator-app-v${{ steps.meta.outputs.version }}
+          path: AbyssCovenant-${{ steps.meta.outputs.version }}-ios-simulator.zip
           retention-days: 14
 
   desktop:
@@ -122,24 +189,28 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
+      - name: Read app version
+        id: meta
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - run: npm run build
       - run: npx electron-builder ${{ matrix.target }} --publish never
       - name: Install a virtual display
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb
-      - name: Play the packaged app (keyboard/mouse, phone touch layout, save restore)
+      - name: Play the packaged app (keyboard/mouse, steamdeck, phone touch layout, save restore)
         if: matrix.unpacked != ''
-        run: node scripts/run-desktop-smoke.mjs --app ${{ matrix.unpacked }} --out smoke-output
+        run: node scripts/run-desktop-smoke.mjs --app ${{ matrix.unpacked }} --modes desktop,steamdeck,mobile,restore --out smoke-output
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: desktop-smoke-${{ runner.os }}
+          name: desktop-smoke-${{ runner.os }}-v${{ steps.meta.outputs.version }}
           path: smoke-output
           if-no-files-found: ignore
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ runner.os }}
+          name: desktop-${{ runner.os }}-v${{ steps.meta.outputs.version }}
           path: |
             release/*.exe
             release/*.dmg

@@ -1,10 +1,11 @@
 'use strict';
 /**
- * Desktop shell for 深渊契约 (Windows / macOS / Linux).
+ * Desktop shell for 深渊契约 (Windows / macOS / Linux / Steam / Steam Deck).
  *
  * Serves the built game (`dist/`) from a private `app://abyss/` origin so fetch(), WebCrypto and
  * localStorage behave exactly as on https, with no network access needed. Saves are mirrored to
- * JSON files under the user-data folder (see src/platform/durable-storage.ts).
+ * JSON files under the user-data folder (see src/platform/durable-storage.ts) with retry-safe
+ * atomic writes, `.bak` rolling backups, and graceful flush on window close.
  */
 const { app, BrowserWindow, Menu, ipcMain, net, protocol, screen, session, shell } = require('electron');
 const fs = require('node:fs');
@@ -12,8 +13,10 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const policy = require('./policy.cjs');
+const { createSteamBridge } = require('./steam.cjs');
 
 const DIST_DIR = path.join(__dirname, '..', 'dist');
+const PROJECT_ROOT = path.join(__dirname, '..');
 const SMOKE = process.env.ABYSS_SMOKE || '';
 const allowDevTools = !app.isPackaged || process.env.ABYSS_DEVTOOLS === '1';
 
@@ -24,40 +27,72 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// Fixed folder name so saves stay put across versions and between dev and packaged builds:
-// Windows %APPDATA%\AbyssCovenant, macOS ~/Library/Application Support/AbyssCovenant,
-// Linux ~/.config/AbyssCovenant.
+// Fixed folder name so saves stay put across versions, between dev and packaged builds, and
+// map cleanly to Steam Auto-Cloud root overrides:
+// Windows %APPDATA%\AbyssCovenant\saves, macOS ~/Library/Application Support/AbyssCovenant/saves,
+// Linux / SteamOS ~/.config/AbyssCovenant/saves.
 app.setPath('userData', process.env.ABYSS_USER_DATA || path.join(app.getPath('appData'), 'AbyssCovenant'));
 
 if (!SMOKE && !app.requestSingleInstanceLock()) {
   app.quit();
 }
 
+const steam = createSteamBridge({ appDataDir: app.getPath('userData'), projectRoot: PROJECT_ROOT });
+
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
+/** @type {'windowed' | 'borderless' | 'fullscreen'} */
+let currentWindowMode = 'windowed';
+/** @type {(() => void) | null} */
+let pendingCloseResolve = null;
 
 function userFile(...parts) {
   return path.join(app.getPath('userData'), ...parts);
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // ---------------------------------------------------------------------------
-// Window size memory
+// Window size & display-mode memory
 // ---------------------------------------------------------------------------
 
 function loadWindowState() {
+  const file = userFile('window-state.json');
   try {
-    return policy.sanitizeWindowState(JSON.parse(fs.readFileSync(userFile('window-state.json'), 'utf8')));
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const sanitized = policy.sanitizeWindowState(raw);
+    const windowMode = policy.normalizeWindowMode(raw && raw.windowMode, sanitized.fullscreen);
+    return { ...sanitized, windowMode, hadSavedFile: true };
   } catch {
-    return policy.sanitizeWindowState(null);
+    const base = policy.sanitizeWindowState(null);
+    if (steam.isSteamDeck) {
+      return {
+        ...base,
+        width: policy.DEFAULT_STEAM_DECK_W,
+        height: policy.DEFAULT_STEAM_DECK_H,
+        fullscreen: true,
+        windowMode: 'fullscreen',
+        hadSavedFile: false,
+      };
+    }
+    return { ...base, windowMode: 'windowed', hadSavedFile: false };
   }
 }
 
 function saveWindowState(win) {
   if (!win || win.isDestroyed()) return;
-  const fullscreen = win.isFullScreen();
+  const fullscreen = win.isFullScreen() || (process.platform === 'darwin' && win.isSimpleFullScreen());
   const maximized = win.isMaximized();
   const b = fullscreen || maximized ? win.getNormalBounds() : win.getBounds();
-  const state = { width: b.width, height: b.height, x: b.x, y: b.y, fullscreen, maximized };
+  const state = {
+    width: b.width,
+    height: b.height,
+    x: b.x,
+    y: b.y,
+    fullscreen,
+    maximized,
+    windowMode: currentWindowMode,
+  };
   try {
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
     fs.writeFileSync(userFile('window-state.json'), JSON.stringify(state));
@@ -73,19 +108,76 @@ function isOnSomeDisplay(x, y, width, height) {
   });
 }
 
+function applyWindowMode(win, mode) {
+  if (!win || win.isDestroyed()) return currentWindowMode;
+  const next = policy.normalizeWindowMode(mode);
+  currentWindowMode = next;
+  if (next === 'windowed') {
+    if (process.platform === 'darwin' && win.isSimpleFullScreen()) win.setSimpleFullScreen(false);
+    if (win.isFullScreen()) win.setFullScreen(false);
+  } else if (next === 'borderless') {
+    if (process.platform === 'darwin') {
+      if (win.isFullScreen()) win.setFullScreen(false);
+      win.setSimpleFullScreen(true);
+    } else {
+      // On Windows/Linux, Chromium fullscreen is natively borderless & Steam Overlay friendly.
+      win.setFullScreen(true);
+    }
+  } else {
+    if (process.platform === 'darwin' && win.isSimpleFullScreen()) win.setSimpleFullScreen(false);
+    win.setFullScreen(true);
+  }
+  win.webContents.send('abyss:window-mode-changed', currentWindowMode);
+  setTimeout(() => applyZoom(win), 60);
+  return currentWindowMode;
+}
+
 // ---------------------------------------------------------------------------
-// Save mirror (atomic JSON files in userData/saves)
+// Save mirror (retry-safe atomic JSON files + rolling .bak in userData/saves)
 // ---------------------------------------------------------------------------
 
 const savesDir = () => userFile('saves');
 
+function looksLikeValidJson(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function storageGet(key) {
   const file = path.join(savesDir(), policy.storageFileName(key));
+  const bak = path.join(savesDir(), policy.backupFileName(key));
   try {
-    return await fsp.readFile(file, 'utf8');
+    const primary = await fsp.readFile(file, 'utf8');
+    if (looksLikeValidJson(primary)) return primary;
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      /* fall through to backup check */
+    }
+  }
+  try {
+    const backup = await fsp.readFile(bak, 'utf8');
+    if (looksLikeValidJson(backup)) return backup;
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
-    throw err;
+  }
+  return null;
+}
+
+async function renameWithRetry(src, dest) {
+  const delays = [25, 60, 120, 250];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fsp.rename(src, dest);
+      return;
+    } catch (err) {
+      if (!policy.isRetryableFsError(err) || attempt >= delays.length) throw err;
+      await sleep(delays[attempt]);
+    }
   }
 }
 
@@ -93,7 +185,16 @@ async function storageSet(key, value) {
   if (typeof value !== 'string' || value.length > 8 * 1024 * 1024) throw new Error('invalid value');
   await fsp.mkdir(savesDir(), { recursive: true });
   const file = path.join(savesDir(), policy.storageFileName(key));
-  const tmp = `${file}.${process.pid}.tmp`;
+  const bak = path.join(savesDir(), policy.backupFileName(key));
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+
+  // Preserve the previous committed file as a rolling .bak copy before replacing it.
+  try {
+    await fsp.copyFile(file, bak);
+  } catch {
+    /* first write or source missing */
+  }
+
   const fh = await fsp.open(tmp, 'w');
   try {
     await fh.writeFile(value, 'utf8');
@@ -101,12 +202,33 @@ async function storageSet(key, value) {
   } finally {
     await fh.close();
   }
-  await fsp.rename(tmp, file);
+  try {
+    await renameWithRetry(tmp, file);
+  } catch (err) {
+    await fsp.rm(tmp, { force: true }).catch(() => undefined);
+    throw err;
+  }
 }
 
 async function storageRemove(key) {
   const file = path.join(savesDir(), policy.storageFileName(key));
-  await fsp.rm(file, { force: true });
+  const bak = path.join(savesDir(), policy.backupFileName(key));
+  await Promise.all([
+    fsp.rm(file, { force: true }),
+    fsp.rm(bak, { force: true }),
+  ]);
+}
+
+async function storageList() {
+  try {
+    const entries = await fsp.readdir(savesDir());
+    return entries
+      .filter((name) => name.endsWith('.json'))
+      .map((name) => name.slice(0, -'.json'.length).replace(/__/g, ':'));
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return [];
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -118,11 +240,25 @@ function fromMainWindow(event) {
 }
 
 function registerIpc() {
-  ipcMain.handle('abyss:is-fullscreen', (event) => fromMainWindow(event) && mainWindow.isFullScreen());
+  ipcMain.handle('abyss:is-fullscreen', (event) => {
+    if (!fromMainWindow(event)) return false;
+    return mainWindow.isFullScreen() || (process.platform === 'darwin' && mainWindow.isSimpleFullScreen());
+  });
   ipcMain.handle('abyss:set-fullscreen', (event, on) => {
     if (!fromMainWindow(event)) return false;
-    mainWindow.setFullScreen(Boolean(on));
+    applyWindowMode(mainWindow, Boolean(on) ? 'fullscreen' : 'windowed');
     return Boolean(on);
+  });
+  ipcMain.handle('abyss:get-window-mode', (event) => (fromMainWindow(event) ? currentWindowMode : 'windowed'));
+  ipcMain.handle('abyss:set-window-mode', (event, mode) => {
+    if (!fromMainWindow(event)) return currentWindowMode;
+    return applyWindowMode(mainWindow, mode);
+  });
+  ipcMain.handle('abyss:open-saves-folder', async (event) => {
+    if (!fromMainWindow(event)) return false;
+    await fsp.mkdir(savesDir(), { recursive: true });
+    const errMsg = await shell.openPath(savesDir());
+    return errMsg === '';
   });
   ipcMain.handle('abyss:open-external', async (event, url) => {
     if (!fromMainWindow(event) || !policy.isExternalAllowed(url)) return false;
@@ -131,6 +267,14 @@ function registerIpc() {
   });
   ipcMain.on('abyss:quit', (event) => {
     if (fromMainWindow(event)) app.quit();
+  });
+  ipcMain.on('abyss:flush-done', (event) => {
+    if (!fromMainWindow(event)) return;
+    if (pendingCloseResolve) {
+      const done = pendingCloseResolve;
+      pendingCloseResolve = null;
+      done();
+    }
   });
   ipcMain.handle('abyss:storage-get', (event, key) => {
     if (!fromMainWindow(event)) throw new Error('denied');
@@ -143,6 +287,37 @@ function registerIpc() {
   ipcMain.handle('abyss:storage-remove', (event, key) => {
     if (!fromMainWindow(event)) throw new Error('denied');
     return storageRemove(key);
+  });
+  ipcMain.handle('abyss:storage-list', (event) => {
+    if (!fromMainWindow(event)) throw new Error('denied');
+    return storageList();
+  });
+
+  // Steamworks IPC (returns safe offline/stub responses outside Steam)
+  ipcMain.handle('abyss:steam-info', (event) => {
+    if (!fromMainWindow(event)) throw new Error('denied');
+    return steam.getInfo();
+  });
+  ipcMain.handle('abyss:steam-achievement', (event, id) => {
+    if (!fromMainWindow(event)) throw new Error('denied');
+    return steam.unlockAchievement(id);
+  });
+  ipcMain.handle('abyss:steam-presence', (event, key, value) => {
+    if (!fromMainWindow(event)) throw new Error('denied');
+    return steam.setRichPresence(key, value);
+  });
+  ipcMain.handle('abyss:steam-clear-presence', (event) => {
+    if (!fromMainWindow(event)) throw new Error('denied');
+    steam.clearRichPresence();
+    return true;
+  });
+  ipcMain.handle('abyss:steam-dlc', (event, dlcAppId) => {
+    if (!fromMainWindow(event)) throw new Error('denied');
+    return steam.isDlcInstalled(dlcAppId);
+  });
+  ipcMain.handle('abyss:steam-overlay', (event, dialog) => {
+    if (!fromMainWindow(event)) throw new Error('denied');
+    return steam.activateOverlay(dialog);
   });
 }
 
@@ -177,10 +352,11 @@ function applyZoom(win) {
 
 function createWindow() {
   const state = loadWindowState();
+  currentWindowMode = state.windowMode;
   const placed = state.x !== undefined && isOnSomeDisplay(state.x, state.y, state.width, state.height);
 
   const win = new BrowserWindow({
-    title: '深渊契约：破晓回响',
+    title: `深渊契约：破晓回响 v${app.getVersion()}`,
     width: state.width,
     height: state.height,
     ...(placed ? { x: state.x, y: state.y } : {}),
@@ -199,28 +375,66 @@ function createWindow() {
       webSecurity: true,
       spellcheck: false,
       devTools: allowDevTools,
-      additionalArguments: [`--abyss-version=${app.getVersion()}`],
+      additionalArguments: [
+        `--abyss-version=${app.getVersion()}`,
+        `--abyss-steam=${steam.isSteam ? '1' : '0'}`,
+        `--abyss-steam-deck=${steam.isSteamDeck ? '1' : '0'}`,
+      ],
     },
   });
   mainWindow = win;
 
   win.once('ready-to-show', () => {
-    if (state.maximized) win.maximize();
-    if (state.fullscreen) win.setFullScreen(true);
+    if (state.maximized && currentWindowMode === 'windowed') win.maximize();
+    if (currentWindowMode !== 'windowed') applyWindowMode(win, currentWindowMode);
     win.show();
     applyZoom(win);
   });
 
   win.on('resize', () => applyZoom(win));
   win.on('enter-full-screen', () => {
+    if (currentWindowMode === 'windowed') currentWindowMode = 'fullscreen';
     win.webContents.send('abyss:fullscreen-changed', true);
+    win.webContents.send('abyss:window-mode-changed', currentWindowMode);
     setTimeout(() => applyZoom(win), 50);
   });
   win.on('leave-full-screen', () => {
+    currentWindowMode = 'windowed';
     win.webContents.send('abyss:fullscreen-changed', false);
+    win.webContents.send('abyss:window-mode-changed', currentWindowMode);
     setTimeout(() => applyZoom(win), 50);
   });
-  win.on('close', () => saveWindowState(win));
+
+  let closeFlushComplete = false;
+  win.on('close', (event) => {
+    saveWindowState(win);
+    if (closeFlushComplete || SMOKE || win.isDestroyed()) return;
+    // Give the renderer up to 1.5s to flush queued MirroredStorage writes before tearing down.
+    event.preventDefault();
+    closeFlushComplete = true;
+    const waitFlush = new Promise((resolve) => {
+      pendingCloseResolve = resolve;
+      setTimeout(() => {
+        if (pendingCloseResolve === resolve) {
+          pendingCloseResolve = null;
+          resolve();
+        }
+      }, 1500);
+    });
+    try {
+      win.webContents.send('abyss:before-close');
+    } catch {
+      if (pendingCloseResolve) {
+        const done = pendingCloseResolve;
+        pendingCloseResolve = null;
+        done();
+      }
+    }
+    void waitFlush.then(() => {
+      if (!win.isDestroyed()) win.close();
+    });
+  });
+
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
   });
@@ -287,6 +501,10 @@ app.on('web-contents-created', (_event, contents) => {
 
 // Offline game: no background downloads (component updates, spellcheck dictionaries).
 app.commandLine.appendSwitch('disable-component-update');
+// Improves Steam Overlay hook reliability when launched under Steam.
+if (steam.isSteam) {
+  app.commandLine.appendSwitch('in-process-gpu');
+}
 
 app.whenReady().then(() => {
   session.defaultSession.setSpellCheckerEnabled(false);
@@ -296,6 +514,11 @@ app.whenReady().then(() => {
   registerIpc();
   buildMenu();
   createWindow();
+  const steamTick = steam.getInfo().available ? setInterval(() => steam.runCallbacks(), 100) : null;
+  app.once('will-quit', () => {
+    if (steamTick) clearInterval(steamTick);
+    steam.clearRichPresence();
+  });
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

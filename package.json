@@ -1,6 +1,6 @@
 {
   "name": "abyss-breaker",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "productName": "深渊契约",
   "description": "深渊契约：破晓回响，横版动作 Roguelite（网页版、手机版、电脑版）",
   "author": "wmsir",
@@ -24,8 +24,10 @@
     "icons": "node scripts/gen-app-icons.mjs",
     "cap:sync": "npm run build && cap sync",
     "android:open": "cap open android",
-    "android:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug",
-    "android:release": "npm run cap:sync && cd android && ./gradlew bundleRelease assembleRelease",
+    "android:keystore": "node scripts/android-keystore.mjs",
+    "android:apk": "node scripts/build-android.mjs debug",
+    "android:release": "node scripts/build-android.mjs release",
+    "android:all": "node scripts/build-android.mjs all",
     "ios:open": "cap open ios",
     "desktop:dev": "npm run build && electron .",
     "desktop:dist": "npm run build && electron-builder --publish never",
@@ -88,11 +90,16 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
+      "language": "2052",
       "shortcutName": "深渊契约",
+      "uninstallDisplayName": "深渊契约 v${version}",
       "artifactName": "AbyssCovenant-${version}-win-setup.${ext}"
     },
     "portable": {
       "artifactName": "AbyssCovenant-${version}-win-portable.${ext}"
+    },
+    "dmg": {
+      "title": "深渊契约 v${version}"
     },
     "mac": {
       "target": [

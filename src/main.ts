@@ -3,9 +3,11 @@ import type {
   ActiveRunState,
   BoonCombatMods,
   ChallengeKind,
+  ClassAspectDef,
   ClassId,
   CombatRoomClearPayload,
   DifficultyId,
+  EquipSlot,
   EquipmentItem,
   ForgeOutcome,
   GameSnapshot,
@@ -15,17 +17,21 @@ import type {
   RunMap,
   SaveData,
   SceneId,
+  SetId,
   ShopListing,
 } from './types.ts';
 import {
   DIFFICULTIES,
+  ELEMENT_META,
   EXTRACT_CONFIG,
   FIXED_DT,
   LAYERS_PER_ACT,
+  SET_META,
   STAGE_H,
   STAGE_W,
 } from './data/constants.ts';
 import { CLASSES, getClassDef } from './data/classes.ts';
+import { CLASS_ASPECTS, getAspectDef } from './data/aspects.ts';
 import { computeEquipmentBonuses, generateEquipmentDrop } from './data/equipment.ts';
 import { computeTalentBonuses } from './data/talents.ts';
 import {
@@ -60,14 +66,14 @@ import {
   saveRunSnapshot,
   upgradeTalent,
 } from './systems/meta-save.ts';
-import { AURAS, PRODUCT_MAP, SKINS, TITLES } from './monetization/catalog.ts';
+import { AURAS, PRODUCT_MAP, SKINS, TITLES, type EntitlementId } from './monetization/catalog.ts';
 import { equipCosmetic, grantProduct, hasAdFreePerk, resolveActiveCosmetics } from './monetization/entitlements.ts';
 import { getOnlinePaymentProviders, PAYMENT_PROVIDERS } from './monetization/payment.ts';
 import { createAdProvider, type RewardedPlacement } from './monetization/ads.ts';
 import { monetizationConfig } from './monetization/config.ts';
-import { FpsSampler, LOW_QUALITY_SCALE, renderQuality, setLowQuality } from './render/quality.ts';
+import { FpsSampler, LOW_QUALITY_SCALE, createFpsSampler, renderQuality, setLowQuality } from './render/quality.ts';
 import { mountConfirmModal, mountPauseModal, mountSettingsModal } from './ui/settings-ui.ts';
-import type { StoreView } from './ui/store-ui.ts';
+import { COSMETIC_UNLOCK_RULES, type StoreView } from './ui/store-ui.ts';
 import {
   STREAK_CAP,
   getDailyModifier,
@@ -110,7 +116,7 @@ import { AudioEngine } from './engine/audio.ts';
 import { CombatWorld, type PlayerBuildBonuses } from './engine/world.ts';
 import { assets } from './render/assets.ts';
 import { renderCombatWorld, setPlayerLook } from './render/renderer.ts';
-import { mountBoonDraftModal } from './ui/boon-ui.ts';
+import { mountAspectDraftModal, mountBoonDraftModal } from './ui/boon-ui.ts';
 import {
   CombatHudView,
   mountExtractDecisionModal,
@@ -132,15 +138,70 @@ import {
   TouchControlsView,
   detectTouchLayout,
 } from './ui/touch-controls.ts';
+import { EMPTY_GAMEPAD_INPUT, GamepadManager } from './ui/gamepad.ts';
 import { createPlatform, type Platform, type PlatformHooks } from './platform/platform.ts';
-import { decideBack, findBackTarget } from './platform/back-nav.ts';
-import { MirroredStorage, getLocalStorageOrMemory } from './platform/durable-storage.ts';
-import { getBrowserStorage, getPersistentKeys, setStorageBackend } from './systems/meta-save.ts';
-import { createLocalServices } from './services/local-services.ts';
-import type { GameServices } from './services/types.ts';
+import { decideBackExtended, findBackTarget } from './platform/back-nav.ts';
+import {
+  MirroredStorage,
+  flushActiveMirroredStorage,
+  getLocalStorageOrMemory,
+  setActiveMirroredStorage,
+} from './platform/durable-storage.ts';
+import {
+  ACTION_META,
+  formatKeyCode,
+  inputBindings,
+  type ActionId,
+} from './platform/input-bindings.ts';
+import { accessibilityConfig } from './platform/accessibility.ts';
+import {
+  SlotAwareStorage,
+  deleteSaveSlot,
+  getAllCommercialPersistentKeys,
+  listSaveSlots,
+  type SaveSlotId,
+} from './platform/save-slots.ts';
+import { getBrowserStorage, setStorageBackend } from './systems/meta-save.ts';
+import { createGameServices } from './services/steam-services.ts';
+import type { GameServices, ScoreEntry } from './services/types.ts';
 
 
 type BoonOrigin = 'combat' | 'altar' | 'endless' | 'challenge' | 'start' | 'event';
+
+function scoreEquipmentItem(item: EquipmentItem): number {
+  const b = computeEquipmentBonuses([item]);
+  const elemSum =
+    b.elementDmgPct.blood +
+    b.elementDmgPct.thunder +
+    b.elementDmgPct.frost +
+    b.elementDmgPct.void;
+  return (
+    b.flatAtk * 4.0 +
+    b.flatHp * 0.45 +
+    b.flatMp * 0.35 +
+    b.atkPct * 420 +
+    b.critRate * 550 +
+    b.critDmg * 180 +
+    b.cdrPct * 320 +
+    b.atkSpeedPct * 280 +
+    b.moveSpeedPct * 120 +
+    elemSum * 260 +
+    (item.setId ? 35 : 0)
+  );
+}
+
+/** Scores a full 3-slot loadout including active 2-piece / 3-piece set bonuses so loose drops never break an active set. */
+function scoreLoadout(items: EquipmentItem[]): number {
+  let total = 0;
+  for (const it of items) total += scoreEquipmentItem(it);
+  const b = computeEquipmentBonuses(items);
+  for (const sid of ['mazhan', 'youhun', 'tianyu'] as SetId[]) {
+    const cnt = b.activeSets[sid];
+    if (cnt >= 3) total += 740;
+    else if (cnt >= 2) total += 260;
+  }
+  return total;
+}
 
 class AbyssApp {
   private appRoot: HTMLElement;
@@ -196,12 +257,25 @@ class AbyssApp {
     attack: false,
     dash: false,
   };
+  private gamepadInput: InputState = { ...EMPTY_GAMEPAD_INPUT };
+  /** Frame-to-frame edge latch so rapid taps between fixed simulation steps never drop. */
+  private inputLatch = { attack: false, jump: false, dash: false };
+  /** Anti-misclick unlock timestamp (ms) after opening boon_draft. */
+  private boonDraftUnlockAt = 0;
+  /** Daedalus-style Weapon Core Aspect 3-choice draft state (1x after Act 1 first combat). */
+  private pendingAspectOffer = false;
+  private aspectDraftOptions: ClassAspectDef[] = [];
+  private aspectDraftUnlockAt = 0;
+  /** Stronger gear acquired during the current run that auto-equips immediately for this run. */
+  private runEquippedOverrides: Partial<Record<EquipSlot, EquipmentItem>> = {};
+  private weeklyBoardCache: ScoreEntry[] | null = null;
   private lastFrameMs = 0;
   private accumSec = 0;
 
   /** Combat simulation is frozen while true (pause menu, app in background). */
   private paused = false;
-  private fpsSampler = new FpsSampler();
+  private fpsSamplerDesktop = true;
+  private fpsSampler: FpsSampler = createFpsSampler(true);
   private adProvider = createAdProvider();
   private redeemBusy = false;
   private redeemMessage: StoreView['redeemMessage'] = null;
@@ -210,13 +284,40 @@ class AbyssApp {
   private saveFailureWarned = false;
   private purchaseBusy = false;
   private readonly platform: Platform;
+  private readonly slotStorage: SlotAwareStorage;
   private readonly services: GameServices;
+  private readonly gamepad: GamepadManager;
 
-  constructor(root: HTMLElement, platform: Platform) {
+  constructor(root: HTMLElement, platform: Platform, slotStorage: SlotAwareStorage) {
     this.appRoot = root;
     this.platform = platform;
-    this.services = createLocalServices(getBrowserStorage(), () => this.save);
+    this.slotStorage = slotStorage;
+    this.services = createGameServices(getBrowserStorage(), () => this.save);
     this.buildDom();
+    this.gamepad = new GamepadManager({
+      isInLiveCombat: () => this.scene === 'combat' && Boolean(this.world) && !this.paused,
+      onSkill: (slotIndex) => {
+        if (this.scene === 'combat' && !this.paused) this.world?.triggerSkill(slotIndex);
+      },
+      onPotion: (kind) => {
+        if (this.scene === 'combat' && !this.paused) this.world?.usePotion(kind);
+      },
+      onPause: () => {
+        if (this.scene === 'combat' && this.world) {
+          if (this.paused) this.resumeFromPause();
+          else this.openPauseMenu();
+        }
+      },
+      onBack: () => this.handleBack(),
+      onDeviceChange: () => this.syncHudControlHints(),
+      onAudioUnlock: () => this.audio.unlock(),
+      getUiRoot: () => this.stageShell,
+    });
+    inputBindings.onChange(() => this.syncHudControlHints());
+    accessibilityConfig.onChange(() => {
+      if (this.world) accessibilityConfig.applyToWorld(this.world);
+      this.syncHudControlHints();
+    });
     this.bindInputs();
     this.syncViewportMode();
     window.addEventListener('resize', () => this.syncViewportMode(), { passive: true });
@@ -246,14 +347,35 @@ class AbyssApp {
   }
 
   private getEffectiveInput(): InputState {
+    const keyMove = this.keyInput.left || this.keyInput.right || this.keyInput.up || this.keyInput.down;
+    const touchMove =
+      this.touchInput.left ||
+      this.touchInput.right ||
+      this.touchInput.up ||
+      this.touchInput.down ||
+      Math.abs(this.touchInput.moveX ?? 0) > 0.05 ||
+      Math.abs(this.touchInput.moveY ?? 0) > 0.05;
+    const gp = this.gamepadInput;
+    const gpMove =
+      gp.left ||
+      gp.right ||
+      gp.up ||
+      gp.down ||
+      Math.abs(gp.moveX ?? 0) > 0.05 ||
+      Math.abs(gp.moveY ?? 0) > 0.05;
+
     return {
-      left: this.keyInput.left || this.touchInput.left,
-      right: this.keyInput.right || this.touchInput.right,
-      up: this.keyInput.up || this.touchInput.up,
-      down: this.keyInput.down || this.touchInput.down,
-      jump: this.keyInput.jump || this.touchInput.jump,
-      attack: this.keyInput.attack || this.touchInput.attack,
-      dash: this.keyInput.dash || this.touchInput.dash,
+      left: this.keyInput.left || this.touchInput.left || gp.left,
+      right: this.keyInput.right || this.touchInput.right || gp.right,
+      up: this.keyInput.up || this.touchInput.up || gp.up,
+      down: this.keyInput.down || this.touchInput.down || gp.down,
+      jump: this.keyInput.jump || this.touchInput.jump || gp.jump,
+      attack: this.keyInput.attack || this.touchInput.attack || gp.attack,
+      dash: this.keyInput.dash || this.touchInput.dash || gp.dash,
+      moveX: keyMove ? undefined : touchMove ? this.touchInput.moveX : gpMove ? gp.moveX : undefined,
+      moveY: keyMove ? undefined : touchMove ? this.touchInput.moveY : gpMove ? gp.moveY : undefined,
+      sprint: keyMove ? false : Boolean(this.touchInput.sprint || gp.sprint),
+      airSlam: Boolean(this.touchInput.airSlam || gp.airSlam),
     };
   }
 
@@ -269,6 +391,8 @@ class AbyssApp {
     };
     this.keyInput = { ...empty };
     this.touchInput = { ...empty };
+    this.gamepadInput = { ...EMPTY_GAMEPAD_INPUT };
+    this.inputLatch = { attack: false, jump: false, dash: false };
     this.touchControls?.resetInput();
   }
 
@@ -286,6 +410,12 @@ class AbyssApp {
     this.stageShell.classList.toggle('is-landscape', !isPortrait);
     this.stageShell.classList.toggle('touch-active', useTouch);
     this.stageShell.classList.toggle('scene-combat', inCombat);
+
+    const nextDesktopSampler = this.isDesktopBuyoutMode();
+    if (nextDesktopSampler !== this.fpsSamplerDesktop) {
+      this.fpsSamplerDesktop = nextDesktopSampler;
+      this.fpsSampler = createFpsSampler(nextDesktopSampler);
+    }
 
     const showTouchDeck = inCombat && useTouch;
     this.touchDeck.classList.toggle('ui-hidden', !showTouchDeck);
@@ -336,6 +466,20 @@ class AbyssApp {
     this.applyQualitySetting(this.save.settings.quality);
     this.requestPersistentStorage();
     this.installLifecycleHandlers();
+    this.syncProgressionCosmetics(false);
+    void this.services.achievements.syncAll(this.save.unlockedAchievements).catch(() => undefined);
+    void this.services.entitlements
+      .syncExternalEntitlements(this.save)
+      .then((added) => {
+        if (added.length > 0) {
+          this.save = {
+            ...this.save,
+            entitlements: Array.from(new Set([...this.save.entitlements, ...added])),
+          };
+          this.persist();
+        }
+      })
+      .catch(() => undefined);
 
     const bootFill = document.getElementById('boot-fill');
     const bootMsg = document.getElementById('boot-msg');
@@ -410,6 +554,18 @@ class AbyssApp {
           );
         }
       },
+      onWindowModeChange: (mode) => {
+        if (this.modalLayer.querySelector('[data-modal="settings"]')) {
+          this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-window-mode]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.windowMode === mode);
+          });
+        }
+      },
+      onBeforeClose: async () => {
+        if (this.run) saveRunSnapshot(this.run);
+        this.persist();
+        await flushActiveMirroredStorage();
+      },
     };
   }
 
@@ -425,16 +581,17 @@ class AbyssApp {
     return Array.from(tmp.childNodes);
   }
 
-  /** Android back button; also Esc outside combat. */
+  /** Android back button, Desktop Esc, and Gamepad B unified navigation stack. */
   private handleBack(): void {
     const modal = this.stageShell.querySelector('.modal-overlay');
     const target = modal ? findBackTarget(this.stageShell) : null;
-    const decision = decideBack({
+    const decision = decideBackExtended({
       scene: this.scene,
       paused: this.paused,
       hasModal: Boolean(modal),
       hasDismissTarget: Boolean(target),
       canExit: this.platform.canExit,
+      preferTitleFromMap: true,
     });
     switch (decision) {
       case 'dismiss':
@@ -444,6 +601,11 @@ class AbyssApp {
         this.openPauseMenu();
         break;
       case 'to-title':
+        if (this.scene === 'map' && this.run) {
+          saveRunSnapshot(this.run);
+          this.persist();
+          this.showToast('探索进度已自动保存', 'info');
+        }
         this.enterTitle();
         break;
       case 'exit-prompt':
@@ -456,6 +618,12 @@ class AbyssApp {
 
   private confirmExit(): void {
     if (!this.platform.canExit) return;
+    if (!accessibilityConfig.get().confirmBeforeQuit) {
+      if (this.run) saveRunSnapshot(this.run);
+      this.persist();
+      void this.platform.flushAndExit();
+      return;
+    }
     mountConfirmModal(this.modalLayer, {
       title: '退出游戏？',
       body:
@@ -466,8 +634,9 @@ class AbyssApp {
       cancelLabel: '再玩一会',
       onConfirm: () => {
         this.modalLayer.innerHTML = '';
+        if (this.run) saveRunSnapshot(this.run);
         this.persist();
-        this.platform.exitApp();
+        void this.platform.flushAndExit();
       },
       onCancel: () => {
         this.modalLayer.innerHTML = '';
@@ -517,12 +686,34 @@ class AbyssApp {
     this.lastFrameMs = nowMs;
 
     this.audio.update(dt);
+    const prevGp = this.gamepadInput;
+    const nextGp = this.gamepad.poll(dt);
+    if (nextGp.attack && !prevGp.attack) this.inputLatch.attack = true;
+    if (nextGp.jump && !prevGp.jump) this.inputLatch.jump = true;
+    if (nextGp.dash && !prevGp.dash) this.inputLatch.dash = true;
+    this.gamepadInput = nextGp;
 
     if (this.scene === 'combat' && this.world && !this.paused) {
       this.accumSec += dt;
-      const effectiveInput = this.getEffectiveInput();
+      const baseInput = this.getEffectiveInput();
+      let consumedLatch = false;
       while (this.accumSec >= FIXED_DT) {
-        this.world.step(FIXED_DT, effectiveInput);
+        const stepInput: InputState =
+          !consumedLatch && (this.inputLatch.attack || this.inputLatch.jump || this.inputLatch.dash)
+            ? {
+                ...baseInput,
+                attack: baseInput.attack || this.inputLatch.attack,
+                jump: baseInput.jump || this.inputLatch.jump,
+                dash: baseInput.dash || this.inputLatch.dash,
+              }
+            : baseInput;
+        this.world.step(FIXED_DT, stepInput);
+        if (!consumedLatch) {
+          this.inputLatch.attack = false;
+          this.inputLatch.jump = false;
+          this.inputLatch.dash = false;
+          consumedLatch = true;
+        }
         this.accumSec -= FIXED_DT;
       }
       this.renderWorldFrame(this.world);
@@ -530,9 +721,16 @@ class AbyssApp {
       this.hud?.update(snap);
       this.hud?.setChallengeText(this.challengeHudText());
       if (this.tutorial) {
-        const step = this.tutorial.update(this.world, effectiveInput, dt);
-        if (step === 'done') this.finishTutorial(false);
-        else this.hud?.setTutorial(step);
+        const step = this.tutorial.update(this.world, baseInput, dt);
+        if (step === 'done') {
+          this.finishTutorial(false);
+          this.touchControls?.setGuideTarget(snap.coachHint?.target ?? null);
+        } else {
+          this.hud?.setTutorial(step);
+          this.touchControls?.setGuideTarget(step.highlightTarget);
+        }
+      } else {
+        this.touchControls?.setGuideTarget(snap.coachHint?.target ?? null);
       }
       this.touchControls?.update(snap);
       this.sampleFps(dt);
@@ -621,6 +819,7 @@ class AbyssApp {
   private openSettings(onClose: () => void): void {
     const inRun = this.run !== null;
     const render = (): void => {
+      const underlying = this.slotStorage.getUnderlyingStorage();
       mountSettingsModal(
         this.modalLayer,
         {
@@ -633,9 +832,16 @@ class AbyssApp {
           allowSaveTransfer: !inRun,
           haptics: this.save.settings.haptics,
           saveLocationHint: this.platform.isApp
-            ? '存档保存在本机的游戏数据里，并自动多存一份备份；卸载游戏会删除存档。换设备或卸载前，先复制存档码保存好，到新设备粘贴导入即可。'
+            ? '存档保存在本机游戏数据目录，并自动维护原子写入与 .bak 滚动备份；支持 Steam Auto-Cloud 同步。'
             : undefined,
           fullscreen: this.platform.kind === 'desktop' ? this.platform.isFullscreen() : undefined,
+          windowMode: this.platform.kind === 'desktop' ? this.platform.getWindowMode() : undefined,
+          isDesktop: this.isDesktopBuyoutMode(),
+          accessibility: accessibilityConfig.get(),
+          keyBindings: inputBindings.getAllBindings(),
+          gamepadGlyphStyle: this.gamepad.getGlyphStyle(),
+          saveSlots: !inRun ? listSaveSlots(underlying) : undefined,
+          canOpenSavesFolder: this.platform.kind === 'desktop',
         },
         {
           onQuality: (q) => {
@@ -662,6 +868,78 @@ class AbyssApp {
           },
           onToggleFullscreen:
             this.platform.kind === 'desktop' ? () => this.toggleFullscreen() : undefined,
+          onWindowMode:
+            this.platform.kind === 'desktop'
+              ? (mode) => {
+                  void this.platform.setWindowMode(mode).then(() => render());
+                }
+              : undefined,
+          onUpdateAccessibility: (patch) => {
+            accessibilityConfig.update(patch);
+            if (this.world) accessibilityConfig.applyToWorld(this.world);
+            if (patch.gamepadRumble !== undefined && patch.gamepadRumble > 0) {
+              this.vibrate(30);
+            }
+            render();
+          },
+          onRebindKey: (action: ActionId, code: string) => {
+            const res = inputBindings.rebind(action, code);
+            if (!res.ok) {
+              this.showToast(
+                res.reason === 'reserved' ? '该按键为系统保留键，无法改绑' : '无法绑定该按键',
+                'warn',
+              );
+            } else {
+              const swapped = res.swappedWith
+                ? `（已与「${ACTION_META[res.swappedWith].label}」互换）`
+                : '';
+              this.showToast(
+                `已将「${ACTION_META[action].label}」设为 [${formatKeyCode(code)}]${swapped}`,
+                'info',
+              );
+            }
+            render();
+          },
+          onResetBindings: () => {
+            inputBindings.reset();
+            this.showToast('已恢复默认键位设置', 'info');
+            render();
+          },
+          onSwitchSlot: !inRun
+            ? (slot: SaveSlotId) => {
+                this.slotStorage.switchSlot(slot);
+                this.save = loadSave();
+                this.run = null;
+                this.runEquippedOverrides = {};
+                this.applyQualitySetting(this.save.settings.quality);
+                this.audio.setMode(this.save.audioMode);
+                this.audio.setVolumes(this.save.bgmVolume, this.save.sfxVolume);
+                void this.services.achievements.syncAll(this.save.unlockedAchievements).catch(() => undefined);
+                this.showToast(`已切换至存档位 ${slot}`, 'epic');
+                render();
+                this.rerenderCurrentUi();
+              }
+            : undefined,
+          onDeleteSlot: !inRun
+            ? (slot: SaveSlotId) => {
+                deleteSaveSlot(underlying, slot);
+                if (this.slotStorage.getSlot() === slot) {
+                  this.save = loadSave();
+                  this.persist();
+                }
+                this.showToast(`已清空存档位 ${slot}`, 'info');
+                render();
+                this.rerenderCurrentUi();
+              }
+            : undefined,
+          onOpenSavesFolder:
+            this.platform.kind === 'desktop'
+              ? () => {
+                  void this.platform.openSavesFolder().then((ok) => {
+                    if (!ok) this.showToast('无法打开存档文件夹', 'warn');
+                  });
+                }
+              : undefined,
           onExportSave: () => exportSaveCode(this.save),
           onImportSave: (code) => {
             const res = importSaveCode(code, this.save);
@@ -702,8 +980,106 @@ class AbyssApp {
   // Store, wardrobe, rewarded perks
   // --------------------------------------------------------------------------
 
-  /** Rewarded perks exist only when an ad network is live; supporters skip the ad. */
+  private isDesktopRuntime(): boolean {
+    return this.platform.kind === 'desktop' || this.platform.isSteam;
+  }
+
+  /**
+   * True on Electron/Steam desktop AND non-touch desktop browsers (1280×720 PC / Steam Deck):
+   * switches the UI to pure single-player buyout presentation (Wardrobe Collection Gallery,
+   * zero IAP prices / ads / daily-login red dots).
+   */
+  private isDesktopBuyoutMode(): boolean {
+    return this.isDesktopRuntime() || !this.touchLayoutActive();
+  }
+
+  /** Grants any single-player milestone cosmetics satisfied by the player's current save stats. */
+  private syncProgressionCosmetics(notify = false): void {
+    if (!this.isDesktopBuyoutMode()) return;
+    const owned = new Set(this.save.entitlements);
+    const newlyUnlocked: EntitlementId[] = [];
+    for (const rule of Object.values(COSMETIC_UNLOCK_RULES)) {
+      if (owned.has(rule.entitlement)) continue;
+      if (rule.checkMilestone(this.save)) {
+        owned.add(rule.entitlement);
+        newlyUnlocked.push(rule.entitlement);
+      }
+    }
+    if (newlyUnlocked.length === 0) return;
+    this.save = {
+      ...this.save,
+      entitlements: Array.from(owned),
+    };
+    this.persist();
+    if (notify) {
+      const cosmeticIds = newlyUnlocked.filter((id) => id !== 'perk_ad_free');
+      if (cosmeticIds.length > 0) {
+        this.showToast(`👘 衣橱里程碑达成：解锁 ${cosmeticIds.length} 项全新外观收藏！`, 'epic');
+      }
+    }
+  }
+
+  /** Unlocks a cosmetic entitlement directly with Abyss Shards in single-player buyout mode. */
+  private unlockCosmeticWithShards(entitlement: EntitlementId, cost: number, label: string): void {
+    if (this.save.entitlements.includes(entitlement)) {
+      this.showToast(`已拥有【${label}】`, 'info');
+      return;
+    }
+    if (this.save.abyssShards < cost) {
+      this.showToast(`深渊残片不足（需要 ${cost} 残片，击败首领与词缀精英可获取）`, 'warn');
+      return;
+    }
+    this.save = {
+      ...this.save,
+      abyssShards: this.save.abyssShards - cost,
+      entitlements: Array.from(new Set([...this.save.entitlements, entitlement])),
+    };
+    this.persist();
+    this.audio.playSfx('epic_fanfare');
+    this.showToast(`✨ 已用 ${cost} 残片解锁衣橱收藏：【${label}】！`, 'epic');
+    if (this.scene === 'hub') this.renderHub();
+  }
+
+  private syncHudControlHints(): void {
+    if (!this.hud) return;
+    const device = this.gamepad.getActiveDevice();
+    const glyph = this.gamepad.getGlyphStyle();
+    this.hud.setControlHints({
+      skillKeys: [
+        inputBindings.formatActionHint('skill1', device, glyph),
+        inputBindings.formatActionHint('skill2', device, glyph),
+        inputBindings.formatActionHint('skill3', device, glyph),
+        inputBindings.formatActionHint('skill4', device, glyph),
+        inputBindings.formatActionHint('awakening', device, glyph),
+      ],
+      potHpKey: inputBindings.formatActionHint('potionHp', device, glyph),
+      potMpKey: inputBindings.formatActionHint('potionMp', device, glyph),
+      kbHint: inputBindings.buildCombatHintLine(device, glyph),
+    });
+  }
+
+  private updatePresence(): void {
+    void this.services.presence
+      .update({
+        scene: this.scene,
+        classId: this.run?.classId ?? this.save.selectedClass,
+        act: this.run?.map.currentAct,
+        endlessDepth: this.run?.endlessDepth,
+      })
+      .catch(() => undefined);
+  }
+
+  private evaluateAndSyncAchievements(baseSave: SaveData): SaveData {
+    const res = evaluateAchievements(baseSave);
+    for (const ach of res.newlyUnlocked) {
+      void this.services.achievements.unlock(ach.id).catch(() => undefined);
+    }
+    return res.save;
+  }
+
+  /** Rewarded perks exist only when an ad network is live; disabled on desktop/Steam builds. */
   private rewardedMode(): 'none' | 'ad' | 'free' {
+    if (this.isDesktopBuyoutMode() || this.platform.suppressExternalStore) return 'none';
     if (!this.adProvider.isReady()) return 'none';
     return hasAdFreePerk(this.save) ? 'free' : 'ad';
   }
@@ -722,17 +1098,23 @@ class AbyssApp {
   }
 
   private buildStoreView(): StoreView {
+    const buyout = this.isDesktopBuyoutMode();
     return {
       save: this.save,
       wardrobeClass: this.wardrobeClass,
-      redeemEnabled: this.services.redeem.isEnabled(),
+      redeemEnabled: !buyout && this.services.redeem.isEnabled(),
       redeemBusy: this.redeemBusy,
       redeemMessage: this.redeemMessage,
-      // App Store rules do not allow linking out to buy digital items from an iOS app, so the
-      // iOS build keeps code redemption but hides the "buy codes" link.
-      storeUrl: this.platform.kind === 'ios' ? '' : monetizationConfig.storeUrl,
-      onlineChannels: getOnlinePaymentProviders().map((p) => ({ channel: p.channel, label: p.label })),
+      // App Store and Steam store rules prohibit linking out to buy digital items externally.
+      storeUrl:
+        this.platform.suppressExternalStore || buyout
+          ? ''
+          : monetizationConfig.storeUrl,
+      onlineChannels: buyout
+        ? []
+        : getOnlinePaymentProviders().map((p) => ({ channel: p.channel, label: p.label })),
       daily: this.buildDailySupplyView(),
+      isDesktopBuyout: buyout,
     };
   }
 
@@ -811,7 +1193,7 @@ class AbyssApp {
       perks: { ...this.save.perks, dailySupplyDate: today, loginStreak: streak },
       stats: { ...this.save.stats, bestLoginStreak: Math.max(this.save.stats.bestLoginStreak, streak) },
     };
-    this.save = evaluateAchievements(this.save).save;
+    this.save = this.evaluateAndSyncAchievements(this.save);
     this.persist();
     this.audio.playSfx('boon_pick');
     this.showToast(
@@ -869,10 +1251,14 @@ class AbyssApp {
     this.paused = false;
     this.world = null;
     this.hud = null;
+    this.runEquippedOverrides = {};
+    this.pendingAspectOffer = false;
+    this.aspectDraftOptions = [];
     this.destroyCombatUi();
     this.modalLayer.innerHTML = '';
     this.syncViewportMode();
     this.audio.playBgm('title');
+    this.updatePresence();
     this.renderTitle();
   }
 
@@ -921,6 +1307,10 @@ class AbyssApp {
       return;
     }
     this.run = pending;
+    this.runEquippedOverrides = {};
+    for (const looted of pending.itemsLooted) {
+      this.tryAutoEquipInRun(looted, true);
+    }
     this.isDailySelected = pending.isDaily;
     this.isWeeklySelected = Boolean(pending.weekKey);
     this.showToast('已恢复上次的探索进度', 'boon');
@@ -962,11 +1352,30 @@ class AbyssApp {
     this.world = null;
     this.hud = null;
     this.run = null;
+    this.runEquippedOverrides = {};
+    this.pendingAspectOffer = false;
+    this.aspectDraftOptions = [];
     this.destroyCombatUi();
     this.modalLayer.innerHTML = '';
     this.syncViewportMode();
+    this.syncProgressionCosmetics(false);
     this.audio.playBgm('title');
+    this.updatePresence();
+    this.refreshWeeklyBoard();
     this.renderHub();
+  }
+
+  private refreshWeeklyBoard(): void {
+    const week = getIsoWeekKey();
+    void this.services.leaderboard
+      .top({ kind: 'weekly', week }, 5)
+      .then((entries) => {
+        this.weeklyBoardCache = entries;
+        if (this.scene === 'hub' && this.hubTab === 'covenant') {
+          this.renderHub();
+        }
+      })
+      .catch(() => undefined);
   }
 
   private renderHub(): void {
@@ -982,11 +1391,14 @@ class AbyssApp {
         lastForgeOutcome: this.lastForgeOutcome,
         selectedTalentId: this.selectedTalentId,
         store: this.buildStoreView(),
+        isDesktop: this.isDesktopBuyoutMode(),
+        weeklyEntries: this.weeklyBoardCache,
       },
       {
         onSelectTab: (tab) => {
           this.hubTab = tab;
           this.lastForgeOutcome = null;
+          if (tab === 'covenant') this.refreshWeeklyBoard();
           this.renderHub();
         },
         onSelectClass: (classId) => {
@@ -1029,7 +1441,7 @@ class AbyssApp {
             this.showToast(res.error ?? '无法强化', 'warn');
             return;
           }
-          this.save = evaluateAchievements(res.save).save;
+          this.save = this.evaluateAndSyncAchievements(res.save);
           this.lastForgeOutcome = res.outcome;
           this.selectedForgeUid = res.outcome.item.uid;
           this.persist();
@@ -1114,6 +1526,7 @@ class AbyssApp {
             this.renderHub();
           },
           onClaimDaily: (double) => void this.claimDailySupply(double),
+          onUnlockCosmeticShard: (ent, cost, label) => this.unlockCosmeticWithShards(ent, cost, label),
         },
         abyss: {
           onToggleCovenant: (id) => {
@@ -1202,6 +1615,9 @@ class AbyssApp {
     };
     this.persist();
 
+    this.runEquippedOverrides = {};
+    this.pendingAspectOffer = false;
+    this.aspectDraftOptions = [];
     const potionMax = 3 + talents.potionMaxBonus;
     this.run = {
       map,
@@ -1243,6 +1659,9 @@ class AbyssApp {
       killsByEnemy: {},
       affixesSeen: [],
       eventsResolved: 0,
+      flowRating: 0,
+      aspectId: null,
+      aspectOffered: false,
     };
 
     if (cov.heat > 0) {
@@ -1262,8 +1681,118 @@ class AbyssApp {
     this.enterMap();
   }
 
-  private activeEquipped() {
-    return getActiveEquippedItems(this.save, this.run?.classId ?? this.save.selectedClass);
+  private activeEquipped(): EquipmentItem[] {
+    const classId = this.run?.classId ?? this.save.selectedClass;
+    const base = getActiveEquippedItems(this.save, classId);
+    if (!this.run) return base;
+    const bySlot = new Map<EquipSlot, EquipmentItem>();
+    for (const it of base) bySlot.set(it.slot, it);
+    for (const slot of ['weapon', 'armor', 'accessory'] as EquipSlot[]) {
+      const ov = this.runEquippedOverrides[slot];
+      if (ov && isItemUsableByClass(ov, classId)) {
+        bySlot.set(slot, ov);
+      }
+    }
+    return Array.from(bySlot.values());
+  }
+
+  /** Evaluates a newly obtained in-run item; equips immediately only if total loadout score (incl. set bonuses) improves. */
+  private tryAutoEquipInRun(item: EquipmentItem, silent = false): boolean {
+    if (!this.run) return false;
+    if (!isItemUsableByClass(item, this.run.classId)) return false;
+    const currentList = this.activeEquipped();
+    const current = currentList.find((it) => it.slot === item.slot);
+    if (current && current.uid === item.uid) return false;
+    const simulatedList = [...currentList.filter((it) => it.slot !== item.slot), item];
+    if (scoreLoadout(simulatedList) <= scoreLoadout(currentList)) return false;
+
+    const beforeBonuses = computeEquipmentBonuses(currentList);
+    this.runEquippedOverrides[item.slot] = item;
+    const afterList = this.activeEquipped();
+    const afterBonuses = computeEquipmentBonuses(afterList);
+
+    this.refreshLiveWorldEquipment();
+
+    if (!silent) {
+      const dAtk = afterBonuses.flatAtk - beforeBonuses.flatAtk;
+      const dHp = afterBonuses.flatHp - beforeBonuses.flatHp;
+      const parts: string[] = [];
+      if (dAtk !== 0) parts.push(`${dAtk > 0 ? '+' : ''}${dAtk} ATK`);
+      if (dHp !== 0) parts.push(`${dHp > 0 ? '+' : ''}${dHp} HP`);
+      for (const sid of ['mazhan', 'youhun', 'tianyu'] as SetId[]) {
+        const prevCnt = beforeBonuses.activeSets[sid];
+        const nextCnt = afterBonuses.activeSets[sid];
+        if (nextCnt >= 3 && prevCnt < 3) parts.push(`${SET_META[sid].name}3件激活`);
+        else if (nextCnt >= 2 && prevCnt < 2) parts.push(`${SET_META[sid].name}2件激活`);
+      }
+      const statSuffix = parts.length > 0 ? ` (${parts.join(' / ')})` : '';
+      this.showToast(`⬆️ 即时穿戴生效: ${item.name}${statSuffix}`, 'epic');
+    }
+    return true;
+  }
+
+  /** Re-applies equipment bonuses, weapon enhance aura, and active set mods into an active CombatWorld. */
+  private refreshLiveWorldEquipment(): void {
+    if (!this.run || !this.world) return;
+    const classDef = getClassDef(this.run.classId);
+    const nextMods = this.computeCurrentMods();
+    if (this.world.modifier) {
+      nextMods.atkPct += this.world.modifier.playerAtkPct;
+      nextMods.chillChance += this.world.modifier.chillChance;
+      nextMods.cdrPct += this.world.modifier.cdrPct;
+      nextMods.lifestealPct += this.world.modifier.lifestealPct;
+    }
+    const bonuses = this.computeBuildBonuses();
+    const p = this.world.player;
+    const oldMaxHp = p.maxHp;
+    const oldMaxMp = p.maxMp;
+    const newMaxHp = Math.max(
+      120,
+      Math.round(
+        (classDef.maxHp + (bonuses.flatHp ?? 0) + nextMods.maxHpBonus) *
+          (this.world.modifier?.playerHpMult ?? 1),
+      ),
+    );
+    const newMaxMp = Math.max(
+      80,
+      Math.round(classDef.maxMp + (bonuses.flatMp ?? 0) + nextMods.maxMpBonus),
+    );
+    const newAtk = Math.max(15, Math.round(classDef.baseAtk + (bonuses.flatAtk ?? 0)));
+    const newCritRate = Math.max(0.05, Math.min(0.9, classDef.critRate + (bonuses.critRate ?? 0)));
+    const newCritDmg = classDef.critDmg + (bonuses.critDmg ?? 0);
+
+    this.world.mods = nextMods;
+    p.maxHp = newMaxHp;
+    if (newMaxHp > oldMaxHp) p.hp = Math.min(newMaxHp, p.hp + (newMaxHp - oldMaxHp));
+    else p.hp = Math.min(newMaxHp, p.hp);
+    p.maxMp = newMaxMp;
+    if (newMaxMp > oldMaxMp) p.mp = Math.min(newMaxMp, p.mp + (newMaxMp - oldMaxMp));
+    else p.mp = Math.min(newMaxMp, p.mp);
+    p.atk = newAtk;
+    p.critRate = newCritRate;
+    p.critDmg = newCritDmg;
+    p.weaponEnhanceLevel = bonuses.weaponEnhanceLevel ?? 0;
+  }
+
+  private getShopUpgradeBadge(item: EquipmentItem): string | null {
+    if (!this.run || !isItemUsableByClass(item, this.run.classId)) return null;
+    const currentList = this.activeEquipped();
+    const simulated = [...currentList.filter((it) => it.slot !== item.slot), item];
+    if (scoreLoadout(simulated) <= scoreLoadout(currentList)) return null;
+    const before = computeEquipmentBonuses(currentList);
+    const after = computeEquipmentBonuses(simulated);
+    const dAtk = after.flatAtk - before.flatAtk;
+    const dHp = after.flatHp - before.flatHp;
+    const parts: string[] = [];
+    if (dAtk > 0) parts.push(`+${dAtk} ATK`);
+    if (dHp > 0) parts.push(`+${dHp} HP`);
+    for (const sid of ['mazhan', 'youhun', 'tianyu'] as SetId[]) {
+      const prevCnt = before.activeSets[sid];
+      const nextCnt = after.activeSets[sid];
+      if (nextCnt >= 3 && prevCnt < 3) parts.push(`${SET_META[sid].name}3件`);
+      else if (nextCnt >= 2 && prevCnt < 2) parts.push(`${SET_META[sid].name}2件`);
+    }
+    return `⬆️ 购入即穿戴${parts.length ? ` ${parts.join(' / ')}` : ''}`;
   }
 
   private computeCurrentMods(): BoonCombatMods {
@@ -1307,6 +1836,7 @@ class AbyssApp {
     this.modalLayer.innerHTML = '';
     this.syncViewportMode();
     this.audio.playBgm('title');
+    this.updatePresence();
     this.renderMap();
   }
 
@@ -1344,10 +1874,34 @@ class AbyssApp {
         covenantNames: (this.run.covenants ?? []).map((id) => COVENANTS[id].name),
         covenantHeat: this.runCovenantEffect().heat,
         shardsEarned: this.run.shardsEarned ?? 0,
+        flowRating: this.run.flowRating ?? 0,
+        inRunEquippedUids: new Set(
+          Object.values(this.runEquippedOverrides)
+            .filter((it): it is EquipmentItem => Boolean(it))
+            .map((it) => it.uid),
+        ),
+        activeAspect: getAspectDef(this.run.aspectId) ?? null,
       },
       {
         onSelectNode: (nodeId) => this.handleSelectMapNode(nodeId),
         onToggleAudio: this.toggleAudioMode,
+        onOpenSettings: () =>
+          this.openSettings(() => {
+            this.modalLayer.innerHTML = '';
+            this.renderMap();
+          }),
+        onSaveToTitle: () => {
+          if (this.run) saveRunSnapshot(this.run);
+          this.persist();
+          this.showToast('探索进度已自动保存', 'info');
+          this.enterTitle();
+        },
+        onRevertRunEquip: (slot) => {
+          if (!this.runEquippedOverrides[slot]) return;
+          delete this.runEquippedOverrides[slot];
+          this.showToast('已切回局外原装装备', 'info');
+          this.renderMap();
+        },
         onAbandonRun: () => {
           const retained = this.retainedOnFailure();
           mountConfirmModal(this.modalLayer, {
@@ -1529,7 +2083,9 @@ class AbyssApp {
             classId: this.run.classId,
           });
           this.run.itemsLooted.push(item);
-          this.showToast(`获得遗物：${item.name}`, 'epic');
+          if (!this.tryAutoEquipInRun(item)) {
+            this.showToast(`获得遗物：${item.name}`, 'epic');
+          }
         }
         if (out.followUp === 'boon_draft') {
           // Not saved until the draft is picked: a reload re-opens this event, and
@@ -1547,6 +2103,7 @@ class AbyssApp {
     mountGoblinShopModal(this.modalLayer, {
       gold: this.run.gold,
       listings: this.shopListings,
+      getUpgradeBadge: (eq) => this.getShopUpgradeBadge(eq),
       onBuy: (listingId) => {
         if (!this.run) return;
         const item = this.shopListings.find((l) => l.id === listingId);
@@ -1557,7 +2114,9 @@ class AbyssApp {
 
         if (item.kind === 'equipment' && item.item) {
           this.run.itemsLooted.push(item.item);
-          this.showToast(`购入装备：${item.item.name}`, 'epic');
+          if (!this.tryAutoEquipInRun(item.item)) {
+            this.showToast(`购入装备：${item.item.name}`, 'epic');
+          }
         } else if (item.kind === 'boon' && item.boonId) {
           if (!this.run.boonIds.includes(item.boonId)) {
             this.run.boonIds.push(item.boonId);
@@ -1597,6 +2156,8 @@ class AbyssApp {
     endlessDepth?: number;
     seed?: number;
     bossPair?: boolean;
+    timeTrial?: boolean;
+    enemyHpMult?: number;
   }): void {
     if (!this.run) return;
     this.scene = 'combat';
@@ -1621,6 +2182,9 @@ class AbyssApp {
       isDaily: this.run.isDaily,
       seed: opts.seed,
       bossPair: opts.bossPair,
+      aspectId: this.run.aspectId ?? undefined,
+      timeTrial: opts.timeTrial,
+      enemyHpMult: opts.enemyHpMult,
       modifier: this.run.challenge ? undefined : this.currentRoomModifier(),
       mods,
       playerBonuses: bonuses,
@@ -1628,6 +2192,8 @@ class AbyssApp {
       initialMpRatio: this.run.mpRatio,
       initialAwakening: this.run.awakeningCharge,
       initialPotions: { ...this.run.potions },
+      initialFlowRating: this.run.flowRating ?? 0,
+      touchLayout: this.touchLayoutActive(),
       boonIds: this.run.boonIds,
       duoIds: this.run.duoIds,
       elementCounts,
@@ -1637,12 +2203,18 @@ class AbyssApp {
         onBossCleared: (payload) => this.handleRoomCleared(payload, true),
         onGameOver: (reason) => this.handleGameOver(reason),
         onToast: (msg, tone) => this.showToast(msg, tone),
+        onLootItem: (item) => {
+          this.tryAutoEquipInRun(item);
+        },
         onAwakeningCutIn: (_cls, moveName) => {
           this.hud?.triggerCutIn(moveName);
         },
         onPlayerHurt: (heavy) => this.vibrate(heavy ? 40 : 18),
+        onHaptic: (pattern) => this.vibrate(pattern),
       },
     });
+    accessibilityConfig.applyToWorld(this.world);
+    this.updatePresence();
     this.tutorial = this.save.tutorial.combatDone || this.run.challenge
       ? null
       : new TutorialTracker(this.touchLayoutActive());
@@ -1661,20 +2233,25 @@ class AbyssApp {
       onToggleFullscreen: this.toggleFullscreen,
       onSkipTutorial: () => this.finishTutorial(true),
     });
+    this.syncHudControlHints();
 
     this.touchControls = new TouchControlsView(this.touchDeck, classDef, {
       onTouchInputChange: (next) => {
+        if (next.attack && !this.touchInput.attack) this.inputLatch.attack = true;
+        if (next.jump && !this.touchInput.jump) this.inputLatch.jump = true;
+        if (next.dash && !this.touchInput.dash) this.inputLatch.dash = true;
         this.touchInput = { ...next };
       },
-      onSkillTrigger: (slotIdx) => {
+      onSkillTrigger: (slotIdx, aimFacing) => {
         this.audio.unlock();
-        this.world?.triggerSkill(slotIdx);
+        this.world?.triggerSkill(slotIdx, aimFacing);
       },
       onUsePotion: (kind) => {
         this.audio.unlock();
         this.world?.usePotion(kind);
       },
       onToggleFullscreen: this.toggleFullscreen,
+      onHaptic: (pattern) => this.vibrate(pattern),
     });
 
     this.syncViewportMode();
@@ -1701,10 +2278,15 @@ class AbyssApp {
       );
       this.run.soulsEarned += Math.round(payload.soulsEarned * mult * (daily?.soulMult ?? 1) * (cov?.soulMult ?? 1));
       this.run.itemsLooted.push(...payload.itemsLooted);
+      for (const looted of payload.itemsLooted) {
+        this.tryAutoEquipInRun(looted);
+      }
       if (cov && cov.bonusDropChance > 0 && Math.random() < cov.bonusDropChance) {
         const bonus = generateEquipmentDrop({ act: payload.act, classId: this.run.classId });
         this.run.itemsLooted.push(bonus);
-        this.showToast(`契约馈赠：额外获得 ${bonus.name}`, 'epic');
+        if (!this.tryAutoEquipInRun(bonus)) {
+          this.showToast(`契约馈赠：额外获得 ${bonus.name}`, 'epic');
+        }
       }
       // Shards: bosses and affix elites. Codex: what was met this room.
       let shards = this.world.affixKills * SHARDS_PER_AFFIX_ELITE;
@@ -1725,6 +2307,9 @@ class AbyssApp {
       this.run.treasureGoblinsKilled += this.world.enemies.filter(
         (e) => e.isTreasure && e.hp <= 0,
       ).length;
+      if (payload.nextFlowRating !== undefined) {
+        this.run.flowRating = payload.nextFlowRating;
+      }
     }
   }
 
@@ -1758,6 +2343,9 @@ class AbyssApp {
       this.openExtractDecision();
     } else {
       this.run.map = markNodeCleared(this.run.map);
+      if (this.run.endlessDepth === 0 && !this.run.aspectOffered && !this.run.aspectId) {
+        this.pendingAspectOffer = true;
+      }
       this.openBoonDraft('combat');
     }
   }
@@ -1769,32 +2357,49 @@ class AbyssApp {
   private openBoonDraft(origin: BoonOrigin, excludeIds: string[] = []): void {
     if (!this.run) return;
     this.scene = 'boon_draft';
+    this.aspectDraftOptions = [];
+    this.boonDraftUnlockAt = performance.now() + 450;
     this.resetAllInputs();
     this.syncViewportMode();
+    this.updatePresence();
     this.boonOrigin = origin;
     const tal = computeTalentBonuses(this.save.talents);
+    const currentNode = this.run.map.currentNodeId
+      ? this.run.map.nodes[this.run.map.currentNodeId]
+      : undefined;
+    const focusElement =
+      origin === 'combat' && currentNode?.rewardFocus && currentNode.rewardFocus !== 'relic'
+        ? currentNode.rewardFocus
+        : undefined;
     this.draftOptions = rollBoonDraft({
       ownedBoonIds: this.run.boonIds,
       ownedDuoIds: this.run.duoIds,
       count: 3,
       rarityBonus: tal.boonRarityBonus,
       excludeIds,
+      focusElement,
     });
-    this.renderBoonDraft();
+    this.renderBoonDraft(focusElement);
   }
 
-  private renderBoonDraft(): void {
+  private renderBoonDraft(focusElement?: keyof typeof ELEMENT_META): void {
     if (!this.run) return;
     if (this.draftOptions.length === 0) {
       this.afterBoonDraft();
       return;
     }
 
+    const focusSub = focusElement
+      ? `定向共鸣节点：本轮大幅提高【${ELEMENT_META[focusElement].name}】祝福权重！`
+      : undefined;
+
     mountBoonDraftModal(this.modalLayer, {
       options: this.draftOptions,
       rerollsLeft: this.run.rerollsLeft,
       ownedBoonIds: this.run.boonIds,
       ownedDuoIds: this.run.duoIds,
+      subtitle: focusSub,
+      lockMs: Math.max(0, Math.round(this.boonDraftUnlockAt - performance.now())),
       onPick: (opt) => this.pickBoonOption(opt),
       onReroll: () => {
         if (!this.run || this.run.rerollsLeft <= 0) return;
@@ -1807,6 +2412,7 @@ class AbyssApp {
 
   private pickBoonOption(opt: BoonDraftOption): void {
     if (!this.run) return;
+    if (performance.now() < this.boonDraftUnlockAt) return;
     if (opt.kind === 'duo') {
       if (!this.run.duoIds.includes(opt.id)) {
         this.run.duoIds.push(opt.id);
@@ -1833,9 +2439,55 @@ class AbyssApp {
       this.enterMap();
       return;
     }
+    if (
+      this.boonOrigin === 'combat' &&
+      this.pendingAspectOffer &&
+      this.run &&
+      !this.run.aspectOffered &&
+      !this.run.aspectId
+    ) {
+      this.pendingAspectOffer = false;
+      this.openAspectDraft();
+      return;
+    }
     if (this.boonOrigin === 'endless') this.openExtractDecision();
     else if (this.boonOrigin === 'challenge') this.startChallengeStage();
     else this.enterMap();
+  }
+
+  private openAspectDraft(): void {
+    if (!this.run) return;
+    const options = CLASS_ASPECTS[this.run.classId] ?? [];
+    if (options.length === 0) {
+      this.run.aspectOffered = true;
+      this.enterMap();
+      return;
+    }
+    this.scene = 'boon_draft';
+    this.draftOptions = [];
+    this.aspectDraftOptions = options;
+    this.aspectDraftUnlockAt = performance.now() + 450;
+    this.resetAllInputs();
+    this.syncViewportMode();
+    const classDef = getClassDef(this.run.classId);
+    mountAspectDraftModal(this.modalLayer, {
+      className: classDef.name,
+      classAccent: classDef.accent,
+      options,
+      lockMs: 450,
+      onPick: (asp) => this.pickAspectOption(asp),
+    });
+  }
+
+  private pickAspectOption(asp: ClassAspectDef): void {
+    if (!this.run) return;
+    if (performance.now() < this.aspectDraftUnlockAt) return;
+    this.run.aspectId = asp.id;
+    this.run.aspectOffered = true;
+    this.aspectDraftOptions = [];
+    this.audio.playSfx('epic_fanfare');
+    this.showToast(`⚒️ 武器核心蜕变激活：【${asp.name}】！`, 'epic');
+    this.enterMap();
   }
 
   // --------------------------------------------------------------------------
@@ -1849,6 +2501,9 @@ class AbyssApp {
   private startChallenge(kind: ChallengeKind): void {
     this.confirmDiscardPendingRun(() => {
       clearRunSnapshot();
+      this.runEquippedOverrides = {};
+      this.pendingAspectOffer = false;
+      this.aspectDraftOptions = [];
       const talents = computeTalentBonuses(this.save.talents);
       const potionMax = 3 + talents.potionMaxBonus;
       this.save = {
@@ -1913,6 +2568,8 @@ class AbyssApp {
       bgKey: plan.bgKey,
       seed: plan.seed,
       bossPair: plan.bossPair,
+      timeTrial: ch.kind === 'time_trial',
+      enemyHpMult: plan.enemyHpMult,
     });
     this.showToast(`${def.name} · 第 ${ch.stage + 1}/${ch.stages} 关`, 'epic');
   }
@@ -1947,12 +2604,13 @@ class AbyssApp {
     this.scene = 'victory_cards';
     this.resetAllInputs();
     this.syncViewportMode();
+    this.updatePresence();
     this.commitRunToSave(true);
     const applied = applyChallengeResult(this.save, kind, classId, seconds, getDailyDateString());
     void this.services.leaderboard
       .submit({ kind, classId }, { value: seconds, classId, date: getDailyDateString() })
       .catch(() => undefined);
-    this.save = evaluateAchievements(applied.save).save;
+    this.save = this.evaluateAndSyncAchievements(applied.save);
     this.persist();
     this.audio.playSfx('epic_fanfare');
     mountChallengeResultModal(this.modalLayer, {
@@ -1990,7 +2648,7 @@ class AbyssApp {
 
   private vibrate(pattern: number | number[]): void {
     if (!this.save.settings.haptics) return;
-    if (!this.touchLayoutActive()) return;
+    if (!this.touchLayoutActive() && !this.gamepad.isConnected()) return;
     this.platform.vibrate(pattern);
   }
 
@@ -2053,6 +2711,7 @@ class AbyssApp {
     this.scene = 'victory_cards';
     this.resetAllInputs();
     this.syncViewportMode();
+    this.updatePresence();
     const act = this.run.map.currentAct;
     const eq1 = generateEquipmentDrop({
       rarity: act >= 2 ? 'epic' : 'unique',
@@ -2276,11 +2935,14 @@ class AbyssApp {
       ]);
     }
 
-    const evalRes = evaluateAchievements(next);
-    this.save = evalRes.save;
+    this.save = this.evaluateAndSyncAchievements(next);
     this.persist();
+    this.syncProgressionCosmetics(true);
     clearRunSnapshot();
     this.run = null;
+    this.runEquippedOverrides = {};
+    this.pendingAspectOffer = false;
+    this.aspectDraftOptions = [];
     for (const [msg, tone] of notes) this.showToast(msg, tone);
 
     if (detailed.overflowCount > 0) {
@@ -2308,6 +2970,7 @@ class AbyssApp {
     window.addEventListener('pointerdown', unlockOnce, { passive: true });
     window.addEventListener('keydown', (e) => {
       this.audio.unlock();
+      if (document.querySelector('.keybind-btn.is-listening')) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
@@ -2320,24 +2983,42 @@ class AbyssApp {
         if (!e.repeat) this.toggleFullscreen();
         return;
       }
-      if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (inputBindings.matches('pause', e.code)) {
         if (this.scene === 'combat' && this.world) {
           if (this.paused) {
             // Esc inside a sub-dialog of the pause menu (settings, abandon confirm) backs out of it first.
-            const target = findBackTarget(this.modalLayer);
-            if (target && target.id !== 'pause-resume') target.click();
+            const backTarget = findBackTarget(this.modalLayer);
+            if (backTarget && backTarget.id !== 'pause-resume') backTarget.click();
             else this.resumeFromPause();
           } else this.openPauseMenu();
         } else if (e.code === 'Escape') {
-          const modal = this.stageShell.querySelector('.modal-overlay');
-          const target = modal ? findBackTarget(this.stageShell) : null;
-          target?.click();
+          this.handleBack();
         }
         return;
       }
       if (this.paused) return;
 
       if (this.scene === 'boon_draft') {
+        if (this.aspectDraftOptions.length > 0) {
+          if (performance.now() < this.aspectDraftUnlockAt) {
+            if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+              e.preventDefault();
+            }
+            return;
+          }
+          if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+            const idx = Number(e.code.replace('Digit', '')) - 1;
+            const asp = this.aspectDraftOptions[idx];
+            if (asp) this.pickAspectOption(asp);
+          }
+          return;
+        }
+        if (performance.now() < this.boonDraftUnlockAt) {
+          if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+            e.preventDefault();
+          }
+          return;
+        }
         if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
           const idx = Number(e.code.replace('Digit', '')) - 1;
           const opt = this.draftOptions[idx];
@@ -2346,18 +3027,21 @@ class AbyssApp {
         return;
       }
 
+      if (this.scene === 'combat' && e.code === 'Space') {
+        e.preventDefault();
+      }
       this.setKeyInput(e.code, true);
 
       if (this.scene === 'combat' && this.world) {
-        if (e.code === 'Digit1') this.world.triggerSkill(0);
-        else if (e.code === 'Digit2') this.world.triggerSkill(1);
-        else if (e.code === 'Digit3') this.world.triggerSkill(2);
-        else if (e.code === 'Digit4') this.world.triggerSkill(3);
-        else if (e.code === 'Digit5' || e.code === 'Space') {
+        if (inputBindings.matches('skill1', e.code)) this.world.triggerSkill(0);
+        else if (inputBindings.matches('skill2', e.code)) this.world.triggerSkill(1);
+        else if (inputBindings.matches('skill3', e.code)) this.world.triggerSkill(2);
+        else if (inputBindings.matches('skill4', e.code)) this.world.triggerSkill(3);
+        else if (inputBindings.matches('awakening', e.code)) {
           e.preventDefault();
           this.world.triggerSkill(4);
-        } else if (e.code === 'KeyQ') this.world.usePotion('hp');
-        else if (e.code === 'KeyE') this.world.usePotion('mp');
+        } else if (inputBindings.matches('potionHp', e.code)) this.world.usePotion('hp');
+        else if (inputBindings.matches('potionMp', e.code)) this.world.usePotion('mp');
       }
     });
 
@@ -2385,9 +3069,13 @@ class AbyssApp {
     // Mouse events (not pointer events) so each button reports its own press and release.
     viewport.addEventListener('mousedown', (e) => {
       if (!mouseActive(e)) return;
-      if (e.button === 0) this.keyInput.attack = true;
-      else if (e.button === 2) this.keyInput.dash = true;
-      else return;
+      if (e.button === 0) {
+        this.keyInput.attack = true;
+        this.inputLatch.attack = true;
+      } else if (e.button === 2) {
+        this.keyInput.dash = true;
+        this.inputLatch.dash = true;
+      } else return;
       e.preventDefault();
     });
     window.addEventListener('mouseup', (e) => {
@@ -2400,18 +3088,18 @@ class AbyssApp {
   }
 
   private setKeyInput(code: string, down: boolean): void {
-    if (code === 'ArrowLeft' || code === 'KeyA') this.keyInput.left = down;
-    else if (code === 'ArrowRight' || code === 'KeyD') this.keyInput.right = down;
-    else if (code === 'ArrowUp' || code === 'KeyW') this.keyInput.up = down;
-    else if (code === 'ArrowDown' || code === 'KeyS') this.keyInput.down = down;
-    else if (code === 'KeyJ' || code === 'KeyZ') this.keyInput.attack = down;
-    else if (code === 'KeyK' || code === 'KeyX') this.keyInput.jump = down;
-    else if (
-      code === 'ShiftLeft' ||
-      code === 'ShiftRight' ||
-      code === 'KeyL' ||
-      code === 'KeyC'
-    ) {
+    if (inputBindings.matches('moveLeft', code)) this.keyInput.left = down;
+    else if (inputBindings.matches('moveRight', code)) this.keyInput.right = down;
+    else if (inputBindings.matches('moveUp', code)) this.keyInput.up = down;
+    else if (inputBindings.matches('moveDown', code)) this.keyInput.down = down;
+    else if (inputBindings.matches('attack', code)) {
+      if (down && !this.keyInput.attack) this.inputLatch.attack = true;
+      this.keyInput.attack = down;
+    } else if (inputBindings.matches('jump', code)) {
+      if (down && !this.keyInput.jump) this.inputLatch.jump = true;
+      this.keyInput.jump = down;
+    } else if (inputBindings.matches('dash', code)) {
+      if (down && !this.keyInput.dash) this.inputLatch.dash = true;
       this.keyInput.dash = down;
     }
   }
@@ -2480,21 +3168,30 @@ async function boot(root: HTMLElement): Promise<void> {
   const html = document.documentElement;
   html.classList.add(`runtime-${platform.kind}`);
   if (platform.isApp) html.classList.add('runtime-app');
+  if (platform.isSteam) html.classList.add('runtime-steam');
+  if (platform.isSteamDeck) html.classList.add('runtime-steamdeck');
 
-  // In the apps, saves are mirrored to native app storage and restored from it before the
-  // first loadSave() (which runs when AbyssApp is constructed).
+  // In the apps, saves, slots, bindings and accessibility are mirrored to native app storage
+  // and restored from it before the first loadSave().
+  let backing = getLocalStorageOrMemory();
   const durable = platform.createDurableStore();
   if (durable) {
-    const mirrored = new MirroredStorage(getLocalStorageOrMemory(), durable);
+    const mirrored = new MirroredStorage(backing, durable);
+    setActiveMirroredStorage(mirrored);
     try {
-      await withTimeout(mirrored.hydrate(getPersistentKeys()), 4000);
+      await withTimeout(mirrored.hydrate(getAllCommercialPersistentKeys()), 4000);
     } catch {
       /* keep going with whatever the local copy has */
     }
-    setStorageBackend(mirrored);
+    backing = mirrored;
   }
 
-  const app = new AbyssApp(root, platform);
+  const slotted = new SlotAwareStorage(backing);
+  setStorageBackend(slotted);
+  inputBindings.load(backing);
+  accessibilityConfig.load(backing, { isSteamDeck: platform.isSteamDeck });
+
+  const app = new AbyssApp(root, platform, slotted);
   try {
     await withTimeout(platform.init(app.platformHooks()), 3000);
   } catch {

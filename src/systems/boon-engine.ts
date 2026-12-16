@@ -167,12 +167,15 @@ export function aggregateBoonMods(params: {
   }
 
   // 5. Safety clamps for balance stability
-  mods.freezeStacksThreshold = Math.max(2, Math.round(mods.freezeStacksThreshold));
+  mods.freezeStacksThreshold = Math.max(3, Math.round(mods.freezeStacksThreshold));
   mods.cdrPct = Math.min(0.6, Math.max(0, mods.cdrPct));
   mods.dmgReductionPct = Math.min(0.65, Math.max(0, mods.dmgReductionPct));
   mods.armorPiercePct = Math.min(0.85, Math.max(0, mods.armorPiercePct));
-  mods.lifestealPct = Math.min(0.25, Math.max(0, mods.lifestealPct));
+  // Hard global lifesteal cap at 7.5% so berserker/blood builds keep low-HP risk-reward tension
+  mods.lifestealPct = Math.min(0.075, Math.max(0, mods.lifestealPct));
   mods.chillSlowPct = Math.min(0.65, Math.max(0, mods.chillSlowPct));
+  mods.frostShatterCdrSec = Math.min(3.0, Math.max(0, mods.frostShatterCdrSec ?? 0));
+  mods.voidRiftImplodeMult = Math.min(3.2, Math.max(0, mods.voidRiftImplodeMult ?? 0));
 
   return mods;
 }
@@ -210,6 +213,8 @@ export interface RollBoonDraftOptions {
   count?: number;
   rarityBonus?: number;
   excludeIds?: string[];
+  /** Optional directional focus element from the cleared combat node */
+  focusElement?: ElementTag;
   rng?: () => number;
 }
 
@@ -230,8 +235,12 @@ export function rollBoonDraft(opts: RollBoonDraftOptions): BoonDraftOption[] {
     if (excluded.has(duo.id)) continue;
     const synergyDepth =
       tagCounts[duo.elements[0]] + tagCounts[duo.elements[1]];
+    let weight = 44 + synergyDepth * 6 + rarityBonus * 60;
+    if (opts.focusElement && duo.elements.includes(opts.focusElement)) {
+      weight *= 1.8;
+    }
     candidates.push({
-      weight: 44 + synergyDepth * 6 + rarityBonus * 60,
+      weight,
       option: {
         kind: 'duo',
         id: duo.id,
@@ -259,6 +268,11 @@ export function rollBoonDraft(opts: RollBoonDraftOptions): BoonDraftOption[] {
     // Slight affinity bias toward elements the player has already started building
     if (tagCounts[boon.element] > 0) {
       weight *= 1.25;
+    }
+
+    // Strong directional bias when clearing a focused elemental combat node
+    if (opts.focusElement && boon.element === opts.focusElement) {
+      weight *= 3.2;
     }
 
     candidates.push({

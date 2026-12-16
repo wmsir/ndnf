@@ -12,6 +12,7 @@ export interface AiContext {
   player: Actor;
   enemies: Actor[];
   aggroMult: number;
+  maxAttackTokens?: number;
   rng: () => number;
   startEnemyMove: (enemy: Actor, moveId: string) => void;
   spawnTelegraph: (zone: Omit<TelegraphZone, 'id' | 'triggered'>) => void;
@@ -54,8 +55,9 @@ export function updateEnemiesAi(ctx: AiContext, dt: number): void {
     if (e.hasToken) usedTokens++;
   }
 
+  const maxTokens = Math.max(1, Math.min(3, ctx.maxAttackTokens ?? MAX_ATTACK_TOKENS));
   // Assign available tokens to closest non-attacking, ready enemies
-  if (usedTokens < MAX_ATTACK_TOKENS) {
+  if (usedTokens < maxTokens) {
     const candidates = enemies
       .filter(
         (e) =>
@@ -75,7 +77,7 @@ export function updateEnemiesAi(ctx: AiContext, dt: number): void {
       );
 
     for (const cand of candidates) {
-      if (usedTokens >= MAX_ATTACK_TOKENS) break;
+      if (usedTokens >= maxTokens) break;
       cand.hasToken = true;
       usedTokens++;
     }
@@ -125,7 +127,12 @@ export function updateEnemiesAi(ctx: AiContext, dt: number): void {
 function updateTreasureGoblinAi(ctx: AiContext, enemy: Actor, dt: number): void {
   const { player } = ctx;
   const def = getEnemyDef('treasure_goblin');
-  const slowMult = enemy.chillTimer > 0 ? 0.72 : 1;
+  const slowMult =
+    (enemy.staggerBreakTimer ?? 0) > 0
+      ? 0.4
+      : enemy.chillTimer > 0
+        ? 0.58
+        : 1;
 
   // Periodic coin drops while fleeing
   enemy.dropCoinsTimer = (enemy.dropCoinsTimer ?? 0.7) - dt;
@@ -134,12 +141,16 @@ function updateTreasureGoblinAi(ctx: AiContext, enemy: Actor, dt: number): void 
     ctx.spawnCoinDrop(enemy.x, enemy.y, 18 + Math.floor(ctx.rng() * 14));
   }
 
-  // Determine flee direction away from player, bouncing away from room edges
+  // Keep fleeing loop anchored within +/-460px around the central pillar arena (980px)
+  // so players aren't forced into 1400px chases across empty edges.
+  const tetherCenterX = 980;
+  const minTetherX = Math.max(ROOM_LEFT_PAD + 110, tetherCenterX - 460);
+  const maxTetherX = Math.min(WORLD_ROOM_W - ROOM_RIGHT_PAD - 110, tetherCenterX + 460);
   const awayDir: 1 | -1 = enemy.x >= player.x ? 1 : -1;
   let dir = enemy.fleeDir ?? awayDir;
-  if (enemy.x < ROOM_LEFT_PAD + 110) dir = 1;
-  else if (enemy.x > WORLD_ROOM_W - ROOM_RIGHT_PAD - 110) dir = -1;
-  else if (Math.abs(enemy.x - player.x) < 220) dir = awayDir;
+  if (enemy.x <= minTetherX) dir = 1;
+  else if (enemy.x >= maxTetherX) dir = -1;
+  else if (Math.abs(enemy.x - player.x) < 210) dir = awayDir;
   enemy.fleeDir = dir;
   enemy.facing = dir;
 
@@ -163,7 +174,8 @@ function updateStandardEnemyAi(ctx: AiContext, enemy: Actor): void {
   const absDy = Math.abs(dy);
   const dist = Math.hypot(dx, dy);
 
-  if (dist > def.aggroRange * ctx.aggroMult) {
+  const effectiveAggro = Math.max(1760, def.aggroRange * ctx.aggroMult);
+  if (dist > effectiveAggro) {
     enemy.vx = 0;
     enemy.vy = 0;
     enemy.state = 'idle';
@@ -172,11 +184,42 @@ function updateStandardEnemyAi(ctx: AiContext, enemy: Actor): void {
 
   enemy.facing = dx >= 0 ? 1 : -1;
 
-  const isRanged = enemy.enemyId === 'goblin_thrower';
-  const idealX = isRanged ? def.attackRange * 0.72 : def.attackRange * 0.78;
-  const inLane = absDy <= (isRanged ? 34 : 30);
+  const isRanged =
+    enemy.enemyId === 'goblin_thrower' || enemy.enemyId === 'abyss_caller';
+  const idealX =
+    enemy.enemyId === 'abyss_caller'
+      ? 320
+      : isRanged
+        ? def.attackRange * 0.72
+        : def.attackRange * 0.78;
+  const inLane =
+    enemy.enemyId === 'abyss_caller' ? absDy <= 120 : absDy <= (isRanged ? 34 : 30);
 
   if (enemy.hasToken && (enemy.aiCooldown ?? 0) <= 0 && absDx <= def.attackRange && inLane) {
+    // Abyss Caller channels a 1.1s telegraphed thunder strike at the player's position
+    if (enemy.enemyId === 'abyss_caller') {
+      enemy.vx = 0;
+      enemy.vy = 0;
+      ctx.spawnTelegraph({
+        kind: 'circle',
+        x: player.x,
+        y: player.y,
+        radius: 108,
+        width: 0,
+        height: 0,
+        timer: 1.1,
+        duration: 1.1,
+        color: '#a855f7',
+        dmgMult: 1.35,
+        sourceId: enemy.id,
+      });
+      ctx.emitText(enemy.x, enemy.y, enemy.height + 16, '⚡ 蓄力咏唱!', '#c084fc');
+      ctx.startEnemyMove(enemy, 'e_caller_thunder');
+      enemy.aiCooldown = 2.4 / Math.max(0.75, ctx.aggroMult);
+      enemy.hasToken = false;
+      return;
+    }
+
     // Pick move
     const moveId =
       def.moves.length > 1 && ctx.rng() < 0.38 ? def.moves[1] : def.moves[0];
@@ -211,7 +254,9 @@ function checkTauPhaseTransition(ctx: AiContext, boss: Actor): void {
   const hpRatio = boss.hp / Math.max(1, boss.maxHp);
   if ((boss.bossPhase ?? 1) === 1 && hpRatio <= 0.62) {
     boss.bossPhase = 2;
-    boss.superArmorTimer = Math.max(boss.superArmorTimer, 2.5);
+    if ((boss.staggerBreakTimer ?? 0) <= 0) {
+      boss.superArmorTimer = Math.max(boss.superArmorTimer, 2.5);
+    }
     const banner = 'PHASE 2 · 铁角督军狂暴增援!';
     ctx.emitText(boss.x, boss.y, boss.height + 26, banner, '#ff9640');
     ctx.emitVfx('impact', boss.x, boss.y, 200, '#ff9640');
@@ -219,7 +264,9 @@ function checkTauPhaseTransition(ctx: AiContext, boss: Actor): void {
   }
   if ((boss.bossPhase ?? 1) === 2 && hpRatio <= 0.3) {
     boss.bossPhase = 3;
-    boss.superArmorTimer = Math.max(boss.superArmorTimer, 3.2);
+    if ((boss.staggerBreakTimer ?? 0) <= 0) {
+      boss.superArmorTimer = Math.max(boss.superArmorTimer, 3.2);
+    }
     const banner = 'PHASE 3 · 机械霸体决战!';
     ctx.emitText(boss.x, boss.y, boss.height + 28, banner, '#ff4256');
     ctx.emitVfx('awakening', boss.x, boss.y, 240, '#ff4256');
@@ -302,20 +349,31 @@ function updateTauBossAi(ctx: AiContext, boss: Actor): void {
 
 function checkAbyssLordPhaseTransition(ctx: AiContext, boss: Actor): void {
   const hpRatio = boss.hp / Math.max(1, boss.maxHp);
+  const isProjection = boss.bossVariant === 'projection';
   if ((boss.bossPhase ?? 1) === 1 && hpRatio <= 0.65) {
     boss.bossPhase = 2;
-    boss.superArmorTimer = Math.max(boss.superArmorTimer, 2.5);
-    const banner = 'PHASE 2 · 深渊魔君虚空觉醒!';
-    ctx.emitText(boss.x, boss.y, boss.height + 28, banner, '#b46bff');
-    ctx.emitVfx('void_rift', boss.x, boss.y, 240, '#b46bff');
+    if ((boss.staggerBreakTimer ?? 0) <= 0) {
+      boss.superArmorTimer = Math.max(boss.superArmorTimer, 2.5);
+    }
+    const banner = isProjection
+      ? 'PHASE 2 · 寒渊投影分身连斩!'
+      : 'PHASE 2 · 深渊魔君虚空觉醒!';
+    const tint = isProjection ? '#4fd2ff' : '#b46bff';
+    ctx.emitText(boss.x, boss.y, boss.height + 28, banner, tint);
+    ctx.emitVfx('void_rift', boss.x, boss.y, 240, tint);
     ctx.onBossPhaseChange?.(boss, 2, banner);
   }
   if ((boss.bossPhase ?? 1) === 2 && hpRatio <= 0.32) {
     boss.bossPhase = 3;
-    boss.superArmorTimer = Math.max(boss.superArmorTimer, 3.0);
-    const banner = 'PHASE 3 · 深渊终焉降临!';
-    ctx.emitText(boss.x, boss.y, boss.height + 28, banner, '#ff3b56');
-    ctx.emitVfx('awakening', boss.x, boss.y, 280, '#ff3b56');
+    if ((boss.staggerBreakTimer ?? 0) <= 0) {
+      boss.superArmorTimer = Math.max(boss.superArmorTimer, 3.0);
+    }
+    const banner = isProjection
+      ? 'PHASE 3 · 镜像残影狂潮!'
+      : 'PHASE 3 · 深渊终焉降临!';
+    const tint = isProjection ? '#38bdf8' : '#ff3b56';
+    ctx.emitText(boss.x, boss.y, boss.height + 28, banner, tint);
+    ctx.emitVfx('awakening', boss.x, boss.y, 280, tint);
     ctx.onBossPhaseChange?.(boss, 3, banner);
   }
 }
@@ -324,6 +382,7 @@ function updateAbyssLordBossAi(ctx: AiContext, boss: Actor): void {
   const { player } = ctx;
   const def = getEnemyDef('boss_abyss_lord');
   const slowMult = boss.chillTimer > 0 ? 0.86 : 1;
+  const isProjection = boss.bossVariant === 'projection';
 
   const phase = boss.bossPhase ?? 1;
   const dx = player.x - boss.x;
@@ -335,35 +394,80 @@ function updateAbyssLordBossAi(ctx: AiContext, boss: Actor): void {
   if ((boss.aiCooldown ?? 0) <= 0) {
     const roll = ctx.rng();
 
-    // Phase 3: Abyss Meteor Rain telegraphs
-    if (phase >= 3 && roll < 0.34) {
+    // Act 2 Projection Boss: agile mirage phantom dashes & twin frost-blue rift bursts
+    if (isProjection && phase >= 2 && roll < 0.44) {
+      boss.vx = 0;
+      boss.vy = 0;
+      ctx.spawnAfterimage(boss, '#38bdf8');
+      const offsetBehind = player.facing * -105;
+      boss.x = Math.max(
+        ROOM_LEFT_PAD + 70,
+        Math.min(WORLD_ROOM_W - ROOM_RIGHT_PAD - 70, player.x + offsetBehind),
+      );
+      boss.y = Math.max(FLOOR_MIN_Y + 12, Math.min(FLOOR_MAX_Y - 12, player.y));
+      boss.facing = player.x >= boss.x ? 1 : -1;
+      ctx.spawnTelegraph({
+        kind: 'rect',
+        x: boss.x + boss.facing * 105,
+        y: boss.y,
+        radius: 0,
+        width: 230,
+        height: 86,
+        timer: 0.45,
+        duration: 0.45,
+        color: '#38bdf8',
+        dmgMult: 1.38,
+        sourceId: boss.id,
+      });
+      if (phase >= 3) {
+        ctx.spawnTelegraph({
+          kind: 'circle',
+          x: player.x,
+          y: player.y,
+          radius: 108,
+          width: 0,
+          height: 0,
+          timer: 0.82,
+          duration: 0.82,
+          color: '#38bdf8',
+          dmgMult: 1.28,
+          sourceId: boss.id,
+        });
+      }
+      ctx.startEnemyMove(boss, 'boss_lord_teleport');
+      boss.aiCooldown = phase >= 3 ? 1.55 : 1.85;
+      return;
+    }
+
+    // Act 3 Finale Boss Phase 3: Abyss Meteor Rain telegraphs (measured rhythm for fair dodging)
+    if (!isProjection && phase >= 3 && roll < 0.3) {
       boss.vx = 0;
       boss.vy = 0;
       for (let i = 0; i < 3; i++) {
         const mx = Math.max(
           ROOM_LEFT_PAD + 80,
-          Math.min(WORLD_ROOM_W - ROOM_RIGHT_PAD - 80, player.x + (i - 1) * 155 + (ctx.rng() - 0.5) * 60),
+          Math.min(WORLD_ROOM_W - ROOM_RIGHT_PAD - 80, player.x + (i - 1) * 165 + (ctx.rng() - 0.5) * 55),
         );
         const my = Math.max(
           FLOOR_MIN_Y + 18,
-          Math.min(FLOOR_MAX_Y - 18, player.y + (ctx.rng() - 0.5) * 70),
+          Math.min(FLOOR_MAX_Y - 18, player.y + (ctx.rng() - 0.5) * 68),
         );
         ctx.spawnTelegraph({
           kind: 'circle',
           x: mx,
           y: my,
-          radius: 105,
+          radius: 98,
           width: 0,
           height: 0,
-          timer: 0.72 + i * 0.22,
-          duration: 0.72 + i * 0.22,
+          timer: 0.82 + i * 0.26,
+          duration: 0.82 + i * 0.26,
           color: '#ff3b56',
-          dmgMult: 1.45,
+          dmgMult: 1.32,
           sourceId: boss.id,
         });
       }
       ctx.startEnemyMove(boss, 'boss_lord_meteors');
-      boss.aiCooldown = 1.95;
+      boss.aiCooldown = 2.25;
       return;
     }
 
@@ -371,7 +475,7 @@ function updateAbyssLordBossAi(ctx: AiContext, boss: Actor): void {
     if (phase >= 2 && (absDx > 240 || roll < 0.36)) {
       boss.vx = 0;
       boss.vy = 0;
-      ctx.spawnAfterimage(boss, '#b46bff');
+      ctx.spawnAfterimage(boss, isProjection ? '#38bdf8' : '#b46bff');
       const offsetBehind = player.facing * -110;
       boss.x = Math.max(
         ROOM_LEFT_PAD + 70,
@@ -386,36 +490,36 @@ function updateAbyssLordBossAi(ctx: AiContext, boss: Actor): void {
         radius: 0,
         width: 220,
         height: 92,
-        timer: 0.42,
-        duration: 0.42,
-        color: '#b46bff',
-        dmgMult: 1.5,
+        timer: 0.46,
+        duration: 0.46,
+        color: isProjection ? '#38bdf8' : '#b46bff',
+        dmgMult: 1.42,
         sourceId: boss.id,
       });
       ctx.startEnemyMove(boss, 'boss_lord_teleport');
-      boss.aiCooldown = phase >= 3 ? 1.35 : 1.75;
+      boss.aiCooldown = phase >= 3 ? 1.55 : 1.85;
       return;
     }
 
     // Void Rifts under player
-    if (roll < 0.55) {
+    if (roll < 0.52) {
       boss.vx = 0;
       boss.vy = 0;
       ctx.spawnTelegraph({
         kind: 'circle',
         x: player.x,
         y: player.y,
-        radius: 135,
+        radius: 128,
         width: 0,
         height: 0,
-        timer: 0.58,
-        duration: 0.58,
-        color: '#b46bff',
-        dmgMult: 1.35,
+        timer: 0.66,
+        duration: 0.66,
+        color: isProjection ? '#38bdf8' : '#b46bff',
+        dmgMult: 1.28,
         sourceId: boss.id,
       });
       ctx.startEnemyMove(boss, 'boss_lord_rifts');
-      boss.aiCooldown = 1.55;
+      boss.aiCooldown = 1.75;
       return;
     }
 
@@ -424,7 +528,7 @@ function updateAbyssLordBossAi(ctx: AiContext, boss: Actor): void {
       boss.vx = 0;
       boss.vy = 0;
       ctx.startEnemyMove(boss, 'boss_lord_cleave');
-      boss.aiCooldown = phase >= 3 ? 1.05 : 1.35;
+      boss.aiCooldown = phase >= 3 ? 1.18 : 1.45;
       return;
     }
   }

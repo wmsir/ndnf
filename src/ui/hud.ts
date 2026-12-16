@@ -10,8 +10,10 @@ import {
   LAYERS_PER_ACT,
   RARITY_META,
 } from '../data/constants.ts';
+import { getAspectDef } from '../data/aspects.ts';
 import { assets } from '../render/assets.ts';
 import { renderElementalBondBar } from './boon-ui.ts';
+import { getSkillIconSvg } from './skill-icons.ts';
 import {
   ICON_CRYSTAL,
   ICON_GOLD,
@@ -20,6 +22,13 @@ import {
   ICON_REVIVE,
   ICON_SOUL,
 } from './icons.ts';
+
+const ROOM_THEME_TAG: Record<NonNullable<GameSnapshot['roomTheme']>, string> = {
+  explosive: '🧨爆破阵地',
+  frost: '❄️霜晶祭坛',
+  blitz: '⚡疾风突袭',
+  trial: '🏆连击试炼',
+};
 
 const BOSS_BAR_COLORS = [
   '#ff3658',
@@ -60,6 +69,8 @@ export class CombatHudView {
   private cutInMoveName = '';
   private lastSkillHtmlSig = '';
   private lastBondSig = '';
+  private lastObjSig = '';
+  private tutorialActive = false;
 
   constructor(
     root: HTMLElement,
@@ -82,72 +93,138 @@ export class CombatHudView {
     this.cutInMoveName = moveName;
   }
 
+  /** Dynamically updates displayed keybind/gamepad hints without rebuilding the HUD DOM. */
+  setControlHints(opts: {
+    skillKeys?: string[];
+    potHpKey?: string;
+    potMpKey?: string;
+    kbHint?: string;
+  }): void {
+    if (opts.skillKeys) {
+      opts.skillKeys.forEach((label, idx) => {
+        const tag = this.root.querySelector<HTMLElement>(`[data-skill-key-label="${idx + 1}"]`);
+        if (tag && tag.textContent !== label) tag.textContent = label;
+      });
+    }
+    if (opts.potHpKey) {
+      const el = this.root.querySelector<HTMLElement>('#hud-pot-hp-key');
+      if (el && el.textContent !== opts.potHpKey) el.textContent = opts.potHpKey;
+    }
+    if (opts.potMpKey) {
+      const el = this.root.querySelector<HTMLElement>('#hud-pot-mp-key');
+      if (el && el.textContent !== opts.potMpKey) el.textContent = opts.potMpKey;
+    }
+    if (opts.kbHint) {
+      const el = this.root.querySelector<HTMLElement>('#hud-kb-hint');
+      if (el && el.textContent !== opts.kbHint) el.textContent = opts.kbHint;
+    }
+  }
+
   private renderShell(): void {
     const portraitUrl =
       assets.getUrl(this.classDef.portrait) ||
       `./assets/portraits/${this.classDef.portrait}.png`;
 
     const skillBtns = this.classDef.skills
-      .map(
-        (sk) => `
-      <button class="skill-slot-btn" data-skill-key="${sk.key}" title="${esc(sk.name)} (${sk.mp} MP) - ${esc(sk.desc)}" type="button">
-        <span class="skill-key-tag">${sk.key}/${sk.altKey}</span>
-        <span style="font-size:11px;font-weight:800;line-height:1.15;margin-top:8px">${esc(sk.name.slice(0, 4))}</span>
-        <span style="font-size:10px;color:#7ec8ff">${sk.requiresAwakening ? '觉醒100%' : `${sk.mp} MP`}</span>
-        <div class="skill-cd-overlay ui-hidden" data-cd-overlay="${sk.key}"></div>
+      .map((sk) => {
+        const isAwk = Boolean(sk.requiresAwakening) || sk.key === '5';
+        const elClass = sk.elementHint ? `el-${sk.elementHint}` : '';
+        const shortName = sk.shortName ?? sk.name.replace(/[·•\s]/g, '').slice(0, 4);
+        return `
+      <button class="skill-slot-btn ${isAwk ? 'is-awakening' : ''} ${elClass}" data-skill-key="${sk.key}" title="${esc(sk.name)} (${isAwk ? '觉醒100%' : `${sk.mp} MP`}) - ${esc(sk.desc)}" type="button">
+        <span class="skill-key-tag" data-skill-key-label="${sk.key}">${sk.key}</span>
+        <span class="skill-medallion-core">
+          <span class="skill-medallion-svg">${getSkillIconSvg(sk.moveId)}</span>
+          <span class="skill-cd-overlay ui-hidden" data-cd-overlay="${sk.key}"></span>
+        </span>
+        <span class="skill-slot-name">${esc(shortName)}</span>
+        <span class="skill-slot-cost" data-skill-cost="${sk.key}">${isAwk ? '0%' : `${sk.mp}MP`}</span>
       </button>
-    `,
-      )
+    `;
+      })
       .join('');
+
+    this.lastObjSig = '';
+    this.lastBondSig = '';
 
     this.root.innerHTML = `
       <div class="combat-hud" id="combat-hud-root">
-        <div class="combat-hud-top">
-          <div class="hud-player-box">
-            <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" />
-            <div class="orb-pair">
-              <div class="liquid-orb" title="生命值 HP">
-                <div class="liquid-orb-fill hp" id="hud-hp-fill" style="height:100%"></div>
-                <span class="liquid-orb-text" id="hud-hp-text">100%</span>
+        <div class="combat-hud-top-region">
+          <div class="combat-hud-top">
+            <div class="hud-left-col">
+              <div class="hud-player-box">
+                <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" />
+                <div class="orb-pair">
+                  <div class="liquid-orb" title="生命值 HP">
+                    <div class="liquid-orb-fill hp" id="hud-hp-fill" style="height:100%"></div>
+                    <span class="liquid-orb-text" id="hud-hp-text">100%</span>
+                  </div>
+                  <div class="liquid-orb" title="魔法值 MP">
+                    <div class="liquid-orb-fill mp" id="hud-mp-fill" style="height:100%"></div>
+                    <span class="liquid-orb-text" id="hud-mp-text">100%</span>
+                  </div>
+                </div>
+                <div class="hud-mobile-bars">
+                  <div class="hud-m-row">
+                    <span class="hud-m-tag hp">HP</span>
+                    <div class="hud-m-track"><div class="hud-m-fill hp" id="hud-m-hp-fill" style="width:100%"></div></div>
+                    <span class="hud-m-val" id="hud-m-hp-text">100</span>
+                  </div>
+                  <div class="hud-m-row">
+                    <span class="hud-m-tag mp">MP</span>
+                    <div class="hud-m-track"><div class="hud-m-fill mp" id="hud-m-mp-fill" style="width:100%"></div></div>
+                    <span class="hud-m-val" id="hud-m-mp-text">100</span>
+                  </div>
+                </div>
+                <div style="flex:1;min-width:0">
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span id="hud-player-name" style="font-size:13px;font-weight:800;color:#ffe6aa;white-space:nowrap">${esc(this.classDef.name)}</span>
+                    <span id="hud-enhance-badge" class="badge-pill" style="padding:1px 6px;font-size:10px">+0</span>
+                  </div>
+                  <div style="font-size:10px;color:var(--text-secondary);margin-top:2px" id="hud-atk-line">ATK 0 · 暴击 0%</div>
+                  <div style="margin-top:4px;height:6px;background:#161221;border-radius:999px;overflow:hidden;border:1px solid #593b52">
+                    <div id="hud-awakening-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#ff9d3b,#ff3658);transition:width 0.1s linear"></div>
+                  </div>
+                  <div class="hud-dodge-row">
+                    <span class="hud-dodge-chip is-ready" id="hud-dodge-chip">⚡ 闪避就绪</span>
+                    <span class="hud-pdodge-chip ui-hidden" id="hud-pdodge-chip">✦ 极限反击 +45%</span>
+                  </div>
+                </div>
               </div>
-              <div class="liquid-orb" title="魔法值 MP">
-                <div class="liquid-orb-fill mp" id="hud-mp-fill" style="height:100%"></div>
-                <span class="liquid-orb-text" id="hud-mp-text">100%</span>
-              </div>
+              <div class="hud-bond-mobile" id="hud-bond-mobile"></div>
             </div>
-            <div style="flex:1;min-width:0">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span id="hud-player-name" style="font-size:13px;font-weight:800;color:#ffe6aa;white-space:nowrap">${esc(this.classDef.name)}</span>
-                <span id="hud-enhance-badge" class="badge-pill" style="padding:1px 6px;font-size:10px">+0</span>
+
+            <div class="hud-boss-wrap" id="hud-boss-wrap"></div>
+
+            <div class="hud-right-col">
+              <div class="hud-minimap-bar">
+                <span id="hud-room-badge" style="font-weight:800;color:#ffe4a6">Act 1 · 1/${LAYERS_PER_ACT}</span>
+                <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">WAVE 1/1</span>
+                <span id="hud-enemy-badge" style="color:#ff8699;font-weight:800">魔物 0</span>
+                <span id="hud-mult-badge" style="color:#ff9d3b;font-weight:700">×1.0</span>
+                <button class="audio-toggle-btn" id="hud-audio-btn" type="button">🎵 原声</button>
+                <button class="iron-btn mobile-only-btn" id="hud-fullscreen-btn" style="padding:3px 8px;font-size:11px" type="button">⛶ 全屏</button>
+                <button class="iron-btn" id="hud-pause-btn" style="padding:3px 8px;font-size:11px" type="button" title="暂停 [Esc / P]">⏸ 暂停</button>
               </div>
-              <div style="font-size:10px;color:var(--text-secondary);margin-top:2px" id="hud-atk-line">ATK 0 · 暴击 0%</div>
-              <div style="margin-top:4px;height:6px;background:#161221;border-radius:999px;overflow:hidden;border:1px solid #593b52">
-                <div id="hud-awakening-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#ff9d3b,#ff3658);transition:width 0.1s linear"></div>
+              <div class="combo-badge-box" id="hud-combo-box">
+                <div class="combo-rank-letter" id="hud-rank-letter" style="color:#6b7280">F</div>
+                <div id="hud-combo-count" style="font-size:12px;font-weight:800;color:#ffe8b8">0 HIT</div>
               </div>
             </div>
           </div>
 
-          <div class="hud-boss-wrap" id="hud-boss-wrap"></div>
-
-          <div class="hud-right-col">
-            <div class="hud-minimap-bar">
-              <span id="hud-room-badge" style="font-weight:800;color:#ffe4a6">Act 1 · 1/${LAYERS_PER_ACT}</span>
-              <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">WAVE 1/1</span>
-              <span id="hud-enemy-badge" style="color:#ff8699;font-weight:800">魔物 0</span>
-              <span id="hud-mult-badge" style="color:#ff9d3b;font-weight:700">×1.0</span>
-              <button class="audio-toggle-btn" id="hud-audio-btn" type="button">🎵 原声</button>
-              <button class="iron-btn mobile-only-btn" id="hud-fullscreen-btn" style="padding:3px 8px;font-size:11px" type="button">⛶ 全屏</button>
-              <button class="iron-btn" id="hud-pause-btn" style="padding:3px 8px;font-size:11px" type="button" title="暂停 [Esc / P]">⏸ 暂停</button>
-            </div>
-            <div class="combo-badge-box" id="hud-combo-box">
-              <div class="combo-rank-letter" id="hud-rank-letter" style="color:#6b7280">F</div>
-              <div id="hud-combo-count" style="font-size:12px;font-weight:800;color:#ffe8b8">0 HIT</div>
-            </div>
+          <div class="hud-center-stack" id="hud-center-stack">
+            <div class="hud-objective-pill ui-hidden" id="hud-objective-pill"></div>
+            <div class="hud-wave-banner ui-hidden" id="hud-wave-banner"></div>
+            <div class="hud-coach-pill ui-hidden" id="hud-coach-pill"></div>
+            <div class="hud-challenge-timer ui-hidden" id="hud-challenge"></div>
           </div>
         </div>
 
-        <div class="hud-wave-banner ui-hidden" id="hud-wave-banner"></div>
-        <div class="hud-challenge-timer ui-hidden" id="hud-challenge"></div>
+        <div class="hud-go-banner ui-hidden" id="hud-go-banner">
+          <div class="hud-go-title" id="hud-go-title">GO ❯❯</div>
+          <div class="hud-go-sub" id="hud-go-sub">向右推进</div>
+        </div>
         <div class="hud-tutorial ui-hidden" id="hud-tutorial">
           <div class="hud-tutorial-step" id="hud-tutorial-step"></div>
           <div class="hud-tutorial-text" id="hud-tutorial-text"></div>
@@ -155,25 +232,25 @@ export class CombatHudView {
         </div>
 
         <div class="combat-hud-bottom">
-          <div id="hud-bond-wrap" style="max-width:440px;pointer-events:auto;"></div>
+          <div id="hud-bond-wrap" class="hud-bond-desktop" style="pointer-events:auto;"></div>
 
           <div class="skill-dock">
             ${skillBtns}
-            <div style="width:1px;height:44px;background:#3c344f;margin:0 2px"></div>
-            <button class="skill-slot-btn" id="hud-pot-hp" style="width:52px" type="button" title="使用生命药水 [Q]">
-              <span class="skill-key-tag">Q</span>
-              <span style="display:flex;align-items:center;justify-content:center;margin-top:6px">${ICON_HP_POT}</span>
-              <span id="hud-pot-hp-cnt" style="font-size:10px;color:#ff8699;font-weight:800">×3</span>
+            <div class="skill-dock-divider"></div>
+            <button class="skill-slot-btn pot-slot" id="hud-pot-hp" type="button" title="使用生命药水 [Q]">
+              <span class="skill-key-tag" id="hud-pot-hp-key">Q</span>
+              <span class="skill-medallion-core pot-core hp">${ICON_HP_POT}</span>
+              <span id="hud-pot-hp-cnt" class="skill-slot-cost" style="color:#ff8699">×3</span>
             </button>
-            <button class="skill-slot-btn" id="hud-pot-mp" style="width:52px" type="button" title="使用魔力药水 [E]">
-              <span class="skill-key-tag">E</span>
-              <span style="display:flex;align-items:center;justify-content:center;margin-top:6px">${ICON_MP_POT}</span>
-              <span id="hud-pot-mp-cnt" style="font-size:10px;color:#7ec8ff;font-weight:800">×3</span>
+            <button class="skill-slot-btn pot-slot" id="hud-pot-mp" type="button" title="使用魔力药水 [E]">
+              <span class="skill-key-tag" id="hud-pot-mp-key">E</span>
+              <span class="skill-medallion-core pot-core mp">${ICON_MP_POT}</span>
+              <span id="hud-pot-mp-cnt" class="skill-slot-cost" style="color:#7ec8ff">×3</span>
             </button>
           </div>
 
-          <div class="badge-pill hud-kb-hint" style="font-size:11px;color:#c9c1d9;pointer-events:auto;">
-            WASD移动 · J/左键普攻 · K跳 · Shift/右键闪避 · 1-5技能
+          <div class="badge-pill hud-kb-hint" id="hud-kb-hint" style="font-size:11px;color:#c9c1d9;pointer-events:auto;">
+            WASD移动 · J/左键普攻 · Space/K跳 · Shift/右键闪避 · 1-5技能
           </div>
         </div>
 
@@ -229,6 +306,7 @@ export class CombatHudView {
 
   /** First-run guidance card; null hides it. */
   setTutorial(step: { index: number; total: number; text: string } | null): void {
+    this.tutorialActive = Boolean(step);
     const box = this.root.querySelector<HTMLElement>('#hud-tutorial');
     if (!box) return;
     if (!step) {
@@ -259,12 +337,24 @@ export class CombatHudView {
     if (hpText) hpText.textContent = `${Math.ceil(p.hp)}`;
     if (mpText) mpText.textContent = `${Math.ceil(p.mp)}`;
 
+    const mHpFill = this.root.querySelector<HTMLElement>('#hud-m-hp-fill');
+    const mMpFill = this.root.querySelector<HTMLElement>('#hud-m-mp-fill');
+    const mHpText = this.root.querySelector<HTMLElement>('#hud-m-hp-text');
+    const mMpText = this.root.querySelector<HTMLElement>('#hud-m-mp-text');
+    if (mHpFill) mHpFill.style.width = `${hpPct.toFixed(1)}%`;
+    if (mMpFill) mMpFill.style.width = `${mpPct.toFixed(1)}%`;
+    if (mHpText) mHpText.textContent = `${Math.ceil(p.hp)}`;
+    if (mMpText) mMpText.textContent = `${Math.ceil(p.mp)}`;
+
     const enh = this.root.querySelector<HTMLElement>('#hud-enhance-badge');
     if (enh) enh.textContent = `+${p.weaponEnhanceLevel}`;
 
     const atkLine = this.root.querySelector<HTMLElement>('#hud-atk-line');
     if (atkLine) {
-      atkLine.textContent = `ATK ${Math.round(p.atk)} · 暴击 ${Math.round(p.critRate * 100)}%`;
+      const asp = getAspectDef(snap.aspectId);
+      const aspSuffix = asp ? ` · ⚒️${asp.name}` : '';
+      const want = `ATK ${Math.round(p.atk)} · 暴击 ${Math.round(p.critRate * 100)}%${aspSuffix}`;
+      if (atkLine.textContent !== want) atkLine.textContent = want;
     }
 
     const awkFill = this.root.querySelector<HTMLElement>('#hud-awakening-fill');
@@ -272,13 +362,38 @@ export class CombatHudView {
       awkFill.style.width = `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`;
     }
 
+    const dodgeChip = this.root.querySelector<HTMLElement>('#hud-dodge-chip');
+    if (dodgeChip) {
+      const dodgeCd = p.dodgeCooldown ?? 0;
+      const onCd = dodgeCd > 0.05;
+      dodgeChip.classList.toggle('on-cd', onCd);
+      dodgeChip.classList.toggle('is-ready', !onCd);
+      const want = onCd ? `闪避 ${dodgeCd.toFixed(1)}s` : '⚡ 闪避就绪';
+      if (dodgeChip.textContent !== want) dodgeChip.textContent = want;
+    }
+
+    const pdodgeChip = this.root.querySelector<HTMLElement>('#hud-pdodge-chip');
+    if (pdodgeChip) {
+      const pdTimer = p.perfectDodgeBuffTimer ?? 0;
+      if (pdTimer > 0.05) {
+        pdodgeChip.classList.remove('ui-hidden');
+        const want = `✦ 极限反击 +45% (${pdTimer.toFixed(1)}s)`;
+        if (pdodgeChip.textContent !== want) pdodgeChip.textContent = want;
+      } else {
+        pdodgeChip.classList.add('ui-hidden');
+      }
+    }
+
     // Room, wave, enemies & audio toggle
     const roomBadge = this.root.querySelector<HTMLElement>('#hud-room-badge');
     if (roomBadge) {
-      roomBadge.textContent =
+      const base =
         snap.endlessDepth > 0
           ? `无尽深潜 第${snap.endlessDepth}层`
           : `Act ${snap.act} · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
+      const themeSuffix = snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
+      const want = `${base}${themeSuffix}`;
+      if (roomBadge.textContent !== want) roomBadge.textContent = want;
     }
     const waveBadge = this.root.querySelector<HTMLElement>('#hud-wave-badge');
     if (waveBadge) {
@@ -297,6 +412,65 @@ export class CombatHudView {
         waveBanner.classList.add('ui-hidden');
       }
     }
+    const nav = snap.navigation;
+    const objEl = this.root.querySelector<HTMLElement>('#hud-objective-pill');
+    if (objEl) {
+      const trial = snap.roomTrial ?? null;
+      const objText = nav?.objectiveText ?? '';
+      if (objText || trial) {
+        const sig = `${objText}|${trial ? `${trial.label}:${trial.progress}:${trial.completed ? 1 : 0}:${trial.failed ? 1 : 0}` : ''}`;
+        if (sig !== this.lastObjSig) {
+          this.lastObjSig = sig;
+          const trialHtml = trial
+            ? `<span class="hud-trial-chip ${trial.completed ? 'is-done' : trial.failed ? 'is-fail' : 'is-active'}">${
+                trial.completed
+                  ? `✓ 试炼达成 · ${esc(trial.label)}`
+                  : trial.failed
+                    ? `✕ ${esc(trial.label)}`
+                    : `🎯 ${esc(trial.label)}${trial.progress ? ` (${esc(trial.progress)})` : ''}`
+              }</span>`
+            : '';
+          objEl.innerHTML = `${objText ? `<span class="hud-obj-text">${esc(objText)}</span>` : ''}${trialHtml}`;
+        }
+        objEl.classList.toggle('has-boss', Boolean(snap.boss || (snap.pillar && !snap.pillar.cleared)));
+        objEl.classList.toggle('is-cleared', nav?.phase === 'cleared');
+        objEl.classList.remove('ui-hidden');
+      } else {
+        this.lastObjSig = '';
+        objEl.classList.add('ui-hidden');
+      }
+    }
+    const goBanner = this.root.querySelector<HTMLElement>('#hud-go-banner');
+    if (goBanner) {
+      const showGo = Boolean(nav?.showGoBanner);
+      goBanner.classList.toggle('ui-hidden', !showGo);
+      if (showGo && nav) {
+        goBanner.classList.toggle('dir-left', nav.goDirection === 'left');
+        goBanner.classList.toggle('is-clear', nav.phase === 'cleared');
+        const goTitleEl = this.root.querySelector<HTMLElement>('#hud-go-title');
+        const goSubEl = this.root.querySelector<HTMLElement>('#hud-go-sub');
+        if (goTitleEl && goTitleEl.textContent !== nav.goTitle) goTitleEl.textContent = nav.goTitle;
+        if (goSubEl && goSubEl.textContent !== nav.goSubtitle) goSubEl.textContent = nav.goSubtitle;
+      }
+    }
+    const coachEl = this.root.querySelector<HTMLElement>('#hud-coach-pill');
+    if (coachEl) {
+      const waveShowing = snap.waveBannerTimer > 0 && Boolean(snap.waveBannerText);
+      const rawHint = !this.tutorialActive ? snap.coachHint : null;
+      // Avoid piling 3+ center banners when a dramatic wave/phase banner is already displayed
+      const hint = rawHint && (!waveShowing || rawHint.tone === 'warn') ? rawHint : null;
+      if (hint) {
+        if (coachEl.textContent !== hint.text) coachEl.textContent = hint.text;
+        coachEl.className = `hud-coach-pill tone-${hint.tone}`;
+      } else {
+        coachEl.className = 'hud-coach-pill ui-hidden';
+      }
+    }
+    const potHpBtn = this.root.querySelector<HTMLElement>('#hud-pot-hp');
+    potHpBtn?.classList.toggle(
+      'guide-pulse',
+      Boolean(!this.tutorialActive && snap.coachHint?.target === 'pot-hp'),
+    );
     const multBadge = this.root.querySelector<HTMLElement>('#hud-mult-badge');
     if (multBadge) multBadge.textContent = `×${snap.extractionMult.toFixed(1)}`;
 
@@ -333,19 +507,43 @@ export class CombatHudView {
         const bossPortrait =
           (b.portrait ? assets.getUrl(b.portrait) : '') ||
           `./assets/portraits/${b.portrait ?? 'boss-tau-portrait'}.png`;
+        const tMax = b.toughnessMax ?? 0;
+        const tCur = b.toughness ?? tMax;
+        const breakTimer = b.staggerBreakTimer ?? 0;
+        let toughnessHtml = '';
+        if (tMax > 0) {
+          if (breakTimer > 0) {
+            const bPct = Math.max(0, Math.min(100, (breakTimer / 3.2) * 100));
+            toughnessHtml = `
+              <div class="boss-toughness-track is-broken">
+                <div class="boss-toughness-fill broken" style="width:${bPct.toFixed(1)}%"></div>
+                <span class="boss-toughness-label broken">⚡ 破防虚弱 伤害+50%! (${breakTimer.toFixed(1)}s)</span>
+              </div>
+            `;
+          } else {
+            const tPct = Math.max(0, Math.min(100, (tCur / tMax) * 100));
+            toughnessHtml = `
+              <div class="boss-toughness-track">
+                <div class="boss-toughness-fill" style="width:${tPct.toFixed(1)}%"></div>
+                <span class="boss-toughness-label">韧性 ${Math.ceil(tCur)}/${Math.ceil(tMax)}</span>
+              </div>
+            `;
+          }
+        }
 
         bossWrap.innerHTML = `
-          <div class="boss-bar-card">
+          <div class="boss-bar-card ${breakTimer > 0 ? 'is-stagger-broken' : ''}">
             <img class="boss-portrait-mini" src="${esc(bossPortrait)}" alt="" />
             <div style="flex:1;min-width:0">
-              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;">
-                <span style="font-weight:900;color:#ffe6b3">${esc(b.name)} ${b.phase > 1 ? `<span class="badge-pill" style="font-size:10px;padding:1px 6px;border-color:#ff425e;color:#ff9dad">P${b.phase} 狂暴</span>` : ''}</span>
-                <span style="font-weight:800;color:${topColor}">×${barsLeft} 条 (${Math.ceil(b.hp)}/${Math.ceil(b.maxHp)})</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;gap:8px;">
+                <span style="font-weight:900;color:#ffe6b3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.name)} ${b.phase > 1 ? `<span class="badge-pill" style="font-size:10px;padding:1px 6px;border-color:#ff425e;color:#ff9dad">P${b.phase} 狂暴</span>` : ''}</span>
+                <span style="font-weight:800;color:${topColor};flex-shrink:0">×${barsLeft} 条 (${Math.ceil(b.hp)}/${Math.ceil(b.maxHp)})</span>
               </div>
               <div class="boss-hp-track">
                 <div class="boss-hp-under" style="width:100%;background:${underColor};opacity:0.65"></div>
                 <div class="boss-hp-top" style="width:${topPct.toFixed(1)}%;background:${topColor}"></div>
               </div>
+              ${toughnessHtml}
             </div>
           </div>
         `;
@@ -377,39 +575,57 @@ export class CombatHudView {
     if (hpCnt) hpCnt.textContent = `×${snap.potions.hp}`;
     if (mpCnt) mpCnt.textContent = `×${snap.potions.mp}`;
 
-    // Skill cooldowns
+    // Skill cooldowns & awakening progress
     for (const sk of this.classDef.skills) {
       const btn = this.root.querySelector<HTMLButtonElement>(`[data-skill-key="${sk.key}"]`);
       const overlay = this.root.querySelector<HTMLElement>(`[data-cd-overlay="${sk.key}"]`);
+      const costEl = this.root.querySelector<HTMLElement>(`[data-skill-cost="${sk.key}"]`);
       const cd = p.skillCooldowns[sk.moveId] ?? 0;
+      const isAwk = Boolean(sk.requiresAwakening) || sk.key === '5';
       if (btn) {
         btn.classList.toggle('on-cd', cd > 0.05);
         btn.classList.toggle(
           'insufficient-mp',
-          Boolean(!sk.requiresAwakening && p.mp < sk.mp && cd <= 0.05),
+          Boolean(!isAwk && p.mp < sk.mp && cd <= 0.05),
         );
         btn.classList.toggle(
           'awakening-ready',
-          Boolean(sk.requiresAwakening && p.awakeningCharge >= 100 && cd <= 0.05),
+          Boolean(isAwk && p.awakeningCharge >= 100 && cd <= 0.05),
         );
+        if (isAwk) {
+          btn.style.setProperty('--awk-pct', `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`);
+        }
+      }
+      if (costEl && isAwk) {
+        const wantCost =
+          cd > 0.05
+            ? `冷却 ${Math.ceil(cd)}s`
+            : p.awakeningCharge >= 100
+              ? '觉醒就绪'
+              : `${Math.floor(p.awakeningCharge)}%`;
+        if (costEl.textContent !== wantCost) costEl.textContent = wantCost;
       }
       if (overlay) {
         if (cd > 0.05) {
           overlay.classList.remove('ui-hidden');
-          overlay.textContent = cd.toFixed(1);
+          overlay.textContent = cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1);
         } else {
           overlay.classList.add('ui-hidden');
         }
       }
     }
 
-    // Elemental Bond Strip (update only on change)
+    // Elemental Bond Strip (desktop bottom-left + compact mobile top-left corner badge)
     const bondSig = `${snap.boonIds.join(',')}|${snap.duoIds.join(',')}`;
     if (bondSig !== this.lastBondSig) {
       this.lastBondSig = bondSig;
+      const html = renderElementalBondBar(snap.boonIds, snap.duoIds);
       const bondWrap = this.root.querySelector<HTMLElement>('#hud-bond-wrap');
-      if (bondWrap) {
-        bondWrap.innerHTML = renderElementalBondBar(snap.boonIds, snap.duoIds);
+      if (bondWrap) bondWrap.innerHTML = html;
+      const mobileBondWrap = this.root.querySelector<HTMLElement>('#hud-bond-mobile');
+      if (mobileBondWrap) {
+        mobileBondWrap.innerHTML =
+          snap.boonIds.length > 0 || snap.duoIds.length > 0 ? html : '';
       }
     }
 

@@ -37,6 +37,8 @@ export type EnemyId =
   | 'elite_lugaru'
   | 'treasure_goblin'
   | 'abyss_demon'
+  | 'shield_warden'
+  | 'abyss_caller'
   | 'boss_tau'
   | 'boss_abyss_lord';
 
@@ -158,6 +160,13 @@ export interface BoonCombatMods {
 
   /** Equipment affixes: extra damage for hits of that element (skills by their element, basics by class) */
   elementDmgPct: Record<ElementTag, number>;
+
+  // Transformative gameplay mechanic boon flags
+  bloodWaveOnFinisher?: boolean;
+  thunderCloneOnDodge?: boolean;
+  frostShatterCdrSec?: number;
+  voidRiftImplodeMult?: number;
+  perfectDodgeCounter?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -502,6 +511,11 @@ export interface ActiveRunState {
   weeklySeconds?: number | null;
   /** All three act bosses defeated */
   fullClear?: boolean;
+  /** Running exponential flow rating [-1, 1] used by the adaptive stage director */
+  flowRating?: number;
+  /** Chosen Daedalus-style class weapon/skill evolution aspect for this run */
+  aspectId?: string | null;
+  aspectOffered?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -519,6 +533,8 @@ export interface MapNode {
   visited: boolean;
   cleared: boolean;
   roomBgKey?: string;
+  /** Optional elemental or relic reward bias advertised on combat nodes */
+  rewardFocus?: ElementTag | 'relic';
 }
 
 export interface RunMap {
@@ -566,6 +582,8 @@ export interface SkillSlotDef {
   altKey: string;
   moveId: string;
   name: string;
+  /** Compact 2-4 char label without middots for desktop/mobile HUD skill circles */
+  shortName?: string;
   cd: number;
   mp: number;
   requiresAwakening?: boolean;
@@ -573,10 +591,20 @@ export interface SkillSlotDef {
   desc: string;
 }
 
+export interface ClassAspectDef {
+  id: string;
+  classId: ClassId;
+  name: string;
+  tag: string;
+  icon: string;
+  desc: string;
+}
+
 export interface ClassDef {
   id: ClassId;
   name: string;
   title: string;
+  roleTag: string;
   portrait: string;
   sprites: {
     idle: string;
@@ -603,6 +631,7 @@ export interface ClassDef {
   comboMoves: string[];
   dashMove: string;
   airMove: string;
+  airSlamMove: string;
   evadeMove: string;
   skills: SkillSlotDef[];
   /**
@@ -674,6 +703,8 @@ export interface EnemyDef {
   moves: string[];
   aggroRange: number;
   attackRange: number;
+  /** Optional frontal damage reduction (0..0.75) bypassed by back-attack or stagger break */
+  frontArmorPct?: number;
   goldReward: number;
   crystalReward: number;
   superArmorAlways?: boolean;
@@ -775,11 +806,20 @@ export interface Actor {
   dropCoinsTimer?: number;
   juggleHits?: number;
   hasToken?: boolean;
+
+  // Toughness / Stagger Break & Perfect Dodge state
+  toughness?: number;
+  toughnessMax?: number;
+  staggerBreakTimer?: number;
+  dodgeCooldown?: number;
+  perfectDodgeBuffTimer?: number;
+  freezeResistStacks?: number;
+  bossVariant?: 'projection' | 'finale';
 }
 
 export interface DestructibleProp {
   id: number;
-  kind: 'crate' | 'barrel' | 'abyss_pillar';
+  kind: 'crate' | 'barrel' | 'abyss_pillar' | 'explosive_barrel' | 'frost_crystal' | 'boss_pylon';
   name: string;
   x: number;
   y: number;
@@ -826,6 +866,15 @@ export interface ProjectileEntity {
   maxLife: number;
   pierce: boolean;
   hitIds: number[];
+  sourceMoveId?: string;
+  sourceMoveKind?: MoveDef['kind'];
+  knockbackX?: number;
+  launchZ?: number;
+  hitstun?: number;
+  hitstop?: number;
+  chainCancelMult?: number;
+  isFinisher?: boolean;
+  trailTimer?: number;
 }
 
 export interface TelegraphZone {
@@ -894,7 +943,15 @@ export interface VfxEvent {
     | 'awakening_blood'
     | 'awakening_sword'
     | 'awakening_meteor'
-    | 'awakening_frost';
+    | 'awakening_frost'
+    | 'cast_ring'
+    | 'combo_finisher'
+    | 'air_slam'
+    | 'hit_spark'
+    | 'cast_burst'
+    | 'perfect_dodge'
+    | 'stagger_break'
+    | 'barrel_blast';
   x: number;
   y: number;
   z: number;
@@ -966,6 +1023,11 @@ export interface AfterimageGhost {
   alpha: number;
   age: number;
   maxAge: number;
+  tiltRad?: number;
+  skewX?: number;
+  scaleX?: number;
+  scaleY?: number;
+  bobY?: number;
 }
 
 export interface InputState {
@@ -976,6 +1038,10 @@ export interface InputState {
   jump: boolean;
   attack: boolean;
   dash: boolean;
+  moveX?: number;
+  moveY?: number;
+  sprint?: boolean;
+  airSlam?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -997,6 +1063,7 @@ export interface CombatRoomClearPayload {
   soulsEarned: number;
   itemsLooted: EquipmentItem[];
   pillarCleared: boolean;
+  nextFlowRating?: number;
 }
 
 export interface CombatCallbacks {
@@ -1009,6 +1076,8 @@ export interface CombatCallbacks {
   onAwakeningCutIn?: (classId: ClassId, moveName: string) => void;
   /** Player took damage (heavy = big hit or below 30% HP), used for haptics */
   onPlayerHurt?: (heavy: boolean) => void;
+  /** General tactile feedback trigger for combo finishers, slams, skill casts and touch wheel */
+  onHaptic?: (pattern: number | number[]) => void;
 }
 
 export interface GameSnapshot {
@@ -1056,6 +1125,11 @@ export interface GameSnapshot {
     walkPhase: number;
     awakeningCharge: number;
     weaponEnhanceLevel: number;
+    comboStep: number;
+    comboMax: number;
+    airComboCount: number;
+    dodgeCooldown?: number;
+    perfectDodgeBuffTimer?: number;
     skillCooldowns: Record<string, number>;
     activeSets: Record<SetId, number>;
   } | null;
@@ -1068,6 +1142,9 @@ export interface GameSnapshot {
     hpBars: number;
     phase: number;
     portrait?: string;
+    toughness?: number;
+    toughnessMax?: number;
+    staggerBreakTimer?: number;
   } | null;
   pillar: {
     hp: number;
@@ -1085,6 +1162,46 @@ export interface GameSnapshot {
     loots: number;
     projectiles: number;
   };
+  director?: {
+    label: string;
+    hpMult: number;
+    atkMult: number;
+    maxTokens: number;
+    targetRoomSec: number;
+  };
+  coachHint?: {
+    tone: 'warn' | 'epic' | 'info';
+    text: string;
+    target?: 'pot-hp' | 'awk' | 'dash' | 'pillar';
+  } | null;
+  navigation?: CombatNavigationState;
+  roomTrial?: {
+    label: string;
+    progress: string;
+    completed: boolean;
+    failed: boolean;
+  } | null;
+  aspectId?: string | null;
+  roomTheme?: 'explosive' | 'frost' | 'blitz' | 'trial';
+}
+
+export interface CombatNavigationState {
+  phase: 'fight' | 'advance' | 'pillar' | 'wave_incoming' | 'cleared';
+  objectiveText: string;
+  showGoBanner: boolean;
+  goDirection: 'left' | 'right';
+  goTitle: string;
+  goSubtitle: string;
+  showExitPortal: boolean;
+  offscreenLeft: number;
+  offscreenRight: number;
+  leftTargetY?: number;
+  rightTargetY?: number;
+  leftBadge?: string;
+  rightBadge?: string;
+  leftPriority?: boolean;
+  rightPriority?: boolean;
+  pillarTarget?: { x: number; y: number } | null;
 }
 
 // ----------------------------------------------------------------------------

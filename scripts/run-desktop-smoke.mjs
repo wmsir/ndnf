@@ -59,8 +59,8 @@ for (const mode of modes) {
       ...process.env,
       ABYSS_SMOKE: outDir,
       ABYSS_SMOKE_MODE: mode,
-      // restore reuses the save files the desktop run wrote
-      ABYSS_USER_DATA: mode === 'mobile' ? `${userData}-mobile` : userData,
+      // restore reuses the save files the desktop run wrote; other modes get isolated profiles
+      ABYSS_USER_DATA: mode === 'desktop' || mode === 'restore' ? userData : `${userData}-${mode}`,
       ELECTRON_ENABLE_LOGGING: '1',
     },
   });

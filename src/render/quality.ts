@@ -29,20 +29,28 @@ export function glow(px: number): number {
  */
 export class FpsSampler {
   private samples: number[] = [];
+  private skippedWarmup = 0;
   private readonly windowSize: number;
   private readonly thresholdFps: number;
+  private readonly warmupFrames: number;
 
-  constructor(windowSize = 150, thresholdFps = 45) {
+  constructor(windowSize = 150, thresholdFps = 45, warmupFrames = 0) {
     this.windowSize = windowSize;
     this.thresholdFps = thresholdFps;
+    this.warmupFrames = Math.max(0, warmupFrames);
   }
 
   reset(): void {
     this.samples = [];
+    this.skippedWarmup = 0;
   }
 
   push(dtSec: number): void {
     if (!(dtSec > 0) || dtSec > 0.25) return; // ignore tab switches / hitches
+    if (this.skippedWarmup < this.warmupFrames) {
+      this.skippedWarmup += 1;
+      return;
+    }
     this.samples.push(dtSec);
     if (this.samples.length > this.windowSize) this.samples.shift();
   }
@@ -56,4 +64,9 @@ export class FpsSampler {
   shouldDowngrade(): boolean {
     return this.samples.length >= this.windowSize && this.averageFps() < this.thresholdFps;
   }
+}
+
+/** Creates an appropriately tolerant FPS sampler (desktop skips warmup & tolerates shader spikes). */
+export function createFpsSampler(isDesktop: boolean): FpsSampler {
+  return isDesktop ? new FpsSampler(360, 28, 120) : new FpsSampler(240, 36, 60);
 }

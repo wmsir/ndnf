@@ -1,4 +1,4 @@
-import type { MapNode, MapNodeType, RunMap } from '../types.ts';
+import type { ElementTag, MapNode, MapNodeType, RunMap } from '../types.ts';
 import { ACT_COUNT, LAYERS_PER_ACT } from '../data/constants.ts';
 
 // ============================================================================
@@ -58,30 +58,46 @@ function makeNodeId(act: number, layer: number, col: number): string {
   return `a${act}_l${layer}_c${col}`;
 }
 
+const REWARD_FOCUS_POOL: ReadonlyArray<ElementTag | 'relic'> = [
+  'blood',
+  'thunder',
+  'frost',
+  'void',
+  'relic',
+];
+
+function shuffleList<T>(arr: readonly T[], rng: () => number): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 function pickMiddleLayerTypes(
   act: number,
   rng: () => number,
 ): MapNodeType[][] {
-  // Layers 1, 2, 3, 4 each have 3 columns -> 12 middle slots per act
-  const shuffle = (arr: MapNodeType[]): MapNodeType[] => {
-    const copy = [...arr];
-    for (let i = copy.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [copy[i], copy[j]] = [copy[j], copy[i]];
-    }
-    return copy;
-  };
-
-  const l1Pool: MapNodeType[] = ['combat', 'hell_pillar', 'altar'];
+  // Layers 1, 2, 3, 4 each have 3 columns -> 12 middle slots per act.
+  // Layers 0 (all combat), 1 (all combat/pillar), and 3 (all combat/pillar)
+  // mathematically guarantee every reachable route hits >= 3 fights + 1 boss per act
+  // (10~14 min full three-act run), while Layers 2 & 4 deliver rich build/rest choices.
+  const l1Pool: MapNodeType[] = ['combat', 'hell_pillar', 'combat'];
   const l2Pool: MapNodeType[] = ['combat', 'event', 'shop'];
-  const l3Pool: MapNodeType[] = ['hell_pillar', 'combat', 'campfire'];
+  const l3Pool: MapNodeType[] = ['hell_pillar', 'combat', 'combat'];
   const l4Pool: MapNodeType[] = [
-    'combat',
+    'campfire',
     'altar',
     act >= 2 ? 'hell_pillar' : 'event',
   ];
 
-  return [shuffle(l1Pool), shuffle(l2Pool), shuffle(l3Pool), shuffle(l4Pool)];
+  return [
+    shuffleList(l1Pool, rng),
+    shuffleList(l2Pool, rng),
+    shuffleList(l3Pool, rng),
+    shuffleList(l4Pool, rng),
+  ];
 }
 
 export interface GenerateRunMapOptions {
@@ -114,8 +130,9 @@ export function generateRunMap(opts?: GenerateRunMapOptions): RunMap {
     for (let layer = 0; layer < LAYERS_PER_ACT; layer++) {
       const ids: string[] = [];
       if (layer === 0) {
-        // 3 entry combat nodes
+        // 3 entry combat nodes with distinct directional build focuses
         const colCount = 3;
+        const entryFocuses = shuffleList(REWARD_FOCUS_POOL, rng);
         for (let col = 0; col < colCount; col++) {
           const id = makeNodeId(act, layer, col);
           ids.push(id);
@@ -130,12 +147,15 @@ export function generateRunMap(opts?: GenerateRunMapOptions): RunMap {
             visited: false,
             cleared: false,
             roomBgKey: getActBgKey(act, 'combat'),
+            rewardFocus: entryFocuses[col % entryFocuses.length],
           };
         }
         actEntryNodeIds[act] = [...ids];
       } else if (layer < LAYERS_PER_ACT - 1) {
         // Layers 1..4: 3 branching nodes each
         const types = midTypes[layer - 1];
+        const layerFocuses = shuffleList(REWARD_FOCUS_POOL, rng);
+        let focusIdx = 0;
         for (let col = 0; col < types.length; col++) {
           const id = makeNodeId(act, layer, col);
           const type = types[col];
@@ -151,6 +171,10 @@ export function generateRunMap(opts?: GenerateRunMapOptions): RunMap {
             visited: false,
             cleared: false,
             roomBgKey: getActBgKey(act, type),
+            rewardFocus:
+              type === 'combat'
+                ? layerFocuses[focusIdx++ % layerFocuses.length]
+                : undefined,
           };
         }
       } else {

@@ -161,6 +161,18 @@ function attach(win, { outDir, userData }) {
     await shot('1-title');
   }
 
+  async function runSteamDeck() {
+    const shellCls = await js('document.querySelector(".stage-shell").className');
+    const steamInfo = await js('window.abyssDesktop && window.abyssDesktop.steam ? window.abyssDesktop.steam.getInfo() : null');
+    const winMode = await js('window.abyssDesktop && window.abyssDesktop.getWindowMode ? window.abyssDesktop.getWindowMode() : null');
+    step('steamdeck-env', { classes: shellCls, steamInfo, winMode });
+    if (String(shellCls).includes('touch-active')) fail('Steam Deck 1280x800 must not activate phone touch layout');
+    if (!steamInfo || typeof steamInfo.isSteamDeck !== 'boolean') fail('steam bridge getInfo missing');
+    await shot('1-title');
+    await toCombat();
+    await shot('4-combat');
+  }
+
   const ready = (async () => {
     if (mode === 'restore') {
       await win.webContents.session.clearStorageData({ storages: ['localstorage'] });
@@ -171,6 +183,9 @@ function attach(win, { outDir, userData }) {
       win.setMinimumSize(320, 240);
       win.setContentSize(844, 390);
     }
+    if (mode === 'steamdeck') {
+      win.setContentSize(1280, 800);
+    }
   })();
 
   wc.once('did-finish-load', async () => {
@@ -180,6 +195,7 @@ function attach(win, { outDir, userData }) {
       await sleep(600);
       if (mode === 'mobile') await runMobile();
       else if (mode === 'restore') await runRestore();
+      else if (mode === 'steamdeck') await runSteamDeck();
       else await runDesktop();
     } catch (err) {
       fail(String(err && err.stack ? err.stack : err));

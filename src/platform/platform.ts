@@ -1,19 +1,21 @@
 /**
  * One place for everything that differs between the browser, the mobile apps and the desktop
- * app: back button, background/foreground, fullscreen, vibration, opening links, quitting and
- * where saves are kept. Game code calls `platform.*` and never imports Capacitor or Electron.
+ * app: back button, background/foreground, fullscreen/windowMode, vibration (touch + gamepad),
+ * opening links, graceful save-flush on close, and durable storage.
  *
- * Capacitor plugins are imported lazily so the web build does not pay for them.
+ * Game code calls `platform.*` and never imports Capacitor or Electron.
  */
 import {
   detectRuntime,
   getDesktopBridge,
   isMobileApp,
-  isNativeApp,
+  isSteamDeckRuntime,
+  isSteamRuntime,
   type DesktopBridge,
   type RuntimeKind,
+  type WindowMode,
 } from './runtime.ts';
-import type { DurableStore } from './durable-storage.ts';
+import { flushActiveMirroredStorage, type DurableStore } from './durable-storage.ts';
 
 export interface PlatformHooks {
   /** Android back button / gesture. */
@@ -23,14 +25,35 @@ export interface PlatformHooks {
   onForeground: () => void;
   /** Desktop window entered or left fullscreen. */
   onFullscreenChange?: (on: boolean) => void;
+  /** Desktop window display mode changed (`windowed` / `borderless` / `fullscreen`). */
+  onWindowModeChange?: (mode: WindowMode) => void;
+  /** Fired right before the desktop window closes so the game can persist/flush cleanly. */
+  onBeforeClose?: () => void | Promise<void>;
 }
 
 export type HapticPattern = number | number[];
+export type RumbleSink = (pattern: HapticPattern) => void;
+
+let gamepadRumbleSink: RumbleSink | null = null;
+
+/**
+ * Registers the active Gamepad dual-rumble handler (wired by `src/ui/gamepad.ts` or `main.ts`)
+ * so `platform.vibrate()` drives Xbox / DualSense / Steam Deck motors on desktop & web.
+ */
+export function registerRumbleSink(sink: RumbleSink | null): void {
+  gamepadRumbleSink = sink;
+}
 
 export interface Platform {
   readonly kind: RuntimeKind;
   /** Packaged app (no browser UI, no address bar). */
   readonly isApp: boolean;
+  /** Running under Steam / Steamworks build. */
+  readonly isSteam: boolean;
+  /** Running on Steam Deck (1280×800 handheld). */
+  readonly isSteamDeck: boolean;
+  /** True on platforms where external virtual-item store links must be hidden (iOS / Steam). */
+  readonly suppressExternalStore: boolean;
   /** `true` = always touch layout, `false` = never, `null` = decide from the screen. */
   readonly touchLayout: boolean | null;
   /** Whether a quit / exit action makes sense (Android, desktop; never iOS or web). */
@@ -42,8 +65,13 @@ export interface Platform {
   /** Returns true when the platform handled it; false means "use the browser Fullscreen API". */
   toggleFullscreen(): Promise<boolean>;
   isFullscreen(): boolean;
+  getWindowMode(): WindowMode;
+  setWindowMode(mode: WindowMode): Promise<WindowMode>;
+  openSavesFolder(): Promise<boolean>;
   openExternal(url: string): void;
   exitApp(): void;
+  /** Flushes queued disk writes before quitting the app cleanly. */
+  flushAndExit(): Promise<void>;
   createDurableStore(): DurableStore | null;
 }
 
@@ -71,6 +99,14 @@ function browserVibrate(pattern: HapticPattern): void {
   }
 }
 
+function emitGamepadRumble(pattern: HapticPattern): void {
+  try {
+    gamepadRumbleSink?.(pattern);
+  } catch {
+    /* ignore */
+  }
+}
+
 function webOpen(url: string): void {
   if (!isSafeExternalUrl(url)) return;
   try {
@@ -83,6 +119,9 @@ function webOpen(url: string): void {
 class WebPlatform implements Platform {
   readonly kind: RuntimeKind = 'web';
   readonly isApp = false;
+  readonly isSteam = isSteamRuntime();
+  readonly isSteamDeck = isSteamDeckRuntime();
+  readonly suppressExternalStore = this.isSteam;
   readonly touchLayout = null;
   readonly canExit = false;
   readonly canToggleFullscreen = true;
@@ -91,18 +130,31 @@ class WebPlatform implements Platform {
   }
   vibrate(pattern: HapticPattern): void {
     browserVibrate(pattern);
+    emitGamepadRumble(pattern);
   }
   async toggleFullscreen(): Promise<boolean> {
     return false;
   }
   isFullscreen(): boolean {
-    return Boolean(document.fullscreenElement);
+    return typeof document !== 'undefined' && Boolean(document.fullscreenElement);
+  }
+  getWindowMode(): WindowMode {
+    return this.isFullscreen() ? 'fullscreen' : 'windowed';
+  }
+  async setWindowMode(mode: WindowMode): Promise<WindowMode> {
+    return mode;
+  }
+  async openSavesFolder(): Promise<boolean> {
+    return false;
   }
   openExternal(url: string): void {
     webOpen(url);
   }
   exitApp(): void {
     /* a web page cannot close its tab */
+  }
+  async flushAndExit(): Promise<void> {
+    await flushActiveMirroredStorage();
   }
   createDurableStore(): DurableStore | null {
     return null;
@@ -111,17 +163,21 @@ class WebPlatform implements Platform {
 
 class CapacitorPlatform implements Platform {
   readonly isApp = true;
+  readonly isSteam = false;
+  readonly isSteamDeck = false;
   readonly touchLayout = true;
   readonly canToggleFullscreen = false;
   readonly canExit: boolean;
+  readonly suppressExternalStore: boolean;
   private haptics: typeof import('@capacitor/haptics') | null = null;
 
   readonly kind: 'android' | 'ios';
 
   constructor(kind: 'android' | 'ios') {
     this.kind = kind;
-    // iOS apps must not quit themselves (App Store guideline 2.5.x)
+    // iOS apps must not quit themselves (App Store guideline 2.5.x) or link out to buy items.
     this.canExit = kind === 'android';
+    this.suppressExternalStore = kind === 'ios';
   }
 
   async init(hooks: PlatformHooks): Promise<void> {
@@ -138,6 +194,7 @@ class CapacitorPlatform implements Platform {
   }
 
   vibrate(pattern: HapticPattern): void {
+    emitGamepadRumble(pattern);
     const h = this.haptics;
     if (!h) return;
     void h.Haptics.impact({ style: h.ImpactStyle[capitalize(hapticStrength(pattern))] }).catch(() => undefined);
@@ -151,6 +208,18 @@ class CapacitorPlatform implements Platform {
     return true;
   }
 
+  getWindowMode(): WindowMode {
+    return 'fullscreen';
+  }
+
+  async setWindowMode(): Promise<WindowMode> {
+    return 'fullscreen';
+  }
+
+  async openSavesFolder(): Promise<boolean> {
+    return false;
+  }
+
   openExternal(url: string): void {
     // Capacitor hands off-app URLs to the system browser on both Android and iOS.
     webOpen(url);
@@ -159,6 +228,11 @@ class CapacitorPlatform implements Platform {
   exitApp(): void {
     if (!this.canExit) return;
     void import('@capacitor/app').then(({ App }) => App.exitApp()).catch(() => undefined);
+  }
+
+  async flushAndExit(): Promise<void> {
+    await flushActiveMirroredStorage();
+    this.exitApp();
   }
 
   createDurableStore(): DurableStore | null {
@@ -187,38 +261,83 @@ function capitalize(s: 'LIGHT' | 'MEDIUM' | 'HEAVY'): 'Light' | 'Medium' | 'Heav
 class DesktopPlatform implements Platform {
   readonly kind: RuntimeKind = 'desktop';
   readonly isApp = true;
+  readonly isSteam: boolean;
+  readonly isSteamDeck: boolean;
+  readonly suppressExternalStore: boolean;
   readonly touchLayout = false;
   readonly canExit = true;
   readonly canToggleFullscreen = true;
   private fullscreen = false;
+  private windowMode: WindowMode = 'windowed';
 
   private readonly bridge: DesktopBridge;
 
   constructor(bridge: DesktopBridge) {
     this.bridge = bridge;
+    this.isSteam = Boolean(bridge.isSteam) || isSteamRuntime();
+    this.isSteamDeck = Boolean(bridge.isSteamDeck) || isSteamDeckRuntime();
+    this.suppressExternalStore = this.isSteam;
   }
 
   async init(hooks: PlatformHooks): Promise<void> {
     this.fullscreen = await this.bridge.isFullscreen().catch(() => false);
+    this.windowMode =
+      (await this.bridge.getWindowMode?.().catch(() => null)) ??
+      (this.fullscreen ? 'fullscreen' : 'windowed');
+
     this.bridge.onFullscreenChange((on) => {
       this.fullscreen = on;
+      if (!on) this.windowMode = 'windowed';
       hooks.onFullscreenChange?.(on);
     });
-    // Minimising the window hides the page, which the game's visibilitychange handler already
-    // treats as "background"; nothing else to wire here.
+    this.bridge.onWindowModeChange?.((mode) => {
+      this.windowMode = mode;
+      this.fullscreen = mode !== 'windowed';
+      hooks.onWindowModeChange?.(mode);
+    });
+    this.bridge.onBeforeClose?.(async () => {
+      try {
+        await hooks.onBeforeClose?.();
+      } finally {
+        await flushActiveMirroredStorage();
+      }
+    });
   }
 
-  vibrate(): void {
-    /* no vibration motor on desktops */
+  vibrate(pattern: HapticPattern): void {
+    // Desktop motors live on connected Xbox / DualSense / Steam Deck controllers.
+    emitGamepadRumble(pattern);
   }
 
   async toggleFullscreen(): Promise<boolean> {
-    this.fullscreen = await this.bridge.setFullscreen(!this.fullscreen).catch(() => this.fullscreen);
+    const next: WindowMode = this.windowMode === 'windowed' ? 'fullscreen' : 'windowed';
+    await this.setWindowMode(next);
     return true;
   }
 
   isFullscreen(): boolean {
     return this.fullscreen;
+  }
+
+  getWindowMode(): WindowMode {
+    return this.windowMode;
+  }
+
+  async setWindowMode(mode: WindowMode): Promise<WindowMode> {
+    if (this.bridge.setWindowMode) {
+      this.windowMode = await this.bridge.setWindowMode(mode).catch(() => this.windowMode);
+      this.fullscreen = this.windowMode !== 'windowed';
+      return this.windowMode;
+    }
+    const wantFs = mode !== 'windowed';
+    this.fullscreen = await this.bridge.setFullscreen(wantFs).catch(() => this.fullscreen);
+    this.windowMode = this.fullscreen ? mode : 'windowed';
+    return this.windowMode;
+  }
+
+  async openSavesFolder(): Promise<boolean> {
+    if (!this.bridge.openSavesFolder) return false;
+    return this.bridge.openSavesFolder().catch(() => false);
   }
 
   openExternal(url: string): void {
@@ -227,6 +346,11 @@ class DesktopPlatform implements Platform {
   }
 
   exitApp(): void {
+    this.bridge.quit();
+  }
+
+  async flushAndExit(): Promise<void> {
+    await flushActiveMirroredStorage();
     this.bridge.quit();
   }
 
@@ -249,5 +373,3 @@ export function createPlatform(kind: RuntimeKind = detectRuntime()): Platform {
   if (isMobileApp(kind)) return new CapacitorPlatform(kind as 'android' | 'ios');
   return new WebPlatform();
 }
-
-export { isNativeApp };

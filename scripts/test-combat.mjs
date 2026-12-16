@@ -46,15 +46,15 @@ function testClassesAndCadence() {
     'Abyss Demon idle wired to enemy-abyss-demon-idle',
   );
 
-  const classIds = ['berserker', 'blademaster', 'elementalist'];
+  const classIds = ['berserker', 'blademaster', 'elementalist', 'warden'];
   for (const classId of classIds) {
     const def = CLASSES[classId];
     assert.ok(def, `Class ${classId} exists`);
-    assert.equal(def.comboMoves.length, 3, `${classId} has 3-hit combo`);
+    assert.equal(def.comboMoves.length, 4, `${classId} has 4-hit combo`);
     assert.equal(def.skills.length, 5, `${classId} has 4 active skills + 1 awakening`);
     assert.ok(def.sprites.idle && def.sprites.walk1 && def.sprites.walk2 && def.sprites.attack && def.sprites.skill, `${classId} has all pose keys`);
 
-    for (const mId of [...def.comboMoves, def.dashMove, def.airMove, def.evadeMove, ...def.skills.map((s) => s.moveId)]) {
+    for (const mId of [...def.comboMoves, def.dashMove, def.airMove, def.airSlamMove, def.evadeMove, ...def.skills.map((s) => s.moveId)]) {
       assert.ok(MOVES[mId], `Move ${mId} exists`);
     }
 
@@ -507,8 +507,201 @@ function testMultiWaveAndBossPhases() {
   assert.ok(bossWorld.enemies.length >= beforeCount + 2, 'Tau Phase 2 spawned 2 lugaru reinforcements');
 }
 
+function testComboBufferAirSlamAndCancels() {
+  const world = new CombatWorld({
+    classId: 'blademaster',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 0,
+    seed: 616,
+    callbacks: {
+      onRoomCleared: () => {},
+      onBossCleared: () => {},
+      onGameOver: () => {},
+      onToast: () => {},
+    },
+  });
+
+  // Neutralize enemies away from player so hitstun never interrupts combo verification
+  for (const e of world.enemies) {
+    e.x = 1800;
+    e.hp = 9999;
+  }
+
+  // 1. 4-hit combo chain with early buffered taps
+  const moveIdsSeen = [];
+  for (let hit = 0; hit < 4; hit++) {
+    world.step(FIXED_DT, neutralInput({ attack: true }));
+    if (world.player.moveId) moveIdsSeen.push(world.player.moveId);
+    for (let i = 0; i < 11; i++) {
+      world.step(FIXED_DT, neutralInput());
+    }
+  }
+  assert.deepEqual(
+    moveIdsSeen,
+    ['bm_n1', 'bm_n2', 'bm_n3', 'bm_n4'],
+    '4-hit combo cycles through bm_n1 -> bm_n2 -> bm_n3 -> bm_n4 cleanly',
+  );
+
+  // 2. Skill directional drag aim + chain-cancel cast_ring VFX
+  for (let i = 0; i < 30; i++) world.step(FIXED_DT, neutralInput());
+  world.step(FIXED_DT, neutralInput({ attack: true }));
+  world.step(FIXED_DT, neutralInput());
+  const castOk = world.triggerSkill(0, -1);
+  assert.ok(castOk, 'triggerSkill cancels normal attack cleanly');
+  assert.equal(world.player.facing, -1, 'triggerSkill(0, -1) aims facing left');
+  assert.ok(world.vfxEvents.some((v) => v.kind === 'cast_ring'), 'cast_ring VFX emitted on skill trigger');
+  assert.ok(
+    world.floatingTexts.some((t) => t.text.includes('连携技')),
+    'Chain cancel floating callout emitted when canceling basic attack into skill',
+  );
+
+  // 3. Dash cancel out of normal attack
+  for (let i = 0; i < 45; i++) world.step(FIXED_DT, neutralInput());
+  world.step(FIXED_DT, neutralInput({ attack: true }));
+  assert.equal(world.player.state, 'attack');
+  world.step(FIXED_DT, neutralInput({ dash: true, right: true }));
+  assert.equal(world.player.state, 'dash', 'dash cancels normal attack immediately');
+
+  // 4. Analog walk vs outer-rim sprint
+  for (let i = 0; i < 15; i++) world.step(FIXED_DT, neutralInput());
+  world.step(FIXED_DT, neutralInput({ right: true, moveX: 0.45, moveY: 0, sprint: false }));
+  assert.equal(world.player.state, 'walk', 'mid-tilt joystick walks');
+  world.step(FIXED_DT, neutralInput({ right: true, moveX: 1, moveY: 0, sprint: true }));
+  assert.equal(world.player.state, 'dash', 'outer-rim joystick enters sprint dash');
+
+  // 5. Air juggle 2-hit hover + Air Dive Slam -> air_slam VFX on landing
+  for (let i = 0; i < 12; i++) world.step(FIXED_DT, neutralInput());
+  world.step(FIXED_DT, neutralInput({ jump: true }));
+  for (let i = 0; i < 10; i++) world.step(FIXED_DT, neutralInput());
+  assert.ok(world.player.z > 40, 'player rose into air');
+  world.step(FIXED_DT, neutralInput({ attack: true }));
+  assert.equal(world.player.moveId, 'bm_air', 'first air attack triggered');
+  for (let i = 0; i < 14; i++) world.step(FIXED_DT, neutralInput());
+  world.step(FIXED_DT, neutralInput({ airSlam: true }));
+  let sawAirSlam = false;
+  for (let i = 0; i < 35; i++) {
+    world.step(FIXED_DT, neutralInput());
+    if (world.vfxEvents.some((v) => v.kind === 'air_slam')) sawAirSlam = true;
+  }
+  assert.equal(world.player.z, 0, 'air dive slam lands back on ground');
+  assert.ok(sawAirSlam, 'air_slam VFX emitted upon dive slam landing');
+}
+
+function testCombatPolishAndNavigation() {
+  // 1. Hit-confirm emits hit_spark (never clones entire ground_slam onto defender)
+  const w1 = new CombatWorld({
+    classId: 'berserker',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 0,
+    seed: 707,
+    callbacks: {
+      onRoomCleared: () => {},
+      onBossCleared: () => {},
+      onGameOver: () => {},
+      onToast: () => {},
+    },
+  });
+  const e0 = w1.enemies[0];
+  e0.x = w1.player.x + 85;
+  e0.y = w1.player.y;
+  w1.triggerSkill(0); // bsk_skill1 -> ground_slam
+  for (let i = 0; i < 20; i++) w1.step(FIXED_DT, neutralInput());
+  assert.ok(w1.vfxEvents.some((v) => v.kind === 'hit_spark'), 'Attack hit emits crisp hit_spark VFX');
+  const slamCount = w1.vfxEvents.filter((v) => v.kind === 'ground_slam').length;
+  assert.equal(slamCount, 1, 'Skill emits its centerpiece ground_slam once instead of repeating per target');
+
+  // 2. Soft melee target assist turns player toward nearby enemy behind them when no X key held
+  const w2 = new CombatWorld({
+    classId: 'blademaster',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 0,
+    seed: 708,
+    callbacks: {
+      onRoomCleared: () => {},
+      onBossCleared: () => {},
+      onGameOver: () => {},
+      onToast: () => {},
+    },
+  });
+  for (let i = 1; i < w2.enemies.length; i++) {
+    w2.enemies[i].hp = 0;
+    w2.enemies[i].state = 'dead';
+  }
+  w2.player.x = 600;
+  w2.player.facing = 1;
+  w2.enemies[0].x = 480;
+  w2.enemies[0].y = w2.player.y;
+  w2.step(FIXED_DT, neutralInput({ attack: true }));
+  assert.equal(w2.player.facing, -1, 'Soft melee target assist faces nearby enemy when idle attacking');
+
+  // 3. Elementalist ele_n3/ele_n4 projectiles inherit launchZ from MoveDef
+  const w3 = new CombatWorld({
+    classId: 'elementalist',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 0,
+    seed: 709,
+    callbacks: {
+      onRoomCleared: () => {},
+      onBossCleared: () => {},
+      onGameOver: () => {},
+      onToast: () => {},
+    },
+  });
+  w3.player.comboStep = 2; // ele_n3 has launchZ: 220
+  w3.player.comboWindowTimer = 0.8;
+  w3.enemies[0].x = w3.player.x + 180;
+  w3.enemies[0].y = w3.player.y;
+  w3.step(FIXED_DT, neutralInput({ attack: true }));
+  for (let i = 0; i < 6; i++) w3.step(FIXED_DT, neutralInput());
+  assert.ok(w3.projectiles.length >= 1, 'Elementalist spawned projectile');
+  assert.equal(w3.projectiles[0].sourceMoveId, 'ele_n3');
+  assert.equal(w3.projectiles[0].launchZ, 220);
+
+  // 4. Navigation off-screen state check
+  w2.cameraX = 0;
+  w2.enemies[0].x = 1650;
+  const nav = w2.getNavigationState();
+  assert.equal(nav.phase, 'advance');
+  assert.equal(nav.goDirection, 'right');
+  assert.equal(nav.offscreenRight, 1);
+
+  // 5. Multi-frame attack choreography (n4 finisher snaps to skill pose) + sloped dash afterimage
+  const w4 = new CombatWorld({
+    classId: 'berserker',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 0,
+    seed: 710,
+    callbacks: {
+      onRoomCleared: () => {},
+      onBossCleared: () => {},
+      onGameOver: () => {},
+      onToast: () => {},
+    },
+  });
+  w4.player.comboStep = 3; // bsk_n4
+  w4.player.comboWindowTimer = 0.8;
+  w4.step(FIXED_DT, neutralInput({ attack: true }));
+  const windupKey = w4.player.spriteKey;
+  for (let i = 0; i < 12; i++) w4.step(FIXED_DT, neutralInput());
+  assert.equal(windupKey, CLASSES.berserker.sprites.walk1, 'n4 windup uses coiled preparation frame');
+  assert.equal(w4.player.spriteKey, CLASSES.berserker.sprites.skill, 'n4 active finisher switches to skill pose');
+  assert.ok(w4.afterimages.some((g) => Math.abs(g.skewX ?? 0) > 0.05), 'Afterimage records dynamic pose shear');
+}
+
 function runAll() {
   testClassesAndCadence();
+  testComboBufferAirSlamAndCancels();
+  testCombatPolishAndNavigation();
   testElementalProcs();
   testHellPillarAndTreasureGoblin();
   testBossPhasesAndEndless();

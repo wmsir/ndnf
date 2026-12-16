@@ -1,4 +1,21 @@
-import type { QualitySetting } from '../types.ts';
+import type { ClassId, QualitySetting } from '../types.ts';
+import { APP_VERSION } from '../data/constants.ts';
+import type { WindowMode } from '../platform/runtime.ts';
+import type {
+  AccessibilityConfig,
+  GamepadGlyphPref,
+  HudScaleLevel,
+  IntensityLevel,
+} from '../platform/accessibility.ts';
+import {
+  ACTION_IDS,
+  ACTION_META,
+  GAMEPAD_ACTION_LABELS,
+  formatKeyCode,
+  type ActionId,
+  type GamepadGlyphStyle,
+} from '../platform/input-bindings.ts';
+import type { SaveSlotId, SaveSlotSummary } from '../platform/save-slots.ts';
 
 function esc(s: string): string {
   return s
@@ -6,6 +23,24 @@ function esc(s: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+const CLASS_LABELS: Record<ClassId, string> = {
+  berserker: '狂战士',
+  blademaster: '流光剑客',
+  elementalist: '虚咒术士',
+  warden: '霜戟守望',
+};
+
+let activeRebindCleanup: (() => void) | null = null;
+type SettingsTabId = 'av' | 'a11y' | 'controls' | 'saves';
+let activeSettingsTab: SettingsTabId = 'av';
+
+function clearActiveRebind(): void {
+  if (activeRebindCleanup) {
+    activeRebindCleanup();
+    activeRebindCleanup = null;
+  }
 }
 
 export interface SettingsView {
@@ -16,14 +51,28 @@ export interface SettingsView {
   sfxVolume: number;
   audioMode: 'flow' | 'synth';
   storagePersisted: boolean | null;
-  /** Hide the save transfer section while a run is live (importing mid-run would be confusing). */
+  /** Hide the save transfer & slot switch section while a run is live. */
   allowSaveTransfer: boolean;
-  /** Vibration on hits / boss kills (touch devices only). */
+  /** Vibration on hits / boss kills (touch & gamepad). */
   haptics: boolean;
   /** Where saves live, shown above the save-code tools. Defaults to the browser wording. */
   saveLocationHint?: string;
   /** Desktop app only: windowed / fullscreen switch. */
   fullscreen?: boolean;
+  /** Desktop app only: 3-state window mode (windowed / borderless / fullscreen). */
+  windowMode?: WindowMode;
+  /** Desktop / Steam presentation: omits mobile-only tips like "旧手机建议". */
+  isDesktop?: boolean;
+  /** Commercial accessibility & combat feel settings. */
+  accessibility?: AccessibilityConfig;
+  /** Current keyboard bindings snapshot for view/rebind UI. */
+  keyBindings?: Record<ActionId, string[]>;
+  /** Resolved gamepad glyph style for displaying controller button hints. */
+  gamepadGlyphStyle?: GamepadGlyphStyle;
+  /** 3 commercial save slot summaries. */
+  saveSlots?: SaveSlotSummary[];
+  /** Whether the local saves folder shortcut button should appear (Electron desktop). */
+  canOpenSavesFolder?: boolean;
 }
 
 export interface SettingsHandlers {
@@ -32,6 +81,13 @@ export interface SettingsHandlers {
   onToggleAudioMode: () => void;
   onToggleHaptics: () => void;
   onToggleFullscreen?: () => void;
+  onWindowMode?: (mode: WindowMode) => void;
+  onUpdateAccessibility?: (patch: Partial<AccessibilityConfig>) => void;
+  onRebindKey?: (action: ActionId, code: string) => void;
+  onResetBindings?: () => void;
+  onSwitchSlot?: (slot: SaveSlotId) => void;
+  onDeleteSlot?: (slot: SaveSlotId) => void;
+  onOpenSavesFolder?: () => void;
   onExportSave: () => string;
   onImportSave: (code: string) => void;
   onClose: () => void;
@@ -42,128 +98,460 @@ export function mountSettingsModal(
   view: SettingsView,
   handlers: SettingsHandlers,
 ): void {
+  clearActiveRebind();
+
   const qBtn = (q: QualitySetting, label: string) =>
     `<button class="diff-btn ${view.quality === q ? 'active' : ''}" data-quality="${q}" type="button" style="flex:1;padding:8px">${label}</button>`;
 
-  container.innerHTML = `
-    <div class="modal-overlay" data-modal="settings">
-      <div class="gothic-panel settings-panel">
-        <div class="settings-head">
-          <div style="font-size:20px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">⚙️ 设置</div>
-          <button class="iron-btn" id="settings-close" type="button" data-back="1">关闭</button>
-        </div>
+  const a11y = view.accessibility;
+  const intensityGroup = (
+    attr: string,
+    current: IntensityLevel,
+    labels: [string, string, string] = ['关闭', '50%', '100%'],
+  ) => {
+    const vals: IntensityLevel[] = [0, 0.5, 1];
+    return vals
+      .map(
+        (v, idx) =>
+          `<button class="diff-btn ${current === v ? 'active' : ''}" data-a11y-num="${attr}" data-val="${v}" type="button">${labels[idx]}</button>`,
+      )
+      .join('');
+  };
 
+  const displaySection =
+    view.windowMode !== undefined && handlers.onWindowMode
+      ? `
         <section class="settings-section">
-          <div class="settings-label">画面质量</div>
-          <div style="display:flex;gap:8px">
-            ${qBtn('auto', '自动')}
-            ${qBtn('high', '高画质')}
-            ${qBtn('low', '流畅（省电）')}
+          <div class="settings-label">显示模式（快捷键 F11 / Alt+Enter）</div>
+          <div class="settings-seg-row">
+            <button class="diff-btn ${view.windowMode === 'windowed' ? 'active' : ''}" data-window-mode="windowed" type="button">🪟 窗口</button>
+            <button class="diff-btn ${view.windowMode === 'borderless' ? 'active' : ''}" data-window-mode="borderless" type="button">🖥️ 无边框全屏</button>
+            <button class="diff-btn ${view.windowMode === 'fullscreen' ? 'active' : ''}" data-window-mode="fullscreen" type="button">⛶ 独占全屏</button>
           </div>
-          <div class="settings-hint">
-            自动模式会在帧率偏低时切到流畅画质${view.quality === 'auto' ? `，当前为「${view.effectiveLow ? '流畅' : '高画质'}」` : ''}。旧手机建议选流畅。
-          </div>
-        </section>
-
-        ${
-          view.fullscreen !== undefined && handlers.onToggleFullscreen
-            ? `
+        </section>`
+      : view.fullscreen !== undefined && handlers.onToggleFullscreen
+        ? `
         <section class="settings-section">
           <div class="settings-label">显示</div>
           <button class="audio-toggle-btn" id="settings-fullscreen" type="button">
             ${view.fullscreen ? '🖥️ 当前：全屏（点此切换为窗口，快捷键 F11 / Alt+Enter）' : '🪟 当前：窗口（点此切换为全屏，快捷键 F11 / Alt+Enter）'}
           </button>
         </section>`
-            : ''
-        }
+        : '';
 
+  const a11ySection =
+    a11y && handlers.onUpdateAccessibility
+      ? `
         <section class="settings-section">
-          <div class="settings-label">声音</div>
-          <label class="settings-slider">音乐 <input type="range" min="0" max="100" step="5" id="settings-bgm" value="${Math.round(view.bgmVolume * 100)}" /></label>
-          <label class="settings-slider">音效 <input type="range" min="0" max="100" step="5" id="settings-sfx" value="${Math.round(view.sfxVolume * 100)}" /></label>
-          <button class="audio-toggle-btn ${view.audioMode === 'synth' ? 'is-synth' : ''}" id="settings-audio-mode" type="button">
-            ${view.audioMode === 'flow' ? '🎵 当前：录制原声（点此切换为合成音轨）' : '🎹 当前：合成音轨（点此切换为录制原声）'}
-          </button>
-          <button class="audio-toggle-btn" id="settings-haptics" type="button">
-            ${view.haptics ? '📳 震动反馈：开（触屏设备受击、击杀首领时震动）' : '📴 震动反馈：关'}
-          </button>
-        </section>
-
-        ${
-          view.allowSaveTransfer
-            ? `
-        <section class="settings-section">
-          <div class="settings-label">存档转移 / 备份</div>
-          <div class="settings-hint">
-            ${esc(view.saveLocationHint ?? '存档保存在本浏览器里。换手机、换浏览器或清理缓存前，先复制存档码保存好，到新设备粘贴导入即可。')}
-            ${view.storagePersisted === false ? '<br/><span style="color:#ffb86b">提示：本浏览器可能会在长期不玩时清理存档，建议定期备份存档码。</span>' : ''}
-            <br/>已兑换的外观绑定在设备上，不随存档码转移，在新设备重新输入兑换码即可（在线兑换模式下请联系客服）。
+          <div class="settings-label">战斗手感与无障碍</div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div>
+              <div class="settings-hint" style="margin-bottom:4px">震屏强度</div>
+              <div class="settings-seg-row">${intensityGroup('screenShake', a11y.screenShake, ['关闭', '柔和 50%', '标准 100%'])}</div>
+            </div>
+            <div>
+              <div class="settings-hint" style="margin-bottom:4px">打击顿帧强度</div>
+              <div class="settings-seg-row">${intensityGroup('hitstop', a11y.hitstop, ['关闭', '轻度 50%', '标准 100%'])}</div>
+            </div>
+            <div>
+              <div class="settings-hint" style="margin-bottom:4px">手柄震动强度</div>
+              <div class="settings-seg-row">${intensityGroup('gamepadRumble', a11y.gamepadRumble, ['关闭', '柔和 50%', '标准 100%'])}</div>
+            </div>
+            <div>
+              <div class="settings-hint" style="margin-bottom:4px">HUD 界面缩放（掌机 / Steam Deck 推荐 115%）</div>
+              <div class="settings-seg-row">
+                ${([1, 1.15, 1.25] as HudScaleLevel[])
+                  .map(
+                    (sc) =>
+                      `<button class="diff-btn ${a11y.hudScale === sc ? 'active' : ''}" data-a11y-hud="${sc}" type="button">${Math.round(sc * 100)}%</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <div>
+              <div class="settings-hint" style="margin-bottom:4px">手柄按键图示</div>
+              <div class="settings-seg-row">
+                ${(
+                  [
+                    ['auto', '自动识别'],
+                    ['xbox', 'Xbox'],
+                    ['playstation', 'DualSense'],
+                    ['steamdeck', 'Steam Deck'],
+                  ] as Array<[GamepadGlyphPref, string]>
+                )
+                  .map(
+                    ([pref, label]) =>
+                      `<button class="diff-btn ${a11y.gamepadGlyph === pref ? 'active' : ''}" data-a11y-glyph="${pref}" type="button">${label}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <div class="settings-toggle-grid">
+              <button class="audio-toggle-btn ${a11y.showDamageNumbers ? '' : 'is-synth'}" data-a11y-bool="showDamageNumbers" type="button">
+                ${a11y.showDamageNumbers ? '🔢 伤害跳字：开' : '🔢 伤害跳字：关'}
+              </button>
+              <button class="audio-toggle-btn ${a11y.reduceFlash ? 'is-synth' : ''}" data-a11y-bool="reduceFlash" type="button">
+                ${a11y.reduceFlash ? '🌙 光敏减弱：开' : '☀️ 光敏减弱：关'}
+              </button>
+            </div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="bronze-btn" id="settings-export" type="button">生成存档码</button>
-            <button class="iron-btn" id="settings-copy" type="button" disabled>复制</button>
-          </div>
-          <textarea class="code-input" id="settings-export-box" rows="3" readonly placeholder="点「生成存档码」后会出现在这里"></textarea>
-          <textarea class="code-input" id="settings-import-box" rows="3" placeholder="在这里粘贴其他设备的存档码"></textarea>
-          <button class="iron-btn" id="settings-import" type="button">导入存档码（会覆盖当前进度）</button>
         </section>`
-            : ''
-        }
+      : '';
+
+  const glyphStyle: GamepadGlyphStyle = view.gamepadGlyphStyle ?? 'xbox';
+  const keybindSection =
+    view.keyBindings && handlers.onRebindKey
+      ? `
+        <section class="settings-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div class="settings-label">键位设置（键盘 / 手柄对照）</div>
+            ${handlers.onResetBindings ? '<button class="iron-btn" id="settings-reset-keys" type="button" style="padding:3px 9px;font-size:11px">恢复默认键位</button>' : ''}
+          </div>
+          <div class="settings-hint">点击右侧键位按钮后按下新键即可改键（冲突键位自动互换，按 Esc 取消）。</div>
+          <div class="settings-keybind-list">
+            ${ACTION_IDS.map((action) => {
+              const meta = ACTION_META[action];
+              const codes = view.keyBindings?.[action] ?? [];
+              const primaryLabel = codes.length > 0 ? formatKeyCode(codes[0]) : '-';
+              const gpLabel = GAMEPAD_ACTION_LABELS[glyphStyle][action];
+              return `
+                <div class="keybind-row">
+                  <span class="keybind-row-label" title="${esc(meta.label)}">${esc(meta.label)}</span>
+                  <div class="keybind-row-actions">
+                    <span class="keybind-gp-badge" title="手柄按键">${esc(gpLabel)}</span>
+                    <button
+                      class="iron-btn keybind-btn"
+                      data-rebind-action="${action}"
+                      type="button"
+                      ${meta.rebindable ? '' : 'disabled'}
+                      title="${meta.rebindable ? '点击后按下新按键改键' : '系统保留按键'}"
+                    >${esc(primaryLabel)}</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </section>`
+      : '';
+
+  const saveSlotsSection =
+    view.allowSaveTransfer && view.saveSlots && view.saveSlots.length > 0 && handlers.onSwitchSlot
+      ? `
+        <section class="settings-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="settings-label">存档位管理（3 槽位独立存档）</div>
+            ${view.canOpenSavesFolder && handlers.onOpenSavesFolder ? '<button class="iron-btn" id="settings-open-saves-dir" type="button" style="padding:4px 10px;font-size:11px">📂 打开存档文件夹</button>' : ''}
+          </div>
+          <div class="save-slots-grid">
+            ${view.saveSlots
+              .map((s) => {
+                const clsName = s.selectedClass ? CLASS_LABELS[s.selectedClass] ?? s.selectedClass : '空存档';
+                const metaText = s.empty
+                  ? '尚未创建冒险记录'
+                  : s.corrupted
+                    ? '存档损坏（可清空重建）'
+                    : `${clsName} · 通关 ${s.runsCleared} 次<br/>金币 ${s.gold} · 结晶 ${s.abyssCrystals}${s.hasActiveRun ? ' · <span style="color:#8effb5">探索中</span>' : ''}`;
+                return `
+                  <div class="save-slot-card ${s.isActive ? 'is-active' : ''}">
+                    <div class="save-slot-head">
+                      <span>存档位 ${s.slot}</span>
+                      ${s.isActive ? '<span class="badge-pill" style="font-size:9px;padding:0 5px;border-color:#ffd35c;color:#ffe6ab">当前</span>' : ''}
+                    </div>
+                    <div class="save-slot-meta">${metaText}</div>
+                    <div class="save-slot-actions">
+                      <button class="bronze-btn ${s.isActive ? '' : 'primary'}" data-slot-switch="${s.slot}" ${s.isActive ? 'disabled' : ''} type="button">${s.isActive ? '使用中' : '切换'}</button>
+                      ${!s.empty && handlers.onDeleteSlot ? `<button class="iron-btn" data-slot-delete="${s.slot}" style="color:#ff8ea0" type="button">清空</button>` : ''}
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>`
+      : '';
+
+  const avTabHtml = `
+    <section class="settings-section">
+      <div class="settings-label">画面质量</div>
+      <div style="display:flex;gap:8px">
+        ${qBtn('auto', '自动')}
+        ${qBtn('high', '高画质')}
+        ${qBtn('low', '流畅（省电）')}
       </div>
-    </div>
+      <div class="settings-hint">
+        自动模式会在帧率持续偏低时切到流畅画质${view.quality === 'auto' ? `，当前为「${view.effectiveLow ? '流畅' : '高画质'}」` : ''}。${view.isDesktop ? '高刷桌面与 Steam Deck 推荐使用高画质或自动。' : '低配设备建议选流畅。'}
+      </div>
+    </section>
+
+    ${displaySection}
+
+    <section class="settings-section">
+      <div class="settings-label">声音与震动</div>
+      <label class="settings-slider">音乐 <input type="range" min="0" max="100" step="5" id="settings-bgm" value="${Math.round(view.bgmVolume * 100)}" /></label>
+      <label class="settings-slider">音效 <input type="range" min="0" max="100" step="5" id="settings-sfx" value="${Math.round(view.sfxVolume * 100)}" /></label>
+      <div class="settings-toggle-grid">
+        <button class="audio-toggle-btn ${view.audioMode === 'synth' ? 'is-synth' : ''}" id="settings-audio-mode" type="button">
+          ${view.audioMode === 'flow' ? '🎵 录制原声（点此切合成）' : '🎹 合成音轨（点此切原声）'}
+        </button>
+        <button class="audio-toggle-btn" id="settings-haptics" type="button">
+          ${view.haptics ? '📳 震动反馈：开' : '📴 震动反馈：关'}
+        </button>
+      </div>
+    </section>
   `;
 
-  container.querySelector('#settings-close')?.addEventListener('click', handlers.onClose);
-  container.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const q = btn.dataset.quality as QualitySetting;
-      handlers.onQuality(q);
+  const savesTabHtml = view.allowSaveTransfer
+    ? `
+      ${saveSlotsSection}
+      <section class="settings-section">
+        <div class="settings-label">存档转移 / 备份</div>
+        <div class="settings-hint">
+          ${esc(view.saveLocationHint ?? (view.isDesktop ? '存档保存在本机游戏数据目录。如需跨设备迁移，可生成并复制存档码备份。' : '存档保存在本浏览器里。更换设备或清理缓存前，先复制存档码保存好，到新设备粘贴导入即可。'))}
+          ${view.storagePersisted === false && !view.isDesktop ? '<br/><span style="color:#ffb86b">提示：本浏览器可能会在长期不玩时清理存档，建议定期备份存档码。</span>' : ''}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="bronze-btn" id="settings-export" type="button">生成存档码</button>
+          <button class="iron-btn" id="settings-copy" type="button" disabled>复制</button>
+          ${view.canOpenSavesFolder && handlers.onOpenSavesFolder && (!view.saveSlots || view.saveSlots.length === 0) ? '<button class="iron-btn" id="settings-open-saves-dir" type="button">📂 打开存档文件夹</button>' : ''}
+        </div>
+        <textarea class="code-input" id="settings-export-box" rows="2" readonly placeholder="点「生成存档码」后会出现在这里"></textarea>
+        <textarea class="code-input" id="settings-import-box" rows="2" placeholder="在这里粘贴其他设备的存档码"></textarea>
+        <button class="iron-btn" id="settings-import" type="button">导入存档码（会覆盖当前进度）</button>
+      </section>
+    `
+    : `
+      <section class="settings-section">
+        <div class="settings-label">存档管理</div>
+        <div class="settings-hint">当前正在深渊探索中，进度已自动保存。返回标题界面或破晓营地后，即可切换 3 个独立存档位或导入/导出存档码。</div>
+        ${view.canOpenSavesFolder && handlers.onOpenSavesFolder ? '<button class="iron-btn" id="settings-open-saves-dir" type="button" style="align-self:flex-start">📂 打开本地存档文件夹</button>' : ''}
+      </section>
+    `;
+
+  const tabDefs: Array<{ id: SettingsTabId; label: string; body: string }> = [
+    { id: 'av', label: '🖥️ 画面与声音', body: avTabHtml },
+    {
+      id: 'a11y',
+      label: '✨ 手感与无障碍',
+      body: a11ySection || '<section class="settings-section"><div class="settings-hint">当前环境使用默认手感配置。</div></section>',
+    },
+    {
+      id: 'controls',
+      label: '🎮 键位与手柄',
+      body: keybindSection || '<section class="settings-section"><div class="settings-hint">当前环境使用默认键位配置。</div></section>',
+    },
+    { id: 'saves', label: '💾 存档管理', body: savesTabHtml },
+  ];
+
+  const renderTabContent = (): void => {
+    clearActiveRebind();
+    const activeDef = tabDefs.find((t) => t.id === activeSettingsTab) ?? tabDefs[0];
+    container.innerHTML = `
+      <div class="modal-overlay" data-modal="settings">
+        <div class="gothic-panel settings-panel">
+          <div class="settings-head">
+            <div style="display:flex;align-items:center;gap:10px;font-size:20px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">
+              <span>⚙️ 系统设置</span>
+              <span class="badge-pill" style="font-size:12px;font-weight:700">v${esc(APP_VERSION)}</span>
+            </div>
+            <button class="iron-btn" id="settings-close" type="button" data-back="1">关闭</button>
+          </div>
+
+          <div class="hub-nav settings-tabs" role="tablist">
+            ${tabDefs
+              .map(
+                (t) =>
+                  `<button class="hub-tab-btn ${t.id === activeDef.id ? 'active' : ''}" data-settings-tab="${t.id}" type="button" role="tab">${t.label}</button>`,
+              )
+              .join('')}
+          </div>
+
+          <div class="settings-tab-body">
+            ${activeDef.body}
+          </div>
+        </div>
+      </div>
+    `;
+
+    container.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.dataset.settingsTab as SettingsTabId;
+        if (nextTab && nextTab !== activeSettingsTab) {
+          activeSettingsTab = nextTab;
+          renderTabContent();
+        }
+      });
     });
-  });
 
-  const bgm = container.querySelector<HTMLInputElement>('#settings-bgm');
-  const sfx = container.querySelector<HTMLInputElement>('#settings-sfx');
-  const pushVolumes = () => {
-    handlers.onVolumes(Number(bgm?.value ?? 0) / 100, Number(sfx?.value ?? 0) / 100);
+    wireCurrentTab();
   };
-  bgm?.addEventListener('input', pushVolumes);
-  sfx?.addEventListener('input', pushVolumes);
-  container.querySelector('#settings-audio-mode')?.addEventListener('click', handlers.onToggleAudioMode);
-  container.querySelector('#settings-haptics')?.addEventListener('click', handlers.onToggleHaptics);
-  const onToggleFullscreen = handlers.onToggleFullscreen;
-  if (onToggleFullscreen) container.querySelector('#settings-fullscreen')?.addEventListener('click', onToggleFullscreen);
 
-  const exportBox = container.querySelector<HTMLTextAreaElement>('#settings-export-box');
-  const copyBtn = container.querySelector<HTMLButtonElement>('#settings-copy');
-  container.querySelector('#settings-export')?.addEventListener('click', () => {
-    if (!exportBox) return;
-    exportBox.value = handlers.onExportSave();
-    exportBox.focus();
-    exportBox.select();
-    if (copyBtn) copyBtn.disabled = false;
-  });
-  copyBtn?.addEventListener('click', () => {
-    if (!exportBox?.value) return;
-    const done = () => {
-      copyBtn.textContent = '已复制 ✓';
+  const wireCurrentTab = (): void => {
+    container.querySelector('#settings-close')?.addEventListener('click', () => {
+      clearActiveRebind();
+      handlers.onClose();
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const q = btn.dataset.quality as QualitySetting;
+        handlers.onQuality(q);
+      });
+    });
+
+    if (handlers.onWindowMode) {
+      const onWindowMode = handlers.onWindowMode;
+      container.querySelectorAll<HTMLButtonElement>('[data-window-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.dataset.windowMode as WindowMode;
+          if (mode) onWindowMode(mode);
+        });
+      });
+    }
+
+    if (handlers.onUpdateAccessibility && a11y) {
+      const onUpdateA11y = handlers.onUpdateAccessibility;
+      container.querySelectorAll<HTMLButtonElement>('[data-a11y-num]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.a11yNum as 'screenShake' | 'hitstop' | 'gamepadRumble';
+          const val = Number(btn.dataset.val) as IntensityLevel;
+          if (key) onUpdateA11y({ [key]: val });
+        });
+      });
+      container.querySelectorAll<HTMLButtonElement>('[data-a11y-hud]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = Number(btn.dataset.a11yHud) as HudScaleLevel;
+          onUpdateA11y({ hudScale: val });
+        });
+      });
+      container.querySelectorAll<HTMLButtonElement>('[data-a11y-glyph]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = btn.dataset.a11yGlyph as GamepadGlyphPref;
+          if (val) onUpdateA11y({ gamepadGlyph: val });
+        });
+      });
+      container.querySelectorAll<HTMLButtonElement>('[data-a11y-bool]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.a11yBool as 'showDamageNumbers' | 'reduceFlash';
+          if (key === 'showDamageNumbers') onUpdateA11y({ showDamageNumbers: !a11y.showDamageNumbers });
+          else if (key === 'reduceFlash') onUpdateA11y({ reduceFlash: !a11y.reduceFlash });
+        });
+      });
+    }
+
+    if (handlers.onRebindKey) {
+      const onRebindKey = handlers.onRebindKey;
+      container.querySelectorAll<HTMLButtonElement>('[data-rebind-action]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const action = btn.dataset.rebindAction as ActionId;
+          if (!action || !ACTION_META[action]?.rebindable) return;
+          clearActiveRebind();
+          const prevText = btn.textContent ?? '';
+          btn.classList.add('is-listening');
+          btn.textContent = '请按键…';
+
+          const onKey = (ev: KeyboardEvent): void => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            ev.stopImmediatePropagation();
+            clearActiveRebind();
+            if (ev.code === 'Escape') {
+              btn.textContent = prevText;
+              return;
+            }
+            onRebindKey(action, ev.code);
+          };
+          const cleanup = () => {
+            btn.classList.remove('is-listening');
+            window.removeEventListener('keydown', onKey, true);
+          };
+          activeRebindCleanup = cleanup;
+          window.addEventListener('keydown', onKey, true);
+        });
+      });
+    }
+
+    if (handlers.onResetBindings) {
+      container.querySelector('#settings-reset-keys')?.addEventListener('click', () => {
+        clearActiveRebind();
+        handlers.onResetBindings?.();
+      });
+    }
+
+    if (handlers.onSwitchSlot) {
+      const onSwitchSlot = handlers.onSwitchSlot;
+      container.querySelectorAll<HTMLButtonElement>('[data-slot-switch]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const slot = Number(btn.dataset.slotSwitch) as SaveSlotId;
+          if (slot === 1 || slot === 2 || slot === 3) onSwitchSlot(slot);
+        });
+      });
+    }
+
+    if (handlers.onDeleteSlot) {
+      const onDeleteSlot = handlers.onDeleteSlot;
+      container.querySelectorAll<HTMLButtonElement>('[data-slot-delete]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const slot = Number(btn.dataset.slotDelete) as SaveSlotId;
+          if (slot !== 1 && slot !== 2 && slot !== 3) return;
+          if (btn.dataset.armed !== '1') {
+            btn.dataset.armed = '1';
+            btn.textContent = '确认清空?';
+            return;
+          }
+          onDeleteSlot(slot);
+        });
+      });
+    }
+
+    if (handlers.onOpenSavesFolder) {
+      container.querySelector('#settings-open-saves-dir')?.addEventListener('click', handlers.onOpenSavesFolder);
+    }
+
+    const bgm = container.querySelector<HTMLInputElement>('#settings-bgm');
+    const sfx = container.querySelector<HTMLInputElement>('#settings-sfx');
+    const pushVolumes = () => {
+      handlers.onVolumes(Number(bgm?.value ?? 0) / 100, Number(sfx?.value ?? 0) / 100);
     };
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(exportBox.value).then(done, () => {
+    bgm?.addEventListener('input', pushVolumes);
+    sfx?.addEventListener('input', pushVolumes);
+    container.querySelector('#settings-audio-mode')?.addEventListener('click', handlers.onToggleAudioMode);
+    container.querySelector('#settings-haptics')?.addEventListener('click', handlers.onToggleHaptics);
+    const onToggleFullscreen = handlers.onToggleFullscreen;
+    if (onToggleFullscreen) container.querySelector('#settings-fullscreen')?.addEventListener('click', onToggleFullscreen);
+
+    const exportBox = container.querySelector<HTMLTextAreaElement>('#settings-export-box');
+    const copyBtn = container.querySelector<HTMLButtonElement>('#settings-copy');
+    container.querySelector('#settings-export')?.addEventListener('click', () => {
+      if (!exportBox) return;
+      exportBox.value = handlers.onExportSave();
+      exportBox.focus();
+      exportBox.select();
+      if (copyBtn) copyBtn.disabled = false;
+    });
+    copyBtn?.addEventListener('click', () => {
+      if (!exportBox?.value) return;
+      const done = () => {
+        copyBtn.textContent = '已复制 ✓';
+      };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(exportBox.value).then(done, () => {
+          exportBox.select();
+          document.execCommand?.('copy');
+          done();
+        });
+      } else {
         exportBox.select();
         document.execCommand?.('copy');
         done();
-      });
-    } else {
-      exportBox.select();
-      document.execCommand?.('copy');
-      done();
-    }
-  });
-  container.querySelector('#settings-import')?.addEventListener('click', () => {
-    const box = container.querySelector<HTMLTextAreaElement>('#settings-import-box');
-    const code = box?.value.trim() ?? '';
-    if (code) handlers.onImportSave(code);
-  });
+      }
+    });
+    container.querySelector('#settings-import')?.addEventListener('click', () => {
+      const box = container.querySelector<HTMLTextAreaElement>('#settings-import-box');
+      const code = box?.value.trim() ?? '';
+      if (code) handlers.onImportSave(code);
+    });
+  };
+
+  renderTabContent();
 }
 
 export interface PauseHandlers {

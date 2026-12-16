@@ -1,29 +1,34 @@
 /**
- * Service seams between the game and anything that could later live on a server.
+ * Service seams between the game and anything that lives in Steamworks or a future online server.
  *
- * The single-player build wires the local implementations in local-services.ts. An online
- * build only has to provide other implementations of these interfaces (e.g. talking to an
- * HTTP API) and pass them to `createGameServices`; game code calls the interfaces and does
- * not care which one it gets. See docs/CLIENTS.md for the plan.
+ * - Single-player web/mobile: `createLocalServices()` in `local-services.ts`
+ * - Steam commercial desktop: `createSteamServices()` / `createGameServices()` in `steam-services.ts`
+ * - Future online / co-op: implement these exact interfaces against `online-protocol.ts`
  */
-import type { ClassId, SaveData } from '../types.ts';
+import type { ClassId, SaveData, SceneId } from '../types.ts';
 import type { RedeemOutcome } from '../monetization/redeem-service.ts';
 
-export type ServiceMode = 'offline' | 'online';
+export type ServiceMode = 'offline' | 'steam' | 'online';
+export type AccountProviderKind = 'local' | 'steam' | 'online';
 
 export interface PlayerProfile {
-  /** Stable random id created on first launch. An online build links it to an account. */
+  /** Stable random id created on first launch. Steam/online builds link it to an external id. */
   playerId: string;
   displayName: string;
-  /** `guest` = local only; `account` = signed in to an online account */
+  /** `guest` = local only; `account` = backed by Steam or an online account */
   kind: 'guest' | 'account';
   createdAt: string;
+  provider?: AccountProviderKind;
+  /** External platform account id (e.g. SteamID64 or backend user id). */
+  externalId?: string;
 }
 
 export interface AccountService {
   readonly mode: ServiceMode;
   getProfile(): PlayerProfile;
   setDisplayName(name: string): PlayerProfile;
+  /** Optional async hydrate for Steam persona / online session refresh. */
+  refreshProfile?(): Promise<PlayerProfile>;
 }
 
 export type BoardId =
@@ -46,6 +51,8 @@ export interface ScoreSubmission {
   value: number;
   classId?: ClassId;
   date: string;
+  /** Optional deterministic run digest for online leaderboard verification. */
+  runDigest?: string;
 }
 
 export interface LeaderboardService {
@@ -55,18 +62,71 @@ export interface LeaderboardService {
   top(board: BoardId, limit?: number): Promise<ScoreEntry[]>;
 }
 
-export type SyncResult = { ok: true; at: string } | { ok: false; reason: 'offline' | 'conflict' | 'error'; message: string };
+export interface CloudSaveEnvelope {
+  revision: number;
+  updatedAt: string;
+  deviceId: string;
+  checksum: string;
+  save: SaveData;
+}
+
+export interface SaveConflict {
+  local: CloudSaveEnvelope;
+  remote: CloudSaveEnvelope;
+}
+
+export type ConflictResolution = 'keep_local' | 'keep_remote' | 'merge_progress';
+
+export type SyncResult =
+  | { ok: true; at: string; revision?: number }
+  | {
+      ok: false;
+      reason: 'offline' | 'conflict' | 'error';
+      message: string;
+      conflict?: SaveConflict;
+    };
 
 export interface SaveSyncService {
-  /** False in the single-player build: the UI hides cloud-save actions. */
+  /** False in pure offline builds; true when Steam Auto-Cloud or online cloud save is live. */
   readonly available: boolean;
+  /** Human-readable provider badge (`local`, `steam_auto_cloud`, `online_cloud`). */
+  readonly providerLabel?: string;
   push(save: SaveData): Promise<SyncResult>;
   pull(): Promise<SaveData | null>;
+  pullEnvelope?(): Promise<CloudSaveEnvelope | null>;
+  resolveConflict?(conflict: SaveConflict, strategy: ConflictResolution): Promise<SaveData>;
+}
+
+export interface AchievementSyncService {
+  readonly available: boolean;
+  unlock(achievementId: string): Promise<boolean>;
+  syncAll(unlockedIds: readonly string[]): Promise<number>;
+}
+
+export interface PresenceState {
+  scene: SceneId;
+  classId?: ClassId;
+  act?: number;
+  endlessDepth?: number;
+  detail?: string;
+}
+
+export interface PresenceService {
+  readonly available: boolean;
+  update(state: PresenceState): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export interface EntitlementService {
+  readonly source: AccountProviderKind;
+  owns(productId: string, save: SaveData): boolean;
+  /** Fetches platform-owned entitlements (e.g. Steam DLCs or server inventory) to merge into SaveData. */
+  syncExternalEntitlements(save: SaveData): Promise<string[]>;
 }
 
 export interface RedeemGateway {
   /** `offline` = signed codes checked on the device; `online` = server marks codes as used */
-  readonly mode: ServiceMode;
+  readonly mode: 'offline' | 'online';
   isEnabled(): boolean;
   redeem(save: SaveData, code: string): Promise<RedeemOutcome>;
 }
@@ -77,6 +137,9 @@ export interface GameServices {
   leaderboard: LeaderboardService;
   saveSync: SaveSyncService;
   redeem: RedeemGateway;
+  achievements: AchievementSyncService;
+  presence: PresenceService;
+  entitlements: EntitlementService;
 }
 
 export function boardOrder(board: BoardId): 'asc' | 'desc' {

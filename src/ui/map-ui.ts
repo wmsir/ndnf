@@ -1,7 +1,10 @@
 import { getDailyModifier } from '../systems/daily-modifiers.ts';
 import type {
   BoonCombatMods,
+  ClassAspectDef,
   ClassDef,
+  ElementTag,
+  EquipSlot,
   EquipmentItem,
   MapNode,
   MapNodeType,
@@ -12,6 +15,7 @@ import { RARITY_META, SET_META } from '../data/constants.ts';
 import { BOON_MAP, DUO_MAP } from '../data/boons.ts';
 import { getActNodesByLayer, getAvailableNodeIds } from '../systems/map.ts';
 import { assets } from '../render/assets.ts';
+import { recommendNextNode } from '../systems/stage-director.ts';
 import { renderElementalBondBar } from './boon-ui.ts';
 import {
   ICON_CRYSTAL,
@@ -19,6 +23,7 @@ import {
   ICON_HP_POT,
   ICON_REVIVE,
   ICON_SHOP,
+  ICON_VOID,
 } from './icons.ts';
 
 const NODE_STYLE: Record<
@@ -75,6 +80,23 @@ const ACT_NAMES: Record<number, string> = {
   3: '第三幕 · 虚空魔君圣殿',
 };
 
+const REWARD_FOCUS_META: Record<
+  ElementTag | 'relic',
+  { icon: string; label: string; color: string }
+> = {
+  blood: { icon: '🩸', label: '血系', color: '#ff5268' },
+  thunder: { icon: '⚡', label: '雷系', color: '#5ec8ff' },
+  frost: { icon: '❄️', label: '冰系', color: '#8ce9ff' },
+  void: { icon: ICON_VOID, label: '虚空', color: '#c27dff' },
+  relic: { icon: '⚔️', label: '遗物', color: '#ffd24c' },
+};
+
+function cleanIcon(icon: string): string {
+  const s = icon.replace(/❤️‍🔥|❤‍🔥/g, '🔥');
+  if (s === '🕳️' || s === '🕳') return ICON_VOID;
+  return esc(s);
+}
+
 function esc(s: string): string {
   return s
     .replace(/&/g, '&amp;')
@@ -107,11 +129,19 @@ export interface MapScreenState {
   covenantNames?: string[];
   covenantHeat?: number;
   shardsEarned?: number;
+  flowRating?: number;
+  /** Equipment UIDs auto-equipped during this run (for visual highlight). */
+  inRunEquippedUids?: Set<string>;
+  /** Active Weapon Core Aspect chosen for this run, if any. */
+  activeAspect?: ClassAspectDef | null;
 }
 
 export interface MapScreenHandlers {
   onSelectNode: (nodeId: string) => void;
   onToggleAudio: () => void;
+  onOpenSettings?: () => void;
+  onSaveToTitle?: () => void;
+  onRevertRunEquip?: (slot: EquipSlot) => void;
   onAbandonRun: () => void;
 }
 
@@ -169,33 +199,49 @@ export function mountMapScreen(
     }
   }
 
+  const hpRatio = state.hp / Math.max(1, state.maxHp);
+  const flowRating = state.flowRating ?? 0;
+  const recommendation = recommendNextNode(state.runMap, {
+    hpRatio,
+    potionsHp: state.potions.hp,
+    gold: state.gold,
+    flowRating,
+  });
+
   const nodesHtml = layers
     .flat()
     .map((node) => {
       const pos = positions.get(node.id)!;
       const meta = NODE_STYLE[node.type];
+      const focusMeta = node.rewardFocus ? REWARD_FOCUS_META[node.rewardFocus] : null;
       const reachable = availableIds.has(node.id);
+      const isRec = reachable && recommendation?.nodeId === node.id;
       const isCurrent = state.runMap.currentNodeId === node.id;
       const cls = [
         'map-node-btn',
         reachable ? 'reachable' : '',
+        isRec ? 'recommended' : '',
         node.cleared ? 'cleared' : '',
         node.type === 'boss' ? 'boss-node' : '',
+        focusMeta ? `focus-${node.rewardFocus}` : '',
       ]
         .filter(Boolean)
         .join(' ');
+      const focusTip = focusMeta ? ` · 构筑倾向：${focusMeta.label}` : '';
 
       return `
         <button
           class="${cls}"
           data-node-id="${node.id}"
-          title="${esc(meta.tag)}：${esc(meta.desc)}"
-          style="left:${pos.xPct}%;top:${pos.yPct}%;${reachable ? `border-color:${meta.color}` : ''}"
+          title="${esc(meta.tag)}：${esc(meta.desc)}${esc(focusTip)}"
+          style="left:${pos.xPct}%;top:${pos.yPct}%;${reachable ? `border-color:${focusMeta ? focusMeta.color : meta.color}` : ''}"
           ${reachable ? '' : 'disabled'}
           type="button"
         >
-          <span style="font-size:${node.type === 'boss' ? '26px' : '21px'};line-height:1">${meta.icon}</span>
-          <span style="font-size:10px;font-weight:700;color:${meta.color};white-space:nowrap">${esc(node.label)}</span>
+          <span class="map-node-icon" style="font-size:${node.type === 'boss' ? '24px' : '20px'};line-height:1">${meta.icon}</span>
+          <span class="map-node-label" style="color:${meta.color}">${esc(node.label)}</span>
+          ${focusMeta ? `<span class="map-focus-badge" style="border-color:${focusMeta.color};color:${focusMeta.color}">${focusMeta.icon}${focusMeta.label}</span>` : ''}
+          ${isRec ? `<span class="map-rec-badge">${esc(recommendation!.badge)}</span>` : ''}
           ${node.cleared ? '<span style="position:absolute;top:-6px;right:-6px;background:#52e088;color:#08120c;border-radius:999px;font-size:10px;font-weight:900;padding:1px 5px">✓</span>' : ''}
           ${isCurrent && !node.cleared ? '<span style="position:absolute;bottom:-7px;background:#ffb038;color:#140e07;border-radius:999px;font-size:9px;font-weight:900;padding:1px 5px">当前</span>' : ''}
         </button>
@@ -210,13 +256,13 @@ export function mountMapScreen(
           ...state.ownedDuoIds.map((id) => {
             const d = DUO_MAP[id];
             return d
-              ? `<div style="font-size:12px;color:#ffd35c;font-weight:700">${d.icon} [双神] ${esc(d.name)}</div>`
+              ? `<div style="font-size:12px;color:#ffd35c;font-weight:700">${cleanIcon(d.icon)} [双神] ${esc(d.name)}</div>`
               : '';
           }),
           ...state.ownedBoonIds.map((id) => {
             const b = BOON_MAP[id];
             return b
-              ? `<div style="font-size:12px;color:#ded6eb">${b.icon} ${esc(b.name)}</div>`
+              ? `<div style="font-size:12px;color:#ded6eb">${cleanIcon(b.icon)} ${esc(b.name)}</div>`
               : '';
           }),
         ].join('');
@@ -225,44 +271,74 @@ export function mountMapScreen(
     .map((item) => {
       const rMeta = RARITY_META[item.rarity];
       const setLabel = item.setId ? ` [${SET_META[item.setId].name}]` : '';
-      return `<div style="font-size:12px;color:${rMeta.color}">+${item.enhanceLevel} ${esc(item.name)}${esc(setLabel)}</div>`;
+      const isRunNew = state.inRunEquippedUids?.has(item.uid);
+      const revertBtn =
+        isRunNew && handlers.onRevertRunEquip
+          ? ` <button class="iron-btn" data-revert-slot="${item.slot}" type="button" style="padding:0 6px;font-size:10px;margin-left:4px" title="切回局外原装">↺换回</button>`
+          : '';
+      return `<div style="font-size:12px;color:${rMeta.color};display:flex;align-items:center;flex-wrap:wrap;gap:4px;"><span>+${item.enhanceLevel} ${esc(item.name)}${esc(setLabel)}</span>${isRunNew ? '<span class="badge-pill" style="font-size:9px;padding:0 5px;border-color:#52e088;color:#8effb5">本局穿戴</span>' : ''}${revertBtn}</div>`;
     })
     .join('');
+
+  const aspectHtml = state.activeAspect
+    ? `
+      <div class="map-aspect-card" style="border-color:${state.classDef.accent}">
+        <div style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:900;color:#ffe6ab;">
+          <span>${cleanIcon(state.activeAspect.icon)}</span>
+          <span>${esc(state.activeAspect.name)}</span>
+          <span class="badge-pill" style="font-size:9px;padding:0 5px;border-color:${state.classDef.accent};color:${state.classDef.accent}">${esc(state.activeAspect.tag)}</span>
+        </div>
+        <div style="font-size:11px;color:#d6cee3;line-height:1.45;margin-top:3px">${esc(state.activeAspect.desc)}</div>
+      </div>
+    `
+    : '';
+
+  const nextReachableSummary = Array.from(availableIds)
+    .map((id) => state.runMap.nodes[id])
+    .filter((n): n is MapNode => Boolean(n))
+    .map((n) => {
+      const f = n.rewardFocus ? `(${REWARD_FOCUS_META[n.rewardFocus].label})` : '';
+      return `${NODE_STYLE[n.type].icon} ${n.label}${f}`;
+    })
+    .join(' / ');
 
   container.innerHTML = `
     <div class="map-screen">
       <div class="gothic-panel map-header">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
           <span class="badge-pill" style="border-color:#ffd35c;color:#ffe6a1">
             ${esc(ACT_NAMES[viewAct] ?? `第 ${viewAct} 幕`)}
           </span>
-          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日挑战 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
-          ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周挑战 ${esc(state.runMap.weekKey)}</span>` : ''}
-          ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join('、'))}">📜 契约热度 🔥${state.covenantHeat}</span>` : ''}
-          ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 无尽深潜 层数 ${state.endlessDepth}</span>` : ''}
-          <span class="badge-pill" style="border-color:#ff9d3b;color:#ffd19c">收益倍率 ×${state.extractionMult.toFixed(1)}</span>
+          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill map-hide-mobile" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
+          ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周 ${esc(state.runMap.weekKey)}</span>` : ''}
+          ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join('、'))}">🔥${state.covenantHeat}</span>` : ''}
+          ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 无尽 ${state.endlessDepth}层</span>` : ''}
+          <span class="badge-pill" style="border-color:#ff9d3b;color:#ffd19c">×${state.extractionMult.toFixed(1)}</span>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0;">
           <span class="res-chip">❤️ ${Math.round(state.hp)}/${Math.round(state.maxHp)}</span>
-          <span class="res-chip">💧 ${Math.round(state.mp)}/${Math.round(state.maxMp)}</span>
+          <span class="res-chip map-hide-mobile">💧 ${Math.round(state.mp)}/${Math.round(state.maxMp)}</span>
           <span class="res-chip">${ICON_GOLD} ${state.gold}</span>
           <span class="res-chip">${ICON_CRYSTAL} +${state.crystalsEarned}</span>
-          <span class="res-chip">${ICON_REVIVE} 复活 ${state.reviveCoins}</span>
+          <span class="res-chip map-hide-mobile">${ICON_REVIVE} ${state.reviveCoins}</span>
+          <button class="iron-btn map-drawer-toggle" id="map-info-toggle" type="button">📊 战魂详情</button>
           <button class="audio-toggle-btn ${state.audioMode === 'synth' ? 'is-synth' : ''}" id="map-audio-btn" type="button">
             ${state.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
           </button>
+          ${handlers.onOpenSettings ? '<button class="iron-btn" id="map-settings-btn" type="button" title="打开设置">⚙️ 设置</button>' : ''}
+          ${handlers.onSaveToTitle ? '<button class="iron-btn" id="map-title-btn" type="button" title="自动保存进度并返回标题">🏠 保存回标题</button>' : ''}
           <button class="iron-btn" id="map-abandon-btn" type="button">放弃本局</button>
         </div>
       </div>
 
       <div class="map-main">
         <div class="gothic-panel map-board">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="map-board-head">
             <div>
-              <div style="font-size:17px;font-weight:900;color:#ffe4a6;font-family:var(--font-display)">深渊星图路线抉择</div>
-              <div style="font-size:12px;color:var(--text-secondary)">点击金色脉冲节点进入下一层战斗或奇遇事件</div>
+              <div class="map-board-title">深渊星图路线抉择</div>
+              <div class="map-board-sub">${recommendation ? `🎯 ${esc(recommendation.badge)}：${esc(recommendation.reason)}` : `点击金色脉冲节点直接进入关卡${nextReachableSummary ? ` · 可选：${esc(nextReachableSummary)}` : ''}`}</div>
             </div>
-            <div style="display:flex;gap:8px;font-size:11px;color:var(--text-secondary)">
+            <div class="map-legend">
               <span>⚔️ 战斗</span>
               <span style="color:#c27dff">🔮 深渊狂宴柱</span>
               <span style="color:#ff9d3b">🔥 篝火</span>
@@ -278,14 +354,26 @@ export function mountMapScreen(
           </div>
         </div>
 
-        <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:12px;">
-          <div style="display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
-            <img src="${esc(assets.getUrl(state.classDef.portrait) || `./assets/portraits/${state.classDef.portrait}.png`)}" alt="" style="${state.classDef.portraitFilter ? `filter:${esc(state.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" onerror="this.style.display='none'" />
-            <div>
-              <div style="font-size:16px;font-weight:800;color:#fff3d6">${esc(state.classDef.name)} · ${esc(state.classDef.title)}</div>
-              <div style="font-size:12px;color:var(--text-secondary)">药水 HP:${state.potions.hp} / MP:${state.potions.mp} · 重骰骰子:${state.rerollsLeft}</div>
+        <div class="gothic-panel panel-scroll map-side-panel" id="map-side-panel" style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <img src="${esc(assets.getUrl(state.classDef.portrait) || `./assets/portraits/${state.classDef.portrait}.png`)}" alt="" style="${state.classDef.portraitFilter ? `filter:${esc(state.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" onerror="this.style.display='none'" />
+              <div>
+                <div style="font-size:16px;font-weight:800;color:#fff3d6">${esc(state.classDef.name)} · ${esc(state.classDef.title)}</div>
+                <div style="font-size:12px;color:var(--text-secondary)">药水 HP:${state.potions.hp} / MP:${state.potions.mp} · 重骰:${state.rerollsLeft}</div>
+              </div>
             </div>
+            <button class="iron-btn map-drawer-close" id="map-drawer-close" type="button">关闭</button>
           </div>
+
+          ${
+            aspectHtml
+              ? `<div>
+                  <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">⚒️ 武器核心蜕变</div>
+                  ${aspectHtml}
+                </div>`
+              : ''
+          }
 
           <div>
             <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">元素羁绊共鸣</div>
@@ -326,7 +414,29 @@ export function mountMapScreen(
   });
 
   container.querySelector('#map-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
+  if (handlers.onOpenSettings) {
+    container.querySelector('#map-settings-btn')?.addEventListener('click', handlers.onOpenSettings);
+  }
+  if (handlers.onSaveToTitle) {
+    container.querySelector('#map-title-btn')?.addEventListener('click', handlers.onSaveToTitle);
+  }
   container.querySelector('#map-abandon-btn')?.addEventListener('click', handlers.onAbandonRun);
+  if (handlers.onRevertRunEquip) {
+    const onRevert = handlers.onRevertRunEquip;
+    container.querySelectorAll<HTMLButtonElement>('[data-revert-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = btn.dataset.revertSlot as EquipSlot;
+        if (slot) onRevert(slot);
+      });
+    });
+  }
+  const drawer = container.querySelector<HTMLElement>('#map-side-panel');
+  container.querySelector('#map-info-toggle')?.addEventListener('click', () => {
+    drawer?.classList.toggle('is-open');
+  });
+  container.querySelector('#map-drawer-close')?.addEventListener('click', () => {
+    drawer?.classList.remove('is-open');
+  });
 }
 
 export function mountCampfireModal(
@@ -428,6 +538,8 @@ export function mountGoblinShopModal(
   opts: {
     gold: number;
     listings: ShopListing[];
+    /** Optional badge resolver for equipment upgrade preview (e.g. "⬆️ 购入即穿戴 +22 ATK"). */
+    getUpgradeBadge?: (item: EquipmentItem) => string | null;
     onBuy: (listingId: string) => void;
     onLeave: () => void;
   },
@@ -436,10 +548,14 @@ export function mountGoblinShopModal(
     .map((item) => {
       const affordable = opts.gold >= item.goldCost && !item.purchased;
       const borderColor = item.item ? RARITY_META[item.item.rarity].color : '#8e6c38';
+      const upgradeNote = item.item && !item.purchased ? opts.getUpgradeBadge?.(item.item) : null;
       return `
         <div class="equip-item-card" style="border-color:${borderColor};display:flex;flex-direction:row;justify-content:space-between;align-items:center;gap:12px;">
           <div style="flex:1">
-            <div style="font-size:14px;font-weight:800;color:#ffe8b8">${esc(item.title)}</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:14px;font-weight:800;color:#ffe8b8">${esc(item.title)}</span>
+              ${upgradeNote ? `<span class="badge-pill" style="font-size:10px;padding:1px 7px;border-color:#52e088;color:#8effb5;background:rgba(16,54,32,0.85)">${esc(upgradeNote)}</span>` : ''}
+            </div>
             <div style="font-size:12px;color:var(--text-secondary);margin-top:3px">${esc(item.desc)}</div>
           </div>
           <button class="bronze-btn ${affordable ? 'primary' : ''}" data-buy-id="${item.id}" ${affordable ? '' : 'disabled'} type="button">

@@ -1,6 +1,9 @@
 // Tests for the app (Android / iOS / desktop) platform layer and the offline service layer.
 // Run: node --experimental-strip-types scripts/test-platform.mjs
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   MemoryStorage,
@@ -281,6 +284,43 @@ async function testLocalServices() {
   console.log('ok local services');
 }
 
+function testAndroidReleasePipelineConfig() {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.ok(pkg.scripts['android:keystore'], 'package.json defines android:keystore');
+  assert.ok(pkg.scripts['android:release'], 'package.json defines android:release');
+  assert.ok(pkg.scripts['android:all'], 'package.json defines android:all');
+
+  const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle'), 'utf8');
+  assert.ok(gradle.includes('ANDROID_KEYSTORE_PATH'), 'build.gradle supports CI env signing');
+  assert.ok(gradle.includes('debuggable false'), 'release buildType enforces debuggable false');
+  assert.ok(gradle.includes('minifyEnabled true'), 'release buildType enables R8 minification');
+
+  const androidGitignore = fs.readFileSync(path.join(root, 'android/.gitignore'), 'utf8');
+  assert.ok(androidGitignore.includes('keystore.properties'), 'android/.gitignore protects keystore.properties');
+  assert.ok(androidGitignore.includes('*.p12'), 'android/.gitignore protects .p12 keystores');
+
+  const proguard = fs.readFileSync(path.join(root, 'android/app/proguard-rules.pro'), 'utf8');
+  assert.ok(proguard.includes('com.getcapacitor'), 'proguard keeps Capacitor runtime');
+  assert.ok(proguard.includes('cn.fwpt.abyss'), 'proguard keeps MainActivity package');
+
+  const workflow = fs.readFileSync(path.join(root, '.github/workflows/clients.yml'), 'utf8');
+  assert.ok(workflow.includes('assembleRelease bundleRelease'), 'CI workflow builds non-debug APK & AAB');
+  assert.ok(workflow.includes('apksigner'), 'CI workflow verifies signed release APK');
+
+  // Version & installer label consistency across web, desktop, Android and iOS
+  const lockPkg = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  assert.equal(lockPkg.version, pkg.version, 'package-lock.json version matches package.json');
+  assert.ok(gradle.includes('install_app_label'), 'Android build.gradle embeds visible version label for installer');
+  const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+  assert.ok(manifest.includes('@string/install_app_label'), 'AndroidManifest uses versioned installer label');
+  const pbx = fs.readFileSync(path.join(root, 'ios/App/App.xcodeproj/project.pbxproj'), 'utf8');
+  assert.ok(pbx.includes(`MARKETING_VERSION = ${pkg.version};`), 'iOS MARKETING_VERSION matches package.json');
+  assert.ok(pkg.build?.nsis?.uninstallDisplayName?.includes('${version}'), 'Windows NSIS uninstallDisplayName includes version');
+  assert.ok(pkg.build?.dmg?.title?.includes('${version}'), 'macOS DMG title includes version');
+  console.log('ok android release pipeline & version consistency config');
+}
+
 testEnvelope();
 await testMirrorWrites();
 await testHydrate();
@@ -289,4 +329,5 @@ testBackNavigation();
 testRuntime();
 testPlatformHelpers();
 await testLocalServices();
+testAndroidReleasePipelineConfig();
 console.log('platform tests passed');

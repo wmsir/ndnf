@@ -10,6 +10,11 @@ Thumbs.db
 
 # Redeem-code signing key and issued-code ledger: never commit
 keys/
+*.jks
+*.keystore
+*.p12
+*.pfx
+android/keystore.properties
 
 # app builds
 release/

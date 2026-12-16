@@ -19,6 +19,7 @@ import {
 import { ELITE_AFFIXES } from '../systems/elite-affixes.ts';
 import { formatSeconds } from '../systems/challenge.ts';
 import type { EliteAffixId } from '../types.ts';
+import type { ScoreEntry } from '../services/types.ts';
 
 export const ICON_SHARD = '🔷';
 
@@ -34,7 +35,11 @@ function pct(x: number): string {
 // 深渊契约 tab: sign covenants + weekly seed board
 // ----------------------------------------------------------------------------
 
-export function renderCovenantTab(save: SaveData, isWeeklySelected: boolean): string {
+export function renderCovenantTab(
+  save: SaveData,
+  isWeeklySelected: boolean,
+  weeklyEntries?: ScoreEntry[] | null,
+): string {
   const camp = computeCampBonuses(save.camp);
   const selected = new Set(save.covenant.selected);
   const eff = computeCovenantEffect(save.covenant.selected, camp.covenantRewardPct);
@@ -51,7 +56,14 @@ export function renderCovenantTab(save: SaveData, isWeeklySelected: boolean): st
 
   const week = getIsoWeekKey();
   const wCov = weeklyCovenants(week);
-  const board = save.weekly.records[week] ?? [];
+  const board =
+    weeklyEntries && weeklyEntries.length > 0
+      ? weeklyEntries.map((e) => ({
+          seconds: e.value,
+          classId: e.classId ?? ('berserker' as const),
+          date: e.date,
+        }))
+      : (save.weekly.records[week] ?? []);
   const boardRows = board.length
     ? board
         .map(

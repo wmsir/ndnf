@@ -34,6 +34,15 @@ import {
   rollBoonDraft,
 } from '../src/systems/boon-engine.ts';
 import {
+  composeWaveSpawns,
+  computeCombatHint,
+  computeCombatNavigation,
+  computeDirectorState,
+  getActDifficultyCurve,
+  recommendNextNode,
+  updateRunFlowRating,
+} from '../src/systems/stage-director.ts';
+import {
   attemptForge,
   generateShopInventory,
   getForgePreview,
@@ -337,8 +346,198 @@ function runTests() {
   const afterReset = loadSave(mockStorage);
   assert.equal(afterReset.stats.totalKills, 0);
 
+  // 8. Stage Director, Wave Composer, Route Advisor & Combat Coach
+  const lowHpDir = computeDirectorState({
+    act: 1,
+    layer: 1,
+    waveIndex: 2,
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    hpRatio: 0.25,
+    potionsHp: 0,
+    waveDamageTakenPct: 0.45,
+    runFlowRating: -0.2,
+  });
+  assert.equal(lowHpDir.label, '护航减压');
+  assert.equal(lowHpDir.maxAttackTokens, 1);
+  assert.ok(lowHpDir.hpMult >= 0.84 && lowHpDir.hpMult < 1.0);
+  assert.ok(lowHpDir.atkMult >= 0.8 && lowHpDir.atkMult < 1.0);
+  assert.ok(lowHpDir.potionDropBonus >= 0.3);
+
+  const highDomDir = computeDirectorState({
+    act: 3,
+    layer: 3,
+    waveIndex: 3,
+    difficultyId: 'king',
+    roomMode: 'combat',
+    hpRatio: 0.92,
+    potionsHp: 3,
+    prevWaveSeconds: 6,
+    maxCombo: 35,
+    runFlowRating: 0.5,
+  });
+  assert.equal(highDomDir.label, '顺风施压');
+  assert.equal(highDomDir.maxAttackTokens, 3);
+  assert.ok(highDomDir.hpMult <= 1.22 && highDomDir.hpMult > 1.05);
+  assert.ok(highDomDir.atkMult <= 1.12);
+
+  const emaFlow = updateRunFlowRating(0, {
+    clearSeconds: 20,
+    targetSeconds: 42,
+    hpLeftRatio: 0.9,
+    maxCombo: 32,
+  });
+  assert.ok(emaFlow > 0 && emaFlow <= 1);
+
+  const act2BossCurve = getActDifficultyCurve(2, 5, 'boss', 'boss_abyss_lord');
+  const act3BossCurve = getActDifficultyCurve(3, 5, 'boss', 'boss_abyss_lord');
+  assert.ok(act3BossCurve.hpScale > act2BossCurve.hpScale, 'Act 3 boss scales higher than Act 2 Projection');
+
+  const waveSpawns = composeWaveSpawns({
+    act: 2,
+    wave: 2,
+    isEndless: false,
+    endlessDepth: 0,
+    playerX: 400,
+    flowRating: 0,
+    rng: createSeededRng(42),
+  });
+  assert.ok(waveSpawns.length >= 5, 'Wave 2 spawns at least 5 enemies');
+  assert.ok(
+    waveSpawns.filter((s) => s.enemyId === 'goblin_thrower').length <= 2,
+    'Wave caps goblin_thrower at <= 2',
+  );
+  assert.ok(
+    waveSpawns.every((s) => Math.abs(s.x - 400) >= 240),
+    'Wave spawns keep clearance from playerX',
+  );
+
+  const recMap = generateRunMap({ seed: 2026 });
+  const l0 = getAvailableNodeIds(recMap)[0];
+  let advMap = markNodeCleared(selectMapNode(recMap, l0));
+  const l1Ids = getAvailableNodeIds(advMap);
+  // Step into layer 2/3 to test campfire / shop / hell_pillar prioritization cleanly
+  const campParent = l1Ids.find((id) =>
+    advMap.nodes[id].nextIds.some((nid) => advMap.nodes[nid].type === 'shop'),
+  );
+  if (campParent) {
+    advMap = markNodeCleared(selectMapNode(advMap, campParent));
+    const shopRec = recommendNextNode(advMap, {
+      hpRatio: 0.85,
+      potionsHp: 3,
+      gold: 320,
+      flowRating: 0,
+    });
+    assert.ok(shopRec && shopRec.badge.includes('补强'));
+  }
+
+  const hintTelegraph = computeCombatHint({
+    touchLayout: true,
+    urgentTelegraph: true,
+    hpRatio: 0.2,
+    potionsHp: 2,
+    potionCooldown: 0,
+    awakeningCharge: 100,
+    awakeningOnCd: false,
+    roomMode: 'combat',
+    pillarAlive: false,
+    pillarActivated: false,
+    bossPhase: 1,
+    waveBannerTimer: 0,
+  });
+  assert.equal(hintTelegraph?.target, 'dash', 'Urgent telegraph has top hint priority');
+
+  const hintPot = computeCombatHint({
+    touchLayout: true,
+    urgentTelegraph: false,
+    hpRatio: 0.2,
+    potionsHp: 2,
+    potionCooldown: 0,
+    awakeningCharge: 100,
+    awakeningOnCd: false,
+    roomMode: 'combat',
+    pillarAlive: false,
+    pillarActivated: false,
+    bossPhase: 1,
+    waveBannerTimer: 0,
+  });
+  assert.equal(hintPot?.target, 'pot-hp', 'Low HP potion warning beats awakening hint');
+
+  // Navigation state checks
+  const navFight = computeCombatNavigation({
+    enemies: [
+      { x: 520, y: 520, hp: 100, state: 'idle' },
+      { x: 1620, y: 520, hp: 100, state: 'idle', isElite: true },
+    ],
+    cameraX: 0,
+    waveIndex: 1,
+    totalWaves: 3,
+    roomMode: 'combat',
+    nextWaveDelayTimer: -1,
+    clearDelayTimer: -1,
+    roomCleared: false,
+  });
+  assert.equal(navFight.phase, 'fight');
+  assert.equal(navFight.offscreenRight, 1);
+  assert.equal(navFight.rightBadge, '精英');
+  assert.equal(navFight.showGoBanner, false);
+
+  const navAdvance = computeCombatNavigation({
+    enemies: [{ x: 1580, y: 510, hp: 100, state: 'idle' }],
+    cameraX: 0,
+    waveIndex: 2,
+    totalWaves: 3,
+    roomMode: 'combat',
+    nextWaveDelayTimer: -1,
+    clearDelayTimer: -1,
+    roomCleared: false,
+  });
+  assert.equal(navAdvance.phase, 'advance');
+  assert.equal(navAdvance.showGoBanner, true);
+  assert.equal(navAdvance.goDirection, 'right');
+
+  const navWaveIncoming = computeCombatNavigation({
+    enemies: [],
+    cameraX: 0,
+    waveIndex: 1,
+    totalWaves: 3,
+    roomMode: 'combat',
+    nextWaveDelayTimer: 0.5,
+    clearDelayTimer: -1,
+    roomCleared: false,
+  });
+  assert.equal(navWaveIncoming.phase, 'wave_incoming');
+  assert.equal(navWaveIncoming.goDirection, 'right');
+
+  const navPillar = computeCombatNavigation({
+    enemies: [],
+    pillar: { x: 960, y: 520, hp: 900, activated: false, cleared: false },
+    cameraX: 0,
+    waveIndex: 1,
+    totalWaves: 2,
+    roomMode: 'hell_pillar',
+    nextWaveDelayTimer: -1,
+    clearDelayTimer: -1,
+    roomCleared: false,
+  });
+  assert.equal(navPillar.phase, 'pillar');
+  assert.equal(navPillar.showGoBanner, true);
+
+  const navCleared = computeCombatNavigation({
+    enemies: [],
+    cameraX: 640,
+    waveIndex: 3,
+    totalWaves: 3,
+    roomMode: 'combat',
+    nextWaveDelayTimer: -1,
+    clearDelayTimer: -1,
+    roomCleared: true,
+  });
+  assert.equal(navCleared.phase, 'cleared');
+  assert.equal(navCleared.showExitPortal, true);
+
   console.log(
-    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, 3-act map, +12 pity forge, ${ACHIEVEMENTS.length} achievements verified.`,
+    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, 3-act map, +12 pity forge, ${ACHIEVEMENTS.length} achievements, and stage director verified.`,
   );
 }
 

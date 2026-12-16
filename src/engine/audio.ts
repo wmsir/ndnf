@@ -300,6 +300,45 @@ export class AudioEngine {
         this.noiseBurst(now, 0.14, 1100, 0.14 * v);
         break;
       }
+      case 'hit_light': {
+        this.sweepTone(now, 'sine', 160, 62, 0.06, 0.14 * v);
+        this.sweepTone(now, 'triangle', 520, 150, 0.065, 0.14 * v);
+        this.noiseBurst(now, 0.048, 2200, 0.13 * v);
+        break;
+      }
+      case 'hit_heavy': {
+        this.sweepTone(now, 'sine', 135, 44, 0.11, 0.24 * v);
+        this.sweepTone(now, 'square', 225, 60, 0.11, 0.18 * v);
+        this.sweepTone(now + 0.012, 'triangle', 680, 210, 0.08, 0.11 * v);
+        this.noiseBurst(now, 0.09, 1050, 0.17 * v);
+        break;
+      }
+      case 'hit_crit': {
+        this.sweepTone(now, 'sine', 128, 38, 0.15, 0.28 * v);
+        this.sweepTone(now, 'sawtooth', 1020, 280, 0.12, 0.16 * v);
+        this.sweepTone(now + 0.015, 'triangle', 1560, 620, 0.11, 0.13 * v);
+        this.sweepTone(now, 'square', 250, 62, 0.14, 0.2 * v);
+        this.noiseBurst(now, 0.11, 3100, 0.19 * v);
+        break;
+      }
+      case 'combo_finisher': {
+        this.sweepTone(now, 'sine', 115, 34, 0.18, 0.3 * v);
+        this.sweepTone(now, 'sawtooth', 780, 145, 0.16, 0.22 * v);
+        this.sweepTone(now + 0.028, 'triangle', 1320, 440, 0.15, 0.17 * v);
+        this.noiseBurst(now, 0.15, 2600, 0.22 * v);
+        break;
+      }
+      case 'shield_block': {
+        this.sweepTone(now, 'triangle', 1680, 880, 0.13, 0.22 * v);
+        this.sweepTone(now + 0.01, 'sine', 2460, 1780, 0.16, 0.16 * v);
+        this.sweepTone(now, 'square', 420, 165, 0.09, 0.15 * v);
+        this.noiseBurst(now, 0.07, 4200, 0.16 * v);
+        break;
+      }
+      case 'skill_charge': {
+        this.sweepTone(now, 'sine', 320, 740, 0.14, 0.1 * v);
+        break;
+      }
       case 'impact_heavy': {
         this.sweepTone(now, 'square', 170, 48, 0.22, 0.24 * v);
         this.noiseBurst(now, 0.16, 480, 0.18 * v);
@@ -339,6 +378,37 @@ export class AudioEngine {
         notes.forEach((freq, idx) => {
           this.sweepTone(now + idx * 0.075, 'triangle', freq, freq * 1.01, 0.28, 0.16 * v);
         });
+        break;
+      }
+      case 'boon_pick': {
+        const chord = [523.25, 659.25, 783.99, 1046.5];
+        chord.forEach((freq, idx) => {
+          this.sweepTone(now + idx * 0.045, 'triangle', freq, freq * 1.015, 0.24, 0.15 * v);
+          this.sweepTone(now + idx * 0.045, 'sine', freq * 2, freq * 2.01, 0.18, 0.06 * v);
+        });
+        break;
+      }
+      case 'perfect_dodge': {
+        this.duck(0.28, 0.5);
+        this.sweepTone(now, 'sine', 1320, 2640, 0.16, 0.2 * v);
+        this.sweepTone(now + 0.025, 'triangle', 1975.5, 1318.5, 0.22, 0.18 * v);
+        this.sweepTone(now, 'sine', 190, 75, 0.14, 0.16 * v);
+        this.noiseBurst(now, 0.09, 3400, 0.12 * v);
+        break;
+      }
+      case 'stagger_break': {
+        this.duck(0.4, 0.45);
+        this.sweepTone(now, 'sine', 115, 34, 0.28, 0.3 * v);
+        this.sweepTone(now, 'sawtooth', 1520, 380, 0.22, 0.2 * v);
+        this.sweepTone(now + 0.04, 'triangle', 587.33, 880, 0.28, 0.18 * v);
+        this.noiseBurst(now, 0.18, 3200, 0.24 * v);
+        break;
+      }
+      case 'barrel_explode': {
+        this.sweepTone(now, 'sine', 135, 30, 0.3, 0.32 * v);
+        this.sweepTone(now, 'square', 220, 44, 0.24, 0.22 * v);
+        this.noiseBurst(now, 0.28, 680, 0.28 * v);
+        this.noiseBurst(now + 0.02, 0.14, 2400, 0.16 * v);
         break;
       }
       case 'coin_pickup':

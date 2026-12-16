@@ -1,0 +1,184 @@
+/**
+ * Steam-grade accessibility, comfort & visual feedback settings.
+ *
+ * Stored in its own persistent key (`ACCESSIBILITY_STORAGE_KEY`, mirrored to disk on desktop)
+ * so it integrates cleanly with `CombatWorld`, `renderer.ts`, `settings-ui.ts`, and `gamepad.ts`
+ * without altering the locked `SaveSettings` schema in `src/types.ts`.
+ */
+import type { StorageLike } from '../systems/meta-save.ts';
+
+export type IntensityLevel = 0 | 0.5 | 1;
+export type HudScaleLevel = 1 | 1.15 | 1.25;
+export type GamepadGlyphPref = 'auto' | 'xbox' | 'playstation' | 'steamdeck';
+
+export interface AccessibilityConfig {
+  /** Camera screen-shake multiplier: 0 = Off, 0.5 = Mild, 1 = Standard. */
+  screenShake: IntensityLevel;
+  /** Combat hitstop freeze multiplier: 0 = Off, 0.5 = Light, 1 = Standard. */
+  hitstop: IntensityLevel;
+  /** Show floating damage / crit numbers during combat. */
+  showDamageNumbers: boolean;
+  /** Photosensitivity mode: softens red damage flashes & bright full-screen blooms. */
+  reduceFlash: boolean;
+  /** Controller dual-rumble multiplier (Xbox / DualSense / Steam Deck). */
+  gamepadRumble: IntensityLevel;
+  /** UI / HUD readability scale (auto-defaults to 1.15 on Steam Deck 7" screens). */
+  hudScale: HudScaleLevel;
+  /** Button prompt icon set (`auto` detects Xbox / DualSense / Steam Deck from controller id). */
+  gamepadGlyph: GamepadGlyphPref;
+  /** Ask before exiting the desktop app from title/map. */
+  confirmBeforeQuit: boolean;
+}
+
+export interface AccessibilityWorldTarget {
+  hitstopScale?: number;
+  screenShakeScale?: number;
+  showDamageNumbers?: boolean;
+  reduceFlash?: boolean;
+}
+
+export const ACCESSIBILITY_STORAGE_KEY = 'abyss_covenant_v1:accessibility';
+
+export const DEFAULT_ACCESSIBILITY: Readonly<AccessibilityConfig> = Object.freeze({
+  screenShake: 1,
+  hitstop: 1,
+  showDamageNumbers: true,
+  reduceFlash: false,
+  gamepadRumble: 1,
+  hudScale: 1,
+  gamepadGlyph: 'auto',
+  confirmBeforeQuit: true,
+});
+
+function pickIntensity(v: unknown, fallback: IntensityLevel): IntensityLevel {
+  return v === 0 || v === 0.5 || v === 1 ? v : fallback;
+}
+
+function pickHudScale(v: unknown, fallback: HudScaleLevel): HudScaleLevel {
+  return v === 1 || v === 1.15 || v === 1.25 ? v : fallback;
+}
+
+function pickGlyphPref(v: unknown, fallback: GamepadGlyphPref): GamepadGlyphPref {
+  return v === 'auto' || v === 'xbox' || v === 'playstation' || v === 'steamdeck' ? v : fallback;
+}
+
+export function normalizeAccessibilityConfig(
+  raw: unknown,
+  opts?: { isSteamDeck?: boolean },
+): AccessibilityConfig {
+  const defaultScale: HudScaleLevel = opts?.isSteamDeck ? 1.15 : 1;
+  const src = raw && typeof raw === 'object' ? (raw as Partial<AccessibilityConfig>) : {};
+  return {
+    screenShake: pickIntensity(src.screenShake, DEFAULT_ACCESSIBILITY.screenShake),
+    hitstop: pickIntensity(src.hitstop, DEFAULT_ACCESSIBILITY.hitstop),
+    showDamageNumbers:
+      typeof src.showDamageNumbers === 'boolean'
+        ? src.showDamageNumbers
+        : DEFAULT_ACCESSIBILITY.showDamageNumbers,
+    reduceFlash:
+      typeof src.reduceFlash === 'boolean' ? src.reduceFlash : DEFAULT_ACCESSIBILITY.reduceFlash,
+    gamepadRumble: pickIntensity(src.gamepadRumble, DEFAULT_ACCESSIBILITY.gamepadRumble),
+    hudScale: pickHudScale(src.hudScale, defaultScale),
+    gamepadGlyph: pickGlyphPref(src.gamepadGlyph, DEFAULT_ACCESSIBILITY.gamepadGlyph),
+    confirmBeforeQuit:
+      typeof src.confirmBeforeQuit === 'boolean'
+        ? src.confirmBeforeQuit
+        : DEFAULT_ACCESSIBILITY.confirmBeforeQuit,
+  };
+}
+
+function resolveDefaultStorage(): StorageLike | null {
+  try {
+    return typeof globalThis !== 'undefined' && 'localStorage' in globalThis
+      ? (globalThis.localStorage ?? null)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export class AccessibilityStore {
+  private config: AccessibilityConfig = { ...DEFAULT_ACCESSIBILITY };
+  private storage: StorageLike | null = null;
+  private listeners = new Set<(cfg: AccessibilityConfig) => void>();
+
+  load(storage?: StorageLike | null, opts?: { isSteamDeck?: boolean }): AccessibilityConfig {
+    this.storage = storage === undefined ? resolveDefaultStorage() : storage;
+    try {
+      const raw = this.storage?.getItem(ACCESSIBILITY_STORAGE_KEY);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+      this.config = normalizeAccessibilityConfig(parsed, opts);
+    } catch {
+      this.config = normalizeAccessibilityConfig(null, opts);
+    }
+    this.applyToDocument();
+    return this.get();
+  }
+
+  get(): AccessibilityConfig {
+    return { ...this.config };
+  }
+
+  update(patch: Partial<AccessibilityConfig>): AccessibilityConfig {
+    this.config = normalizeAccessibilityConfig({ ...this.config, ...patch });
+    this.persist();
+    this.applyToDocument();
+    this.emit();
+    return this.get();
+  }
+
+  reset(opts?: { isSteamDeck?: boolean }): AccessibilityConfig {
+    this.config = normalizeAccessibilityConfig(null, opts);
+    this.persist();
+    this.applyToDocument();
+    this.emit();
+    return this.get();
+  }
+
+  /** Syncs CSS custom properties and data flags onto `document.documentElement` (no-op headless). */
+  applyToDocument(doc?: Document | null): void {
+    const targetDoc = doc === undefined ? (typeof document !== 'undefined' ? document : null) : doc;
+    const root = targetDoc?.documentElement;
+    if (!root) return;
+    root.style.setProperty('--hud-scale', String(this.config.hudScale));
+    root.dataset.reduceFlash = this.config.reduceFlash ? '1' : '0';
+    root.dataset.hudScale = String(this.config.hudScale);
+  }
+
+  /** Pushes all four combat/render accessibility switches onto a live `CombatWorld`. */
+  applyToWorld(world: AccessibilityWorldTarget | null | undefined): void {
+    if (!world) return;
+    world.screenShakeScale = this.config.screenShake;
+    world.hitstopScale = this.config.hitstop;
+    world.showDamageNumbers = this.config.showDamageNumbers;
+    world.reduceFlash = this.config.reduceFlash;
+  }
+
+  onChange(cb: (cfg: AccessibilityConfig) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  private persist(): void {
+    const store = this.storage ?? resolveDefaultStorage();
+    if (!store) return;
+    try {
+      store.setItem(ACCESSIBILITY_STORAGE_KEY, JSON.stringify(this.config));
+    } catch {
+      /* ignore quota errors */
+    }
+  }
+
+  private emit(): void {
+    const snap = this.get();
+    for (const cb of this.listeners) {
+      try {
+        cb(snap);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+export const accessibilityConfig = new AccessibilityStore();

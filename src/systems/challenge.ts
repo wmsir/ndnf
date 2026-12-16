@@ -28,6 +28,8 @@ export interface ChallengeStagePlan {
   seed?: number;
   /** Both bosses at once (Boss Rush finale) */
   bossPair?: boolean;
+  /** Optional stage-specific enemy HP multiplier (e.g. Time Trial zero-boon pacing) */
+  enemyHpMult?: number;
 }
 
 export interface ChallengeDef {
@@ -72,9 +74,9 @@ export const CHALLENGES: Record<ChallengeKind, ChallengeDef> = {
     icon: '⏱️',
     desc: '固定普通难度，三个固定布局的战斗房间连续计时，越快越好。按用时获得铜、银、金牌，每块奖牌首次达成额外奖励。',
     stages: [
-      { roomMode: 'combat', act: 1, layer: 2, bgKey: 'bg-forest', seed: 71001 },
-      { roomMode: 'combat', act: 2, layer: 2, bgKey: 'bg-ruins', seed: 71002 },
-      { roomMode: 'combat', act: 3, layer: 2, bgKey: 'bg-abyss', seed: 71003 },
+      { roomMode: 'combat', act: 1, layer: 2, bgKey: 'bg-forest', seed: 71001, enemyHpMult: 0.9 },
+      { roomMode: 'combat', act: 2, layer: 2, bgKey: 'bg-ruins', seed: 71002, enemyHpMult: 0.76 },
+      { roomMode: 'combat', act: 3, layer: 2, bgKey: 'bg-abyss', seed: 71003, enemyHpMult: 0.48 },
     ],
     healBetween: 0,
     boonBetween: false,
@@ -87,8 +89,8 @@ export type MedalId = 'bronze' | 'silver' | 'gold';
 
 /** Total-time thresholds in seconds (any clear earns bronze). */
 export const TRIAL_MEDALS: { id: MedalId; name: string; maxSeconds: number; crystals: number }[] = [
-  { id: 'gold', name: '金牌', maxSeconds: 105, crystals: 60 },
-  { id: 'silver', name: '银牌', maxSeconds: 150, crystals: 35 },
+  { id: 'gold', name: '金牌', maxSeconds: 125, crystals: 60 },
+  { id: 'silver', name: '银牌', maxSeconds: 165, crystals: 35 },
   { id: 'bronze', name: '铜牌', maxSeconds: Infinity, crystals: 20 },
 ];
 

@@ -11,8 +11,11 @@ const ORIGIN = `${SCHEME}://${HOST}`;
 /** Logical size the UI was designed for; bigger windows zoom in instead of leaving it small. */
 const DESIGN_W = 1600;
 const DESIGN_H = 900;
+const DEFAULT_STEAM_DECK_W = 1280;
+const DEFAULT_STEAM_DECK_H = 800;
 const MIN_W = 960;
 const MIN_H = 540;
+const WINDOW_MODES = Object.freeze(['windowed', 'borderless', 'fullscreen']);
 
 function zoomForSize(width, height) {
   if (!(width > 0) || !(height > 0)) return 1;
@@ -50,6 +53,21 @@ function isValidStorageKey(key) {
 function storageFileName(key) {
   if (!isValidStorageKey(key)) throw new Error('invalid storage key');
   return `${key.replace(/:/g, '__')}.json`;
+}
+
+function backupFileName(key) {
+  return `${storageFileName(key)}.bak`;
+}
+
+/** Transient Windows/OneDrive/Steam Cloud file-lock errors worth retrying on atomic rename. */
+function isRetryableFsError(err) {
+  const code = err && typeof err === 'object' ? err.code : '';
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'EMFILE';
+}
+
+function normalizeWindowMode(mode, fullscreenFallback = false) {
+  if (mode === 'windowed' || mode === 'borderless' || mode === 'fullscreen') return mode;
+  return fullscreenFallback ? 'fullscreen' : 'windowed';
 }
 
 /**
@@ -103,8 +121,8 @@ const CSP = [
   "img-src 'self' data: blob:",
   "media-src 'self' data: blob:",
   "font-src 'self' data:",
-  // https: only for the optional online redeem / payment APIs configured in .env
-  "connect-src 'self' https:",
+  // https: for optional online redeem/cloud APIs; wss: reserved for future co-op/online rooms
+  "connect-src 'self' https: wss:",
   "object-src 'none'",
   "base-uri 'self'",
   "frame-src 'none'",
@@ -116,14 +134,20 @@ module.exports = {
   ORIGIN,
   DESIGN_W,
   DESIGN_H,
+  DEFAULT_STEAM_DECK_W,
+  DEFAULT_STEAM_DECK_H,
   MIN_W,
   MIN_H,
+  WINDOW_MODES,
   CSP,
   zoomForSize,
   isAppUrl,
   isExternalAllowed,
   isValidStorageKey,
   storageFileName,
+  backupFileName,
+  isRetryableFsError,
+  normalizeWindowMode,
   resolveAppPath,
   sanitizeWindowState,
 };

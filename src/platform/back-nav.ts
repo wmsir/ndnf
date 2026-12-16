@@ -1,5 +1,5 @@
 /**
- * What the Android back button (and Esc outside combat on desktop) should do.
+ * What the Android back button, Desktop Esc, and Gamepad B should do.
  *
  * Dialogs mark the button that safely closes them with `data-back` (higher number wins when
  * several are visible, e.g. "再想想" inside the pause menu beats "继续战斗"). Dialogs without
@@ -21,12 +21,25 @@ export interface BackState {
   canExit: boolean;
 }
 
+export interface ExtendedBackState extends BackState {
+  /**
+   * When true (desktop/gamepad UX), backing out from the star map returns safely to the title
+   * screen (run progress is already auto-saved) instead of prompting to close the app.
+   */
+  preferTitleFromMap?: boolean;
+}
+
 export function decideBack(s: BackState): BackDecision {
   if (s.hasModal) return s.hasDismissTarget ? 'dismiss' : 'ignore';
   if (s.scene === 'combat') return s.paused ? 'ignore' : 'pause';
   if (s.scene === 'hub') return 'to-title';
   if (s.scene === 'title' || s.scene === 'map') return s.canExit ? 'exit-prompt' : 'ignore';
   return 'ignore';
+}
+
+export function decideBackExtended(s: ExtendedBackState): BackDecision {
+  if (!s.hasModal && s.scene === 'map' && s.preferTitleFromMap) return 'to-title';
+  return decideBack(s);
 }
 
 function isVisible(el: HTMLElement): boolean {

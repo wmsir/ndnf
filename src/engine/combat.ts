@@ -4,7 +4,7 @@ import {
 } from '../data/constants.ts';
 import { VAMPIRIC_HEAL_PCT, absorbWithShield } from '../systems/elite-affixes.ts';
 import { CLASSES, MOVES } from '../data/classes.ts';
-import { ENEMY_MOVES } from '../data/enemies.ts';
+import { ENEMY_MOVES, getEnemyDef } from '../data/enemies.ts';
 import type {
   Actor,
   BoonCombatMods,
@@ -22,6 +22,7 @@ import type {
 export interface CombatContext {
   actors: Actor[];
   mods: BoonCombatMods;
+  aspectId?: string | null;
   voidRifts: VoidRiftZone[];
   projectiles: ProjectileEntity[];
   rng: () => number;
@@ -54,6 +55,95 @@ export interface CombatContext {
   addShake: (duration: number) => void;
   addCombo: (hits: number, styleGain: number) => void;
   onActorKilled: (victim: Actor, killer: Actor) => void;
+  onStaggerBreak?: (victim: Actor) => void;
+  onChannelInterrupt?: (victim: Actor) => void;
+}
+
+/** Brief stagger-shred resistance window after recovering from Stagger Break (seconds). */
+const staggerResistTimers = new WeakMap<Actor, number>();
+/** Short internal cooldown per attacker for Chain Lightning procs to prevent multi-hit runaway. */
+const lightningIcdTimers = new WeakMap<Actor, number>();
+/** Internal cooldown for Frost Shatter CDR refresh so high-chill builds stay rhythmic. */
+const frostCdrIcdTimers = new WeakMap<Actor, number>();
+/** Rolling 0.45s lifesteal budget (<= 3.5% maxHp) so multi-target AoEs keep berserker low-HP tension. */
+const lifestealBudgets = new WeakMap<Actor, { timer: number; healed: number }>();
+/** Short ICD for Elementalist skill/finisher MP flow recovery. */
+const eleMpFlowIcds = new WeakMap<Actor, number>();
+
+export const GLOBAL_LIFESTEAL_CAP = 0.075;
+
+/**
+ * Reduces an elite/boss actor's toughness bar. When depleted, triggers a 3.2s
+ * Stagger Break (strips super armor, +50% incoming damage, launchable).
+ */
+export function applyToughnessDamage(
+  ctx: CombatContext,
+  target: Actor,
+  amount: number,
+): boolean {
+  if (
+    target.isPlayer ||
+    target.state === 'dead' ||
+    target.hp <= 0 ||
+    !target.toughnessMax ||
+    target.toughnessMax <= 0 ||
+    (target.staggerBreakTimer ?? 0) > 0 ||
+    amount <= 0
+  ) {
+    return false;
+  }
+
+  const resist = staggerResistTimers.get(target) ?? 0;
+  const effectiveShred = resist > 0 ? amount * 0.25 : amount;
+  const curr = target.toughness ?? target.toughnessMax;
+  const next = Math.max(0, curr - effectiveShred);
+  target.toughness = next;
+
+  if (next <= 0) {
+    target.toughness = 0;
+    target.staggerBreakTimer = 3.2;
+    target.superArmor = false;
+    target.superArmorTimer = 0;
+    target.moveId = null;
+    target.moveTimer = 0;
+    target.hitstunTimer = Math.max(target.hitstunTimer, 0.9);
+    target.state = 'hitstun';
+    target.vz = Math.max(target.vz, target.isBoss ? 145 : 220);
+
+    ctx.emitVfx({
+      kind: 'stagger_break',
+      x: target.x,
+      y: target.y,
+      z: target.z + target.height * 0.5,
+      radius: target.isBoss ? 170 : 120,
+      color: '#ffd84c',
+      duration: 0.52,
+    });
+    ctx.emitParticles(
+      target.x,
+      target.y,
+      target.z + target.height * 0.5,
+      '#ffd84c',
+      20,
+      290,
+      true,
+    );
+    ctx.playSfx('stagger_break');
+    ctx.addShake(0.22);
+    ctx.addCombo(1, 10);
+    ctx.emitText(
+      target.x,
+      target.y,
+      target.z + target.height + 30,
+      '破防虚弱! 伤害+50%',
+      '#ffd84c',
+      true,
+    );
+    ctx.onStaggerBreak?.(target);
+    return true;
+  }
+
+  return false;
 }
 
 export interface HitResult {
@@ -187,15 +277,28 @@ export function resolveAttackHit(
     if (mods.lowHpAtkPct > 0) {
       baseAtk *= 1 + missingHpRatio * mods.lowHpAtkPct;
     }
-    // Warden passive: shatter-ready strikes against frozen targets
-    if (attacker.classId === 'warden' && defender.freezeTimer > 0) {
-      baseAtk *= 1.3;
+    // Warden passive: bonus damage against Chilled (+15%) and Frozen (+30%) targets
+    if (attacker.classId === 'warden') {
+      if (defender.freezeTimer > 0) baseAtk *= 1.3;
+      else if (defender.chillTimer > 0) baseAtk *= 1.15;
     }
   }
 
   let dmgMult = overrideDmgMult ?? move.dmgMult;
   if (isPlayerAttack && (move.kind === 'skill' || move.kind === 'awakening')) {
     dmgMult *= 1 + mods.skillDmgPct;
+  }
+  if (isPlayerAttack && ctx.aspectId) {
+    if (ctx.aspectId === 'bsk_quake_aftershock' && move.id === 'bsk_skill1') {
+      dmgMult *= 1.25;
+    } else if (ctx.aspectId === 'bm_phantom_blades' && move.kind === 'normal') {
+      dmgMult *= 1.14;
+    } else if (
+      ctx.aspectId === 'bm_aerial_tempest' &&
+      (move.kind === 'air' || move.vfxKind === 'air_slam')
+    ) {
+      dmgMult *= 1.4;
+    }
   }
   if (isPlayerAttack && mods.elementDmgPct) {
     const el = getPlayerMoveElement(move.id);
@@ -210,11 +313,13 @@ export function resolveAttackHit(
     defender.juggleHits = jHits + 1;
   }
 
-  // Crit calculation
+  // Crit calculation & Perfect Dodge counter buff
+  const usedPerfectDodgeBuff =
+    isPlayerAttack && (attacker.perfectDodgeBuffTimer ?? 0) > 0;
   const effectiveCritRate = isPlayerAttack
     ? clamp(attacker.critRate + mods.critRateBonus, 0, 0.95)
     : clamp(attacker.critRate, 0, 0.5);
-  const isCrit = ctx.rng() < effectiveCritRate;
+  const isCrit = usedPerfectDodgeBuff || ctx.rng() < effectiveCritRate;
   const effectiveCritDmg = isPlayerAttack
     ? attacker.critDmg + mods.critDmgBonus
     : attacker.critDmg;
@@ -229,21 +334,43 @@ export function resolveAttackHit(
 
   let rawDmg = baseAtk * dmgMult * juggleScale * defMitigation;
   if (isCrit) rawDmg *= effectiveCritDmg;
+  if (usedPerfectDodgeBuff) {
+    rawDmg *= 1.45;
+    attacker.perfectDodgeBuffTimer = 0;
+  }
   if (isCounter) rawDmg *= 1 + (isPlayerAttack ? mods.counterBonus : 0.15);
   if (isBackAttack) rawDmg *= 1 + (isPlayerAttack ? mods.backAttackBonus : 0.15);
 
-  // Status damage amps
+  // Status & Stagger Break damage amps
   if (defender.shockTimer > 0 && isPlayerAttack) {
     rawDmg *= 1 + mods.shockDmgAmp;
   }
   if (defender.freezeTimer > 0 && isPlayerAttack) {
     rawDmg *= 1 + mods.bonusDmgVsFrozen;
   }
+  if ((defender.staggerBreakTimer ?? 0) > 0 && isPlayerAttack) {
+    rawDmg *= 1.5;
+  }
+
+  // Frontal shield armor (e.g. Shield Warden): reduced from front, bypassed by back-attack or stagger break
+  const defEnemy = !defender.isPlayer && defender.enemyId ? getEnemyDef(defender.enemyId) : null;
+  const frontalBlocked = Boolean(
+    isPlayerAttack &&
+      defEnemy?.frontArmorPct &&
+      !isBackAttack &&
+      (defender.staggerBreakTimer ?? 0) <= 0 &&
+      defender.freezeTimer <= 0,
+  );
+  if (frontalBlocked && defEnemy?.frontArmorPct) {
+    rawDmg *= 1 - clamp(defEnemy.frontArmorPct, 0, 0.75);
+  }
 
   // Player defensive reduction
   if (defender.isPlayer) {
     const classReduction = defender.classId === 'warden' ? 0.12 : 0;
-    rawDmg *= Math.max(0.25, 1 - mods.dmgReductionPct - classReduction);
+    const aspectReduction =
+      ctx.aspectId === 'wd_aegis_counter' && defender.moveId === 'wd_skill2' ? 0.25 : 0;
+    rawDmg *= Math.max(0.22, 1 - mods.dmgReductionPct - classReduction - aspectReduction);
   }
 
   const finalDmg = Math.max(1, Math.round(sanitizeNumber(rawDmg, 1)));
@@ -254,9 +381,61 @@ export function resolveAttackHit(
     attacker.hp = Math.min(attacker.maxHp, attacker.hp + Math.round(finalDmg * VAMPIRIC_HEAL_PCT));
   }
 
-  // Hitstun / knockback / juggle if not super-armored
+  // Interrupt Abyss Caller's 1.1s thunder channel on hit (triggers counter stagger shred & cancels telegraph)
+  const interruptedChannel =
+    isPlayerAttack &&
+    !defender.isPlayer &&
+    defender.hp > 0 &&
+    defender.moveId === 'e_caller_thunder';
+  if (interruptedChannel) {
+    defender.moveId = null;
+    defender.moveTimer = 0;
+    defender.superArmor = false;
+    defender.superArmorTimer = 0;
+    defender.hitstunTimer = Math.max(defender.hitstunTimer, 0.55);
+    defender.state = 'hitstun';
+    ctx.onChannelInterrupt?.(defender);
+    ctx.emitText(defender.x, defender.y, defender.z + defender.height + 28, '⚡ 打断咏唱!', '#ffd84c', true);
+    applyToughnessDamage(ctx, defender, 38);
+  }
+
+  // Toughness shred against Elites, Bosses & Mechanism Enemies
+  if (
+    isPlayerAttack &&
+    !defender.isPlayer &&
+    defender.hp > 0 &&
+    (defender.toughnessMax ?? 0) > 0 &&
+    (defender.staggerBreakTimer ?? 0) <= 0
+  ) {
+    let shred = 6;
+    if (move.vfxKind === 'air_slam') {
+      shred = 28;
+    } else if (move.id.endsWith('_n4') || move.vfxKind === 'combo_finisher') {
+      shred = 24;
+    } else if (move.kind === 'awakening') {
+      shred = 15;
+    } else if (move.kind === 'skill') {
+      shred = Math.max(9, Math.round(24 / Math.max(1, (move.hits ?? 1) * 0.58)));
+    } else if (move.kind === 'dash' || move.kind === 'air') {
+      shred = 12;
+    }
+    if (overrideDmgMult !== undefined && overrideDmgMult > move.dmgMult * 1.02) {
+      shred = Math.round(shred * 1.35);
+    }
+    if (isCounter) shred += 14;
+    if (isBackAttack) shred += 8;
+    if (usedPerfectDodgeBuff) shred += 28;
+    if (frontalBlocked && (move.kind === 'skill' || move.vfxKind === 'combo_finisher')) {
+      shred += 8;
+    }
+    applyToughnessDamage(ctx, defender, shred);
+  }
+
+  // Hitstun / knockback / juggle if not super-armored (Stagger Break strips super armor!)
+  const isStaggerBroken = (defender.staggerBreakTimer ?? 0) > 0;
   const hasSuperArmor =
-    defender.superArmor || defender.superArmorTimer > 0 || defender.freezeTimer > 0;
+    defender.freezeTimer > 0 ||
+    (!isStaggerBroken && (frontalBlocked || defender.superArmor || defender.superArmorTimer > 0));
   if (!hasSuperArmor && defender.hp > 0) {
     defender.hitstunTimer = Math.max(defender.hitstunTimer, move.hitstun);
     defender.state = 'hitstun';
@@ -273,15 +452,36 @@ export function resolveAttackHit(
     }
   }
 
-  // Awakening gauge & lifesteal for player
+  // Awakening gauge, soft-capped lifesteal (<=3.5% maxHp / 0.45s window) & Elementalist MP flow
   if (isPlayerAttack) {
     const awkGain =
       (move.kind === 'awakening' ? 0 : isCrit ? 4.2 : 2.6) * mods.awakeningGainMult;
     attacker.awakeningCharge = clamp(attacker.awakeningCharge + awkGain, 0, 100);
 
-    if (mods.lifestealPct > 0) {
-      const heal = Math.max(1, Math.round(finalDmg * mods.lifestealPct));
-      attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+    const effectiveLifesteal = Math.min(GLOBAL_LIFESTEAL_CAP, Math.max(0, mods.lifestealPct));
+    if (effectiveLifesteal > 0) {
+      const maxWindowHeal = Math.max(6, Math.round(attacker.maxHp * 0.022));
+      const budget = lifestealBudgets.get(attacker) ?? { timer: 0.6, healed: 0 };
+      const roomLeft = Math.max(0, maxWindowHeal - budget.healed);
+      if (roomLeft > 0) {
+        const rawHeal = Math.max(1, Math.round(finalDmg * effectiveLifesteal));
+        const heal = Math.min(roomLeft, rawHeal);
+        attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+        budget.healed += heal;
+        if (budget.timer <= 0) budget.timer = 0.6;
+        lifestealBudgets.set(attacker, budget);
+      }
+    }
+
+    if (
+      attacker.classId === 'elementalist' &&
+      (move.kind === 'skill' || move.id === 'ele_n4') &&
+      (eleMpFlowIcds.get(attacker) ?? 0) <= 0
+    ) {
+      const mpGain =
+        ctx.aspectId === 'ele_twin_singularity' && move.kind === 'skill' ? 14 : 7;
+      attacker.mp = Math.min(attacker.maxMp, attacker.mp + mpGain);
+      eleMpFlowIcds.set(attacker, 0.85);
     }
 
     ctx.addCombo(1, isCrit ? 2.4 : 1.4);
@@ -305,32 +505,62 @@ export function resolveAttackHit(
     isCrit,
   );
 
-  if (isPlayerAttack && isCounter) {
+  if (frontalBlocked) {
+    ctx.emitText(defender.x, defender.y, defender.z + defender.height + 16, '🛡️ 格挡!', '#7dd3fc', false);
+  } else if (usedPerfectDodgeBuff) {
+    ctx.emitText(defender.x, defender.y, defender.z + defender.height + 24, '闪避反击! 必暴', '#6ef7ff', true);
+  } else if (isPlayerAttack && isCounter) {
     ctx.emitText(defender.x, defender.y, defender.z + defender.height + 16, '破招!', '#ff9d3b', false);
   } else if (isPlayerAttack && isBackAttack) {
     ctx.emitText(defender.x, defender.y, defender.z + defender.height + 16, '背击!', '#b46bff', false);
   }
 
-  // Impact VFX & hit particles
+  // Impact VFX, hit-confirm audio & directional spark particles
+  const sparkVariant =
+    isCrit || move.vfxKind === 'combo_finisher' || move.kind === 'awakening'
+      ? 3
+      : move.hitstop >= 0.04
+        ? 2
+        : 1;
   ctx.emitVfx({
-    kind: (move.vfxKind as VfxEvent['kind']) ?? 'impact',
+    kind: 'hit_spark',
     x: defender.x,
     y: defender.y,
     z: defender.z + defender.height * 0.45,
     facing: attacker.facing,
-    radius: Math.max(52, move.rangeX * 0.45),
+    radius: isCrit ? 76 : 58,
+    variant: sparkVariant,
+    scale: isCrit
+      ? 1.32
+      : move.kind === 'skill' || move.kind === 'awakening'
+        ? 1.12
+        : 0.95,
     color: textColor,
-    duration: 0.24,
+    duration: isCrit ? 0.26 : 0.21,
   });
   ctx.emitParticles(
-    defender.x,
+    defender.x + attacker.facing * 12,
     defender.y,
     defender.z + defender.height * 0.45,
     textColor,
     isCrit ? 12 : 7,
-    isCrit ? 260 : 180,
+    isCrit ? 260 : 185,
     true,
   );
+
+  if (isPlayerAttack) {
+    if (frontalBlocked) {
+      ctx.playSfx('shield_block');
+    } else if (isCrit) {
+      ctx.playSfx('hit_crit');
+    } else if (move.vfxKind === 'combo_finisher' || move.vfxKind === 'air_slam') {
+      ctx.playSfx('combo_finisher');
+    } else if (move.hitstop >= 0.045) {
+      ctx.playSfx('hit_heavy');
+    } else {
+      ctx.playSfx('hit_light');
+    }
+  }
 
   if (move.hitstop > 0) {
     ctx.addShake(isCrit ? move.hitstop * 1.5 : move.hitstop);
@@ -354,29 +584,40 @@ export function resolveAttackHit(
       triggeredBleed = true;
     }
 
-    // 2. Frost Chill -> Freeze -> Shatter
+    // 2. Frost Chill -> Freeze -> Shatter (plus ele_frost_overload extra chill)
     const innateChill = elem === 'frost' ? 0.55 : 0;
     const chillProb = clamp(mods.chillChance + innateChill, 0, 1);
+    const chillStacksToAdd =
+      ctx.aspectId === 'ele_frost_overload' && move.id === 'ele_skill1' ? 2 : 1;
     if (chillProb > 0 && ctx.rng() < chillProb) {
-      const shatterRes = applyChillStack(ctx, attacker, defender, 1);
+      const shatterRes = applyChillStack(ctx, attacker, defender, chillStacksToAdd);
       if (shatterRes) triggeredShatter = true;
     }
 
-    // 3. Thunder Shock & Chain Lightning
+    // 3. Thunder Shock & Chain Lightning (short 0.28s ICD; guaranteed on bm_aerial_tempest air moves)
+    const forcedAerialBolt =
+      ctx.aspectId === 'bm_aerial_tempest' &&
+      (move.kind === 'air' || move.vfxKind === 'air_slam');
     const innateThunder = elem === 'thunder' ? 0.16 : 0;
     const lightningProb = clamp(
       mods.chainLightningChance + innateThunder + (mods.duoBloodThunder && isCrit ? 1 : 0),
       0,
       1,
     );
-    if (lightningProb > 0 && ctx.rng() < lightningProb) {
+    if (
+      forcedAerialBolt ||
+      (lightningProb > 0 &&
+        (lightningIcdTimers.get(attacker) ?? 0) <= 0 &&
+        ctx.rng() < lightningProb)
+    ) {
+      lightningIcdTimers.set(attacker, 0.28);
       triggerChainLightning(ctx, attacker, defender);
       triggeredLightning = true;
     }
 
-    // 4. Void Rift on skill hit
+    // 4. Void Rift on skill/awakening hit (never spam on basic attacks!)
     if (
-      (move.kind === 'skill' || elem === 'void') &&
+      (move.kind === 'skill' || move.kind === 'awakening') &&
       mods.voidRiftOnSkillChance > 0 &&
       ctx.rng() < mods.voidRiftOnSkillChance
     ) {
@@ -399,19 +640,33 @@ export function resolveAttackHit(
       }
     }
 
-    // 6. Epic Set Mazhan (战魂不灭) 3pc shockwave on skill
+    // 6. Epic Set Mazhan (战魂不灭) 3pc shockwave on skill — real AoE damage & toughness shred
     if ((mods.activeSets.mazhan ?? 0) >= 3 && move.kind === 'skill' && ctx.rng() < 0.45) {
+      const shockX = attacker.x + attacker.facing * 95;
+      const shockY = attacker.y;
+      const shockRadius = 185;
+      const shockDmg = Math.max(15, Math.round(attacker.atk * 1.85));
       ctx.emitVfx({
         kind: 'slash',
-        x: attacker.x + attacker.facing * 90,
-        y: attacker.y,
+        x: shockX,
+        y: shockY,
         z: 40,
         facing: attacker.facing,
-        radius: 130,
+        radius: shockRadius,
         color: '#ff9d3b',
-        duration: 0.28,
+        duration: 0.3,
       });
-      ctx.emitText(attacker.x, attacker.y, attacker.height + 24, '魔战冲击!', '#ff9d3b', false);
+      ctx.emitParticles(shockX, shockY, 36, '#ff9d3b', 14, 260, true);
+      ctx.playSfx('impact_heavy');
+      ctx.emitText(attacker.x, attacker.y, attacker.height + 24, '战魂冲击!', '#ff9d3b', true);
+      for (const enemy of ctx.actors) {
+        if (enemy.isPlayer || enemy.state === 'dead' || enemy.hp <= 0) continue;
+        const d = Math.hypot(enemy.x - shockX, (enemy.y - shockY) * 1.35);
+        if (d <= shockRadius + enemy.width * 0.45) {
+          applyRawElementDamage(ctx, attacker, enemy, shockDmg, '#ff9d3b');
+          applyToughnessDamage(ctx, enemy, 22);
+        }
+      }
     }
   }
 
@@ -471,10 +726,31 @@ export function applyChillStack(
   target.chillStacks = (target.chillStacks || 0) + stacksToAdd;
   target.chillTimer = mods.chillDuration;
 
-  const threshold = Math.max(2, mods.freezeStacksThreshold || 5);
+  const bossResist = target.isBoss ? (target.freezeResistStacks ?? 0) : 0;
+  const threshold = Math.max(
+    2,
+    (mods.freezeStacksThreshold || 5) + (target.isBoss ? Math.min(4, bossResist) : 0),
+  );
   if (target.chillStacks >= threshold) {
     target.chillStacks = 0;
-    target.freezeTimer = Math.max(target.freezeTimer, target.isBoss ? mods.freezeDuration * 0.55 : mods.freezeDuration);
+    if (target.isBoss) {
+      const durFactor =
+        bossResist === 0 ? 0.55 : bossResist === 1 ? 0.55 * 0.65 : 0.55 * 0.4;
+      target.freezeTimer = Math.max(target.freezeTimer, mods.freezeDuration * durFactor);
+      target.freezeResistStacks = bossResist + 1;
+      if (bossResist >= 1) {
+        ctx.emitText(
+          target.x,
+          target.y,
+          target.z + target.height + 16,
+          '❄️ 冰抗提升',
+          '#93c5fd',
+          false,
+        );
+      }
+    } else {
+      target.freezeTimer = Math.max(target.freezeTimer, mods.freezeDuration);
+    }
     triggerFrostShatter(ctx, attacker, target.x, target.y);
     return true;
   }
@@ -511,6 +787,31 @@ export function triggerFrostShatter(
     const dist = Math.hypot(enemy.x - centerX, (enemy.y - centerY) * 1.4);
     if (dist <= radius + enemy.width * 0.4) {
       applyRawElementDamage(ctx, attacker, enemy, shatterDmg, '#8ce9ff');
+      applyToughnessDamage(ctx, enemy, 14);
+    }
+  }
+
+  // Transformative Frost boon: shatter reduces all active skill cooldowns (1.5s ICD)
+  const cdrSec = mods.frostShatterCdrSec ?? 0;
+  if (attacker.isPlayer && cdrSec > 0 && (frostCdrIcdTimers.get(attacker) ?? 0) <= 0) {
+    let reducedAny = false;
+    for (const key of Object.keys(attacker.skillCooldowns)) {
+      if (key.endsWith('_awk')) continue;
+      const next = attacker.skillCooldowns[key] - cdrSec;
+      if (next <= 0) delete attacker.skillCooldowns[key];
+      else attacker.skillCooldowns[key] = Number(next.toFixed(2));
+      reducedAny = true;
+    }
+    if (reducedAny) {
+      frostCdrIcdTimers.set(attacker, 1.5);
+      ctx.emitText(
+        attacker.x,
+        attacker.y,
+        attacker.z + attacker.height + 22,
+        `❄️ 冷却 -${cdrSec.toFixed(1)}s`,
+        '#8ce9ff',
+        false,
+      );
     }
   }
 
@@ -656,6 +957,16 @@ export function spawnVoidRift(
   duration: number,
   dps: number,
 ): void {
+  // Cap concurrent active Void Rifts to 2 so multi-hit Void builds stay readable & balanced
+  if (ctx.voidRifts.length >= 2) {
+    const oldest = ctx.voidRifts[0];
+    oldest.x = x;
+    oldest.y = y;
+    oldest.radius = Math.max(oldest.radius, radius);
+    oldest.timer = Math.max(oldest.timer, duration);
+    oldest.dps = Math.max(oldest.dps, Math.max(12, dps));
+    return;
+  }
   const id = Math.floor(ctx.rng() * 1e9) + ctx.voidRifts.length + 1;
   ctx.voidRifts.push({
     id,
@@ -711,14 +1022,19 @@ function triggerTianyuStrike(
   if (picked === 'blood') applyBleed(target, ctx.mods.bleedDps, 3.0);
 }
 
-/** 法力护盾: the elementalist pays this share of incoming damage with MP while MP lasts. */
-export const MANA_BARRIER_PCT = 0.4;
+/** 法力护盾: the elementalist absorbs 56% of incoming damage with efficient MP conversion (0.25 MP / dmg). */
+export const MANA_BARRIER_PCT = 0.56;
+export const MANA_BARRIER_MP_PER_DMG = 0.25;
 
 export function absorbWithManaBarrier(defender: Actor, dmg: number): number {
   if (!defender.isPlayer || defender.classId !== 'elementalist' || dmg <= 0) return dmg;
-  const absorbed = Math.min(Math.round(dmg * MANA_BARRIER_PCT), Math.floor(defender.mp));
+  const targetAbsorb = Math.round(dmg * MANA_BARRIER_PCT);
+  if (targetAbsorb <= 0 || defender.mp < 1) return dmg;
+  const maxAbsorbByMp = Math.floor(defender.mp / MANA_BARRIER_MP_PER_DMG);
+  const absorbed = Math.min(targetAbsorb, maxAbsorbByMp);
   if (absorbed <= 0) return dmg;
-  defender.mp -= absorbed;
+  const mpCost = Math.min(defender.mp, Math.max(1, Math.round(absorbed * MANA_BARRIER_MP_PER_DMG)));
+  defender.mp = Math.max(0, defender.mp - mpCost);
   return dmg - absorbed;
 }
 
@@ -730,7 +1046,8 @@ export function applyRawElementDamage(
   color: string,
 ): void {
   if (defender.state === 'dead' || defender.hp <= 0) return;
-  const safeDmg = Math.max(1, Math.round(sanitizeNumber(dmg, 1)));
+  const staggerAmp = !defender.isPlayer && (defender.staggerBreakTimer ?? 0) > 0 ? 1.5 : 1;
+  const safeDmg = Math.max(1, Math.round(sanitizeNumber(dmg * staggerAmp, 1)));
   defender.hp = Math.max(0, defender.hp - absorbWithShield(defender, safeDmg));
   defender.flashTimer = 0.08;
   ctx.emitText(
@@ -765,6 +1082,48 @@ export function tickActorStatuses(
   if (actor.superArmorTimer > 0) actor.superArmorTimer = Math.max(0, actor.superArmorTimer - dt);
   if (actor.shockTimer > 0) actor.shockTimer = Math.max(0, actor.shockTimer - dt);
   if (actor.voidMarkTimer > 0) actor.voidMarkTimer = Math.max(0, actor.voidMarkTimer - dt);
+
+  if ((actor.staggerBreakTimer ?? 0) > 0) {
+    actor.superArmor = false;
+    actor.superArmorTimer = 0;
+    const nextBreak = Math.max(0, (actor.staggerBreakTimer ?? 0) - dt);
+    actor.staggerBreakTimer = nextBreak;
+    if (nextBreak === 0 && (actor.toughnessMax ?? 0) > 0) {
+      actor.toughness = actor.toughnessMax;
+      staggerResistTimers.set(actor, 3.0);
+    }
+  } else {
+    const resist = staggerResistTimers.get(actor) ?? 0;
+    if (resist > 0) {
+      const nextResist = Math.max(0, resist - dt);
+      if (nextResist === 0) staggerResistTimers.delete(actor);
+      else staggerResistTimers.set(actor, nextResist);
+    }
+  }
+
+  const ltIcd = lightningIcdTimers.get(actor) ?? 0;
+  if (ltIcd > 0) {
+    const nextLt = Math.max(0, ltIcd - dt);
+    if (nextLt === 0) lightningIcdTimers.delete(actor);
+    else lightningIcdTimers.set(actor, nextLt);
+  }
+  const frostCdrIcd = frostCdrIcdTimers.get(actor) ?? 0;
+  if (frostCdrIcd > 0) {
+    const nextFc = Math.max(0, frostCdrIcd - dt);
+    if (nextFc === 0) frostCdrIcdTimers.delete(actor);
+    else frostCdrIcdTimers.set(actor, nextFc);
+  }
+  const lsBudget = lifestealBudgets.get(actor);
+  if (lsBudget) {
+    lsBudget.timer -= dt;
+    if (lsBudget.timer <= 0) lifestealBudgets.delete(actor);
+  }
+  const mpFlow = eleMpFlowIcds.get(actor) ?? 0;
+  if (mpFlow > 0) {
+    const nextMp = Math.max(0, mpFlow - dt);
+    if (nextMp === 0) eleMpFlowIcds.delete(actor);
+    else eleMpFlowIcds.set(actor, nextMp);
+  }
 
   if (actor.freezeTimer > 0) {
     actor.freezeTimer = Math.max(0, actor.freezeTimer - dt);
@@ -821,6 +1180,40 @@ export function tickVoidRifts(
     }
 
     if (rift.timer <= 0) {
+      const implodeMult = Math.max(
+        ctx.mods.voidRiftImplodeMult ?? 0,
+        ctx.aspectId === 'ele_twin_singularity' ? 1.65 : 0,
+      );
+      if (playerOwner && implodeMult > 0) {
+        const implodeRadius = rift.radius * 1.15;
+        const implodeDmg = Math.max(
+          20,
+          Math.round(playerOwner.atk * (1 + ctx.mods.atkPct) * implodeMult),
+        );
+        const implodeToughness = ctx.aspectId === 'ele_twin_singularity' ? 30 : 24;
+        ctx.emitVfx({
+          kind: 'void_singularity',
+          x: rift.x,
+          y: rift.y,
+          z: 24,
+          radius: implodeRadius,
+          color: '#c97dff',
+          duration: 0.42,
+        });
+        ctx.emitParticles(rift.x, rift.y, 28, '#c97dff', 18, 270, true);
+        ctx.playSfx('void_pull');
+        ctx.addShake(0.12);
+        ctx.emitText(rift.x, rift.y, 120, '✴️ 虚空坍缩!', '#d88aff', true);
+        for (const enemy of ctx.actors) {
+          if (enemy.isPlayer || enemy.state === 'dead' || enemy.hp <= 0) continue;
+          const dist = Math.hypot(enemy.x - rift.x, (enemy.y - rift.y) * 1.35);
+          if (dist <= implodeRadius + enemy.width * 0.4) {
+            applyPullForce(enemy, rift.x, rift.y, implodeRadius * 1.2, 1100, 0.14);
+            applyRawElementDamage(ctx, playerOwner, enemy, implodeDmg, '#d88aff');
+            applyToughnessDamage(ctx, enemy, implodeToughness);
+          }
+        }
+      }
       ctx.voidRifts.splice(i, 1);
     }
   }

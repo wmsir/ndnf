@@ -8,6 +8,11 @@ import type {
   SetId,
 } from '../types.ts';
 
+declare const __APP_VERSION__: string | undefined;
+
+export const APP_VERSION: string =
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '1.2.0';
+
 // ----------------------------------------------------------------------------
 // 2.5D Belt-Scroller Stage & Physics Constants
 // ----------------------------------------------------------------------------
@@ -276,10 +281,10 @@ export function createDefaultBoonMods(): BoonCombatMods {
     bloodNovaDmgMult: 1.35,
 
     chainLightningChance: 0,
-    chainLightningDmgMult: 0.45,
+    chainLightningDmgMult: 0.36,
     chainLightningBounces: 2,
     shockDuration: 3.5,
-    shockDmgAmp: 0.15,
+    shockDmgAmp: 0.14,
     awakeningGainMult: 1.0,
 
     chillChance: 0,
@@ -288,8 +293,8 @@ export function createDefaultBoonMods(): BoonCombatMods {
     freezeStacksThreshold: 5,
     freezeDuration: 2.0,
     shatterRadius: 150,
-    shatterDmgMult: 1.65,
-    bonusDmgVsFrozen: 0.25,
+    shatterDmgMult: 1.18,
+    bonusDmgVsFrozen: 0.22,
 
     voidRiftOnSkillChance: 0,
     voidPullRadius: 165,
@@ -312,5 +317,11 @@ export function createDefaultBoonMods(): BoonCombatMods {
     },
 
     elementDmgPct: { blood: 0, thunder: 0, frost: 0, void: 0 },
+
+    bloodWaveOnFinisher: false,
+    thunderCloneOnDodge: false,
+    frostShatterCdrSec: 0,
+    voidRiftImplodeMult: 0,
+    perfectDodgeCounter: false,
   };
 }
