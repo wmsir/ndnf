@@ -86,7 +86,13 @@ export function createDefaultStats(): SaveStats {
 }
 
 export function createDefaultRecords(): ChallengeRecords {
-  return { bossRushBest: {}, trialBest: {}, medals: [] };
+  return {
+    bossRushBest: {},
+    trialBest: {},
+    medals: [],
+    contraUnlockedStage: 1,
+    contraBestScores: {},
+  };
 }
 
 function normalizeBestTimes(v: unknown): Partial<Record<ClassId, number>> {
@@ -95,6 +101,25 @@ function normalizeBestTimes(v: unknown): Partial<Record<ClassId, number>> {
   for (const [k, t] of Object.entries(v as Record<string, unknown>)) {
     if (k in CLASSES && typeof t === 'number' && Number.isFinite(t) && t > 0) {
       out[k as ClassId] = t;
+    }
+  }
+  return out;
+}
+
+function normalizeContraBestScores(v: unknown): Record<number, number> {
+  const out: Record<number, number> = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [k, s] of Object.entries(v as Record<string, unknown>)) {
+    const stageIdx = Number(k);
+    if (
+      Number.isInteger(stageIdx) &&
+      stageIdx >= 1 &&
+      stageIdx <= 5 &&
+      typeof s === 'number' &&
+      Number.isFinite(s) &&
+      s > 0
+    ) {
+      out[stageIdx] = Math.floor(s);
     }
   }
   return out;
@@ -201,6 +226,11 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     bossRushBest: normalizeBestTimes(rawRecords.bossRushBest),
     trialBest: normalizeBestTimes(rawRecords.trialBest),
     medals: asStringArray(rawRecords.medals),
+    contraUnlockedStage: Math.max(
+      1,
+      Math.min(5, Math.floor(asFiniteNumber(rawRecords.contraUnlockedStage, 1))),
+    ),
+    contraBestScores: normalizeContraBestScores(rawRecords.contraBestScores),
   };
   // Players from before the tutorial existed already know the controls.
   const tutorialDone =
@@ -473,7 +503,9 @@ export function getActiveEquippedItems(save: SaveData, classId: ClassId = save.s
 
 /**
  * When switching class, swap a weapon locked to another class for the best usable one in the
- * inventory (highest base ATK × enhance). Leaves the save unchanged if nothing fits.
+ * inventory (highest base ATK × enhance). If no usable weapon exists in inventory yet,
+ * grants & equips the class's starter weapon cleanly (when inventory has room) so all 10
+ * classes can switch and deploy seamlessly.
  */
 export function autoEquipUsableWeapon(save: SaveData, classId: ClassId): SaveData {
   const currentUid = save.equipped.weapon;
@@ -482,7 +514,20 @@ export function autoEquipUsableWeapon(save: SaveData, classId: ClassId): SaveDat
   const candidates = save.inventory.filter(
     (it) => it.slot === 'weapon' && isItemUsableByClass(it, classId),
   );
-  if (candidates.length === 0) return save;
+  if (candidates.length === 0) {
+    if (save.inventory.length >= MAX_INVENTORY_SIZE) return save;
+    const starterWeapon = createStarterEquipment(classId)[0];
+    if (!starterWeapon) return save;
+    const uniqueUid = save.inventory.some((it) => it.uid === starterWeapon.uid)
+      ? `${starterWeapon.uid}_${Date.now()}`
+      : starterWeapon.uid;
+    const granted = { ...starterWeapon, uid: uniqueUid };
+    return {
+      ...save,
+      inventory: [...save.inventory, granted],
+      equipped: { ...save.equipped, weapon: granted.uid },
+    };
+  }
   const score = (it: EquipmentItem): number => it.baseAtk * (1 + it.enhanceLevel * 0.1);
   candidates.sort((a, b) => score(b) - score(a));
   return {

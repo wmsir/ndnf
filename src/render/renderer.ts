@@ -1,4 +1,12 @@
-import type { Actor, DestructibleProp, LootDrop, ProjectileEntity } from '../types.ts';
+import type {
+  Actor,
+  ContraCapsuleEntity,
+  ContraPowerupDrop,
+  DestructibleProp,
+  LootDrop,
+  ProjectileEntity,
+} from '../types.ts';
+import { CONTRA_POWERUP_META } from '../systems/contra.ts';
 import { ELITE_AFFIXES } from '../systems/elite-affixes.ts';
 import {
   DASH_CADENCE_PX,
@@ -576,15 +584,36 @@ function drawBackground(
   bgKey: string,
   camX: number,
   simTime: number,
+  roomWidth = WORLD_ROOM_W,
 ): void {
   const bg = assets.get(bgKey) ?? assets.get('bg-forest') ?? assets.get('bg-ruins');
   const floorX = -Math.round(camX);
   if (bg) {
-    const pano = getRoomPanorama(bgKey, bg.img);
-    if (pano) {
-      ctx.drawImage(pano, floorX, 0);
+    if (roomWidth > WORLD_ROOM_W) {
+      // Seamless zero-alloc horizontal mirror-tiling across long Contra Assault corridors (5400px)
+      const tileW = STAGE_W;
+      const startTile = Math.max(0, Math.floor(camX / tileW));
+      const endTile = Math.ceil((camX + STAGE_W) / tileW);
+      for (let t = startTile; t <= endTile; t++) {
+        const dx = t * tileW - Math.round(camX);
+        if (dx > STAGE_W || dx + tileW < 0) continue;
+        if (t % 2 === 1) {
+          ctx.save();
+          ctx.translate(dx + tileW, 0);
+          ctx.scale(-1, 1);
+          ctx.drawImage(bg.img, 0, 0, tileW, STAGE_H);
+          ctx.restore();
+        } else {
+          ctx.drawImage(bg.img, dx, 0, tileW, STAGE_H);
+        }
+      }
     } else {
-      ctx.drawImage(bg.img, floorX, 0, STAGE_W, STAGE_H);
+      const pano = getRoomPanorama(bgKey, bg.img);
+      if (pano) {
+        ctx.drawImage(pano, floorX, 0);
+      } else {
+        ctx.drawImage(bg.img, floorX, 0, STAGE_W, STAGE_H);
+      }
     }
   } else {
     const grad = ctx.createLinearGradient(0, 0, 0, STAGE_H);
@@ -607,15 +636,26 @@ function drawBackground(
     // Upper drifting atmosphere motes (above foliage/floor transition band)
     const isAbyss = bgKey === 'bg-abyss';
     const isRuins = bgKey === 'bg-ruins';
+    const isVolcano = bgKey === 'bg-volcano';
+    const isCitadel = bgKey === 'bg-citadel';
+    const moteSpan = Math.max(WORLD_ROOM_W, roomWidth);
     ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < 14; i++) {
-      const worldX = ((i * 157 + simTime * (12 + (i % 4) * 5)) % WORLD_ROOM_W);
+      const worldX = ((i * 211 + simTime * (14 + (i % 4) * 5)) % moteSpan);
       const sx = worldX - Math.round(camX);
       if (sx < -20 || sx > STAGE_W + 20) continue;
       const sy = 64 + ((i * 89 + Math.sin(simTime * 1.1 + i) * 16) % 240);
       const pulse = 0.22 + 0.25 * (0.5 + 0.5 * Math.sin(simTime * 2.2 + i * 1.7));
       ctx.globalAlpha = pulse;
-      ctx.fillStyle = isAbyss ? '#c98aff' : isRuins ? '#ffe094' : '#9ee5a6';
+      ctx.fillStyle = isAbyss
+        ? '#c98aff'
+        : isVolcano
+          ? '#ff8f48'
+          : isCitadel
+            ? '#9fe8ff'
+            : isRuins
+              ? '#ffe094'
+              : '#9ee5a6';
       ctx.beginPath();
       ctx.arc(sx, sy, 1.5 + (i % 3) * 0.7, 0, Math.PI * 2);
       ctx.fill();
@@ -1797,6 +1837,81 @@ function renderProp(
   const isTall = prop.kind === 'abyss_pillar' || prop.kind === 'boss_pylon';
   drawGroundShadow(ctx, sx, sy, 0, isTall ? 46 : 30);
 
+  // Interactive prop: Contra Armored Steel Barricade (钢铁拒马)
+  if (prop.kind === 'barricade') {
+    const w = 88;
+    const h = 76;
+    const bx = sx - w * 0.5;
+    const by = sy - h;
+    ctx.save();
+    // Base armored steel plate
+    const steelGrad = ctx.createLinearGradient(bx, by, bx, sy);
+    steelGrad.addColorStop(0, '#5a6475');
+    steelGrad.addColorStop(0.5, '#333b49');
+    steelGrad.addColorStop(1, '#1d222c');
+    ctx.fillStyle = prop.flashTimer > 0 ? '#ffffff' : steelGrad;
+    ctx.strokeStyle = '#9aa8bd';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.roundRect(bx, by + 10, w, h - 10, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    // Diagonal amber & dark hazard warning stripe band across chest plate
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bx + 5, by + 24, w - 10, 18);
+    ctx.clip();
+    ctx.fillStyle = '#181a22';
+    ctx.fillRect(bx + 5, by + 24, w - 10, 18);
+    ctx.fillStyle = prop.flashTimer > 0 ? '#fff6cf' : '#ffae2b';
+    for (let sxOff = -18; sxOff < w + 18; sxOff += 18) {
+      ctx.beginPath();
+      ctx.moveTo(bx + sxOff, by + 42);
+      ctx.lineTo(bx + sxOff + 9, by + 42);
+      ctx.lineTo(bx + sxOff + 19, by + 24);
+      ctx.lineTo(bx + sxOff + 10, by + 24);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Top barbed steel spikes & rivets
+    ctx.fillStyle = '#bcc8db';
+    for (let s = 0; s < 4; s++) {
+      const spx = bx + 11 + s * 22;
+      ctx.beginPath();
+      ctx.moveTo(spx - 6, by + 11);
+      ctx.lineTo(spx, by - 4);
+      ctx.lineTo(spx + 6, by + 11);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#1e2430';
+    ctx.fillRect(bx + 10, by + 50, w - 20, 16);
+    ctx.strokeStyle = '#758399';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx + 10, by + 50, w - 20, 16);
+
+    // Label + HP bar when damaged
+    ctx.font = '800 11px Inter, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.strokeText(`🛡️ ${prop.name}`, sx, by - 12);
+    ctx.fillStyle = '#ffd26b';
+    ctx.fillText(`🛡️ ${prop.name}`, sx, by - 12);
+    if (prop.hp > 0 && prop.hp < prop.maxHp) {
+      const pct = Math.max(0, Math.min(1, prop.hp / Math.max(1, prop.maxHp)));
+      ctx.fillStyle = 'rgba(0,0,0,0.85)';
+      ctx.fillRect(sx - 34, by - 6, 68, 6);
+      ctx.fillStyle = pct > 0.4 ? '#ffae2b' : '#ff4256';
+      ctx.fillRect(sx - 34, by - 6, 68 * pct, 6);
+    }
+    ctx.restore();
+    return;
+  }
+
   // Interactive prop: Sealed Mystery Treasure Chest (封印秘宝箱)
   if (prop.kind === 'mystery_chest') {
     const pulse = 0.5 + 0.5 * Math.sin(simTime * 6 + prop.id);
@@ -2473,7 +2588,7 @@ export function renderCombatWorld(
   ctx.translate(shakeX, shakeY);
 
   const camX = Math.round(world.cameraX);
-  drawBackground(ctx, world.bgKey, camX, world.simTime);
+  drawBackground(ctx, world.bgKey, camX, world.simTime, world.roomWidth);
 
   renderFloorDecals(ctx, world.decals, camX);
   renderTelegraphs(ctx, world.telegraphs, camX, world.colorblindMode);
@@ -2549,6 +2664,15 @@ export function renderCombatWorld(
   }
 
   renderAfterimages(ctx, world.afterimages, camX);
+  if (world.contraBarrierTimer > 0 && world.player.hp > 0) {
+    renderContraBarrier(ctx, world.player, camX, world.simTime, world.contraBarrierTimer, reduceFlash);
+  }
+  if (world.contraDrops.length > 0) {
+    renderContraDrops(ctx, world.contraDrops, camX, world.simTime);
+  }
+  if (world.contraCapsules.length > 0) {
+    renderContraCapsules(ctx, world.contraCapsules, camX, world.simTime);
+  }
   if (
     playerLook.trail &&
     playerLook.trail.id !== 'default' &&
@@ -2597,7 +2721,7 @@ function renderCombatNavigationOverlay(
 
   // 1. Right-edge Abyss Exit Portal when room is cleared
   if (nav.showExitPortal) {
-    const px = Math.min(STAGE_W - 44, Math.max(STAGE_W - 140, WORLD_ROOM_W - camX - 42));
+    const px = Math.min(STAGE_W - 44, Math.max(STAGE_W - 140, world.roomWidth - camX - 42));
     const py = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -2753,5 +2877,199 @@ function renderDangerOverlay(
   g.addColorStop(1, `rgba(200,10,30,${alpha.toFixed(3)})`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
+/** Flying red metallic weapon capsules in Contra Assault (zero shadowBlur). */
+function renderContraCapsules(
+  ctx: CanvasRenderingContext2D,
+  capsules: readonly ContraCapsuleEntity[],
+  camX: number,
+  simTime: number,
+): void {
+  for (let i = 0; i < capsules.length; i++) {
+    const cap = capsules[i];
+    const sx = cap.x - camX;
+    if (sx < -80 || sx > STAGE_W + 80) continue;
+    const sy = cap.y - cap.z;
+    const pulse = 0.5 + 0.5 * Math.sin(simTime * 11 + cap.id);
+    const meta = CONTRA_POWERUP_META[cap.powerup];
+
+    drawGroundShadow(ctx, sx, cap.y, cap.z, 22);
+
+    ctx.save();
+    ctx.translate(sx, sy);
+
+    // Additive beacon ring behind pod
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 36 + pulse * 8);
+    glow.addColorStop(0, 'rgba(255, 110, 72, 0.72)');
+    glow.addColorStop(0.6, 'rgba(255, 42, 68, 0.24)');
+    glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 36 + pulse * 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Swept metallic wings
+    const wingFlap = Math.sin(simTime * 14 + cap.id) * 4;
+    ctx.fillStyle = '#c8d4e6';
+    ctx.strokeStyle = '#382230';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-26, -3);
+    ctx.lineTo(-42, -13 + wingFlap);
+    ctx.lineTo(-34, 6 + wingFlap * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(26, -3);
+    ctx.lineTo(42, -13 + wingFlap);
+    ctx.lineTo(34, 6 + wingFlap * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Crimson metallic capsule hull
+    const hullGrad = ctx.createLinearGradient(-26, -16, 26, 16);
+    hullGrad.addColorStop(0, '#ff6452');
+    hullGrad.addColorStop(0.5, '#d91c34');
+    hullGrad.addColorStop(1, '#6f0a1c');
+    ctx.fillStyle = hullGrad;
+    ctx.strokeStyle = '#ffe08a';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 27, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Specular highlight & glowing powerup core badge
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.beginPath();
+    ctx.ellipse(-7, -6, 12, 3.6, -0.15, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#120b18';
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 1, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '900 11px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(meta.shortBadge, 0, 1.5);
+    ctx.restore();
+  }
+}
+
+/** Bouncing Contra falcon emblem power-up pickups ([S][L][M][F][B], zero shadowBlur). */
+function renderContraDrops(
+  ctx: CanvasRenderingContext2D,
+  drops: readonly ContraPowerupDrop[],
+  camX: number,
+  simTime: number,
+): void {
+  for (let i = 0; i < drops.length; i++) {
+    const drop = drops[i];
+    const sx = drop.x - camX;
+    if (sx < -64 || sx > STAGE_W + 64) continue;
+    const hover = drop.z <= 1 ? Math.sin(simTime * 7 + drop.id) * 4 : 0;
+    const sy = drop.y - drop.z - 22 + hover;
+    const pulse = 0.5 + 0.5 * Math.sin(simTime * 9 + drop.id);
+    const meta = CONTRA_POWERUP_META[drop.kind];
+
+    drawGroundShadow(ctx, sx, drop.y, drop.z, 19);
+
+    ctx.save();
+    ctx.translate(sx, sy);
+
+    // Outer halo ring
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = meta.color;
+    ctx.globalAlpha = 0.5 + pulse * 0.4;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22 + pulse * 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Falcon badge wings + hexagon medallion
+    ctx.fillStyle = '#f5c249';
+    ctx.strokeStyle = '#4a141c';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-24, -4);
+    ctx.lineTo(-14, -12);
+    ctx.lineTo(14, -12);
+    ctx.lineTo(24, -4);
+    ctx.lineTo(18, 9);
+    ctx.lineTo(-18, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = meta.color;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-13, -11, 26, 22, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '900 15px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#120816';
+    ctx.fillText(meta.shortBadge, 0.8, 1.4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(meta.shortBadge, 0, 0.5);
+    ctx.restore();
+  }
+}
+
+/** Active [B] Invulnerable Barrier dome around player in Contra Assault (zero shadowBlur). */
+function renderContraBarrier(
+  ctx: CanvasRenderingContext2D,
+  player: Actor,
+  camX: number,
+  simTime: number,
+  remaining: number,
+  reduceFlash: boolean,
+): void {
+  const sx = player.x - camX;
+  const sy = player.y - player.z - 76;
+  const blinkRate = remaining <= 2 ? 18 : 6;
+  const pulse = 0.5 + 0.5 * Math.sin(simTime * blinkRate);
+  const alphaMult = reduceFlash ? 0.45 : 1;
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const grad = ctx.createRadialGradient(sx, sy, 18, sx, sy, 74);
+  grad.addColorStop(0, `rgba(99, 255, 158, ${(0.08 * alphaMult).toFixed(3)})`);
+  grad.addColorStop(0.75, `rgba(79, 226, 255, ${((0.26 + pulse * 0.14) * alphaMult).toFixed(3)})`);
+  grad.addColorStop(1, 'rgba(99, 255, 158, 0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.ellipse(sx, sy, 58, 76, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = remaining <= 2 ? '#ffe066' : '#63ff9e';
+  ctx.globalAlpha = (0.58 + pulse * 0.34) * alphaMult;
+  ctx.lineWidth = 2.6;
+  ctx.setLineDash([12, 6]);
+  ctx.lineDashOffset = -simTime * 48;
+  ctx.beginPath();
+  ctx.ellipse(sx, sy, 54, 72, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
   ctx.restore();
 }

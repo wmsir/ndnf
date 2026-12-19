@@ -369,6 +369,7 @@ export function renderVfxEvents(
     if (
       ev.kind !== 'chain_lightning' &&
       ev.kind !== 'arcane_beam' &&
+      ev.kind !== 'laser_beam' &&
       ev.kind !== 'awakening_meteor'
     ) {
       const margin = (ev.radius ?? 180) + 140;
@@ -1548,6 +1549,149 @@ export function renderVfxEvents(
       ctx.beginPath();
       ctx.arc(sx, sy - 70, r, 0, Math.PI * 2);
       ctx.stroke();
+    } else if (ev.kind === 'laser_beam') {
+      // Piercing horizontal orbital / railgun / Contra [L] energy beam (zero shadowBlur)
+      const f = ev.facing ?? 1;
+      const len = Math.max(260, (ev.radius ?? 360) * 1.45);
+      const beamH = (26 + 18 * (1 - p)) * fade;
+      const col = ev.color || '#38e8ff';
+      const by = sy - 42;
+      const fxScale = reduceFlash ? 0.58 : 1;
+      ctx.globalAlpha = fade * 0.92 * fxScale;
+      const outerGrad = ctx.createLinearGradient(sx, by - beamH, sx, by + beamH);
+      outerGrad.addColorStop(0, 'rgba(0,0,0,0)');
+      outerGrad.addColorStop(0.5, col);
+      outerGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = outerGrad;
+      ctx.fillRect(f > 0 ? sx : sx - len, by - beamH, len, beamH * 2);
+
+      // Razor-hot white plasma core
+      ctx.globalAlpha = fade * fxScale;
+      ctx.fillStyle = '#ffffff';
+      const coreH = Math.max(2, beamH * 0.34);
+      ctx.fillRect(f > 0 ? sx : sx - len, by - coreH, len, coreH * 2);
+
+      // Muzzle flare ring
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 3 * fade;
+      ctx.beginPath();
+      ctx.ellipse(sx, by, 14 + p * 18, 28 + p * 22, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (ev.kind === 'missile_blast') {
+      // High-impact artillery / grenade / Contra [F] detonation dome + shockwave ring
+      const r = (ev.radius ?? 110) * (0.35 + p * 0.85);
+      const col = ev.color || '#ff7a2e';
+      const cy = sy - 28;
+      ctx.globalAlpha = fade * 0.92 * (reduceFlash ? 0.58 : 1);
+      const fireGrad = ctx.createRadialGradient(sx, cy, 4, sx, cy, r);
+      fireGrad.addColorStop(0, '#fff7d6');
+      fireGrad.addColorStop(0.35, col);
+      fireGrad.addColorStop(0.75, 'rgba(220, 42, 32, 0.45)');
+      fireGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = fireGrad;
+      ctx.beginPath();
+      ctx.arc(sx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#ffe082';
+      ctx.lineWidth = (4.2 - p * 2.5) * fade;
+      ctx.beginPath();
+      ctx.ellipse(sx, ev.y - 6, r * 1.05, r * 0.42, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (!renderQuality.low) {
+        const rays = 8;
+        ctx.strokeStyle = '#fff0b3';
+        ctx.lineWidth = 2.2 * fade;
+        for (let k = 0; k < rays; k++) {
+          const a = (k / rays) * Math.PI * 2 + p * 0.7;
+          ctx.beginPath();
+          ctx.moveTo(sx + Math.cos(a) * r * 0.35, cy + Math.sin(a) * r * 0.35);
+          ctx.lineTo(sx + Math.cos(a) * r * 1.15, cy + Math.sin(a) * r * 1.15);
+          ctx.stroke();
+        }
+      }
+    } else if (ev.kind === 'holy_pillar') {
+      // Paladin radiant golden column descending from heaven + floor sanctuary ring
+      const r = (ev.radius ?? 115) * (0.5 + p * 0.55);
+      const col = ev.color || '#ffd966';
+      ctx.globalAlpha = fade * 0.9 * (reduceFlash ? 0.58 : 1);
+      const colW = r * (0.55 + (1 - p) * 0.35);
+      const beamGrad = ctx.createLinearGradient(sx - colW, 0, sx + colW, 0);
+      beamGrad.addColorStop(0, 'rgba(255, 217, 102, 0)');
+      beamGrad.addColorStop(0.35, col);
+      beamGrad.addColorStop(0.5, '#ffffff');
+      beamGrad.addColorStop(0.65, col);
+      beamGrad.addColorStop(1, 'rgba(255, 217, 102, 0)');
+      ctx.fillStyle = beamGrad;
+      ctx.fillRect(sx - colW, Math.max(0, ev.y - 420), colW * 2, 420);
+
+      // Floor golden sanctuary halo
+      ctx.strokeStyle = '#fff3b8';
+      ctx.lineWidth = 3.2 * fade;
+      ctx.beginPath();
+      ctx.ellipse(sx, ev.y, r * 1.05, r * 0.38, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2 * fade;
+      ctx.beginPath();
+      ctx.ellipse(sx, ev.y, r * 0.65, r * 0.24, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (ev.kind === 'arrow_rain') {
+      // Gale Hunter emerald-cyan storm of angled descending wind arrows
+      const r = ev.radius ?? 140;
+      const col = ev.color || '#63f2c2';
+      const count = renderQuality.low ? 6 : 12;
+      ctx.globalAlpha = fade * 0.92 * (reduceFlash ? 0.58 : 1);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      for (let k = 0; k < count; k++) {
+        const seed = (k * 73 + ev.id * 17) % 100;
+        const ox = ((seed / 100) - 0.5) * r * 1.9;
+        const oy = (((k * 37) % 100) / 100 - 0.5) * 68;
+        const dropFrac = (p * 1.35 + (k % 4) * 0.16) % 1;
+        const tipX = sx + ox + (1 - dropFrac) * 26;
+        const tipY = ev.y + oy - (1 - dropFrac) * 240;
+        ctx.strokeStyle = k % 3 === 0 ? '#ffffff' : col;
+        ctx.beginPath();
+        ctx.moveTo(tipX + 18, tipY - 46);
+        ctx.lineTo(tipX, tipY);
+        ctx.stroke();
+      }
+      // Wind vortex floor ring
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.4 * fade;
+      ctx.beginPath();
+      ctx.ellipse(sx, ev.y, r * (0.65 + p * 0.45), r * 0.32, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (ev.kind === 'capsule_burst') {
+      // Crisp arcade red-gold shrapnel ring when shooting a flying Contra capsule
+      const r = (ev.radius ?? 76) * (0.35 + p * 0.95);
+      const col = ev.color || '#ff5a36';
+      ctx.globalAlpha = fade * (reduceFlash ? 0.58 : 1);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3.6 * fade;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r * 0.72, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.8 * fade;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const shards = renderQuality.low ? 6 : 10;
+      ctx.fillStyle = '#ffe082';
+      for (let s = 0; s < shards; s++) {
+        const a = (s / shards) * Math.PI * 2 + p * 1.2;
+        const dx = sx + Math.cos(a) * r * 0.92;
+        const dy = sy + Math.sin(a) * r * 0.92;
+        ctx.beginPath();
+        ctx.arc(dx, dy, Math.max(1.5, 4 * fade), 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     ctx.restore();

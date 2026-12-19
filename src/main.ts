@@ -21,6 +21,7 @@ import type {
   ShopListing,
 } from './types.ts';
 import {
+  ACT_COUNT,
   DIFFICULTIES,
   ELEMENT_META,
   EXTRACT_CONFIG,
@@ -157,10 +158,18 @@ import { mountEventModal } from './ui/event-ui.ts';
 import type { CovenantId, RoomModifier } from './types.ts';
 import { mountChallengeResultModal } from './ui/challenge-ui.ts';
 import {
+  V2_ACHIEVEMENT_MEDALS,
   claimAchievementReward,
   claimAllAchievements,
   evaluateAchievements,
+  recordAchievementMedal,
+  recordHeroRosterProgress,
 } from './systems/achievements.ts';
+import {
+  CONTRA_STAGE_COUNT,
+  applyContraClearToSave,
+  getContraStage,
+} from './systems/contra.ts';
 import { AudioEngine } from './engine/audio.ts';
 import { CombatWorld, type PlayerBuildBonuses } from './engine/world.ts';
 import { assets } from './render/assets.ts';
@@ -1764,14 +1773,16 @@ class AbyssApp {
           if (!isClassAllowedInChannel(this.channel, classId)) {
             this.showToast(
               getLocale() === 'en-US'
-                ? '🔒 Free Demo includes Crimson Blade & Gale Blademaster. Unlock all 4 classes in the Full Version (100% save carry-over)!'
-                : '🔒 免费试玩版开放前 2 职业（猩红断刃 / 流光剑客），完整版解锁全 4 职业且 100% 继承存档！',
+                ? '🔒 Free Demo includes Crimson Blade & Gale Blademaster. Unlock all 10 classes in the Full Version (100% save carry-over)!'
+                : '🔒 免费试玩版开放前 2 职业（猩红断刃 / 流光剑客），完整版解锁全 10 职业且 100% 继承存档！',
               'warn',
             );
             return;
           }
           this.save = autoEquipUsableWeapon({ ...this.save, selectedClass: classId }, classId);
           this.wardrobeClass = classId;
+          const nextDef = getClassDef(classId);
+          this.hud?.setClassDef(nextDef);
           this.persist();
           this.renderHub();
         },
@@ -1792,6 +1803,10 @@ class AbyssApp {
         onStartChallenge: (kind) => {
           this.audio.unlock();
           this.startChallenge(kind);
+        },
+        onStartContraStage: (stageIndex) => {
+          this.audio.unlock();
+          this.startContraStage(stageIndex);
         },
         onSelectForgeItem: (uid) => {
           this.selectedForgeUid = uid;
@@ -2601,6 +2616,7 @@ class AbyssApp {
     bossPair?: boolean;
     timeTrial?: boolean;
     enemyHpMult?: number;
+    contraStageIndex?: number;
   }): void {
     if (!this.run) return;
     this.scene = 'combat';
@@ -2637,6 +2653,7 @@ class AbyssApp {
       aspectId: this.run.aspectId ?? undefined,
       timeTrial: opts.timeTrial,
       enemyHpMult: opts.enemyHpMult,
+      contraStageIndex: opts.contraStageIndex,
       cosmeticTrail: activeCosmetics.trail,
       modifier: this.run.challenge ? undefined : this.currentRoomModifier(),
       mods,
@@ -2819,6 +2836,11 @@ class AbyssApp {
         kills: payload.kills,
         demoMode: this.channel === 'demo',
       });
+    }
+
+    if (payload.roomMode === 'contra_assault') {
+      this.handleContraStageCleared(payload);
+      return;
     }
 
     if (this.run.challenge) {
@@ -3162,6 +3184,193 @@ class AbyssApp {
     });
   }
 
+  private startContraStage(stageIndex: number): void {
+    const unlocked = Math.max(1, this.save.records.contraUnlockedStage ?? 1);
+    const requested = Math.max(1, Math.min(CONTRA_STAGE_COUNT, Math.round(stageIndex)));
+    if (requested > unlocked) {
+      this.showToast(`请先通关第 ${requested - 1} 关解锁该关卡！`, 'warn');
+      return;
+    }
+    const stage = getContraStage(requested);
+    this.confirmDiscardPendingRun(() => {
+      const talents = computeTalentBonuses(this.save.talents);
+      const potionMax = 3 + talents.potionMaxBonus;
+      this.runEquippedOverrides = {};
+      this.pendingAspectOffer = false;
+      this.aspectDraftOptions = [];
+      this.run = {
+        map: generateRunMap({ seed: 20200 + stage.stageIndex }),
+        classId: this.save.selectedClass,
+        difficultyId: this.save.selectedDifficulty,
+        isDaily: false,
+        hpRatio: 1,
+        mpRatio: 1,
+        awakeningCharge: 35,
+        potions: { hp: potionMax, mp: potionMax },
+        potionMax,
+        rerollsLeft: 0,
+        // Authentic Contra 3-Lives lives inside CombatWorld; no external revive coins
+        reviveCoins: 0,
+        adReviveUsed: true,
+        gold: 0,
+        crystalsEarned: 0,
+        soulsEarned: 0,
+        itemsLooted: [],
+        boonIds: [],
+        duoIds: [],
+        campBonusAtkPct: 0,
+        endlessDepth: 0,
+        extractionMult: 1,
+        kills: 0,
+        elitesKilled: 0,
+        bossesKilled: 0,
+        pillarsCleared: 0,
+        treasureGoblinsKilled: 0,
+        maxCombo: 0,
+        duosTriggered: 0,
+        challenge: null,
+      };
+      telemetry.track('contra_stage_start', {
+        classId: this.run.classId,
+        difficultyId: this.run.difficultyId,
+        contraStage: stage.stageIndex,
+        channel: this.channel,
+        demoMode: this.channel === 'demo',
+      });
+      this.startCombatRoom({
+        roomMode: 'contra_assault',
+        act: stage.stageIndex,
+        layer: 0,
+        bgKey: stage.bgKey,
+        contraStageIndex: stage.stageIndex,
+      });
+      this.showToast(`🔥 ${stage.name} · ${stage.subtitle}`, 'epic');
+    });
+  }
+
+  private handleContraStageCleared(payload: CombatRoomClearPayload): void {
+    const run = this.run;
+    if (!run) return;
+    const stageIndex = payload.contraStageIndex ?? this.world?.contraStageIndex ?? 1;
+    const livesLeft = payload.contraLivesLeft ?? this.world?.contraLives ?? 1;
+    const score = payload.contraScore ?? this.world?.contraScore ?? 0;
+    const stage = getContraStage(stageIndex);
+    const classId = run.classId;
+    const isEn = getLocale() === 'en-US';
+
+    this.scene = 'victory_cards';
+    this.resetAllInputs();
+    this.syncViewportMode();
+    this.updatePresence();
+    this.audio.playSfx('epic_fanfare');
+
+    // Apply Contra stage rewards, best score, unlock next stage & 10-hero roster progress
+    const settled = applyContraClearToSave(this.save, stageIndex, livesLeft, score);
+    let nextSave = recordHeroRosterProgress(settled.save, classId);
+    nextSave = {
+      ...nextSave,
+      stats: {
+        ...nextSave.stats,
+        totalKills: nextSave.stats.totalKills + payload.kills,
+        bossesKilled: nextSave.stats.bossesKilled + 1,
+        highestCombo: Math.max(nextSave.stats.highestCombo, payload.maxCombo),
+      },
+    };
+
+    // Settle Class Mastery XP, Rolling Bounties & Battle Pass XP
+    const engRes = applyRunToEngagement(this.engagement, this.buildRunEngagementInput(true));
+    this.engagement = engRes.state;
+    saveEngagementState(this.engagement);
+    if (engRes.settlement.levelsGained > 0) {
+      nextSave = {
+        ...nextSave,
+        abyssCrystals: nextSave.abyssCrystals + engRes.settlement.bonusCrystals,
+        abyssShards: nextSave.abyssShards + engRes.settlement.bonusShards,
+      };
+    }
+
+    this.awardBattlePassXp(settled.reward.battlePassXp, false);
+    telemetry.track('contra_stage_clear', {
+      classId,
+      difficultyId: run.difficultyId,
+      contraStage: stageIndex,
+      contraScore: score,
+      durationSec: Math.round(payload.clearTimeSec),
+      kills: payload.kills,
+      maxCombo: payload.maxCombo,
+      channel: this.channel,
+      demoMode: this.channel === 'demo',
+    });
+
+    this.save = this.evaluateAndSyncAchievements(nextSave);
+    this.persist();
+    this.syncProgressionCosmetics(true);
+    clearRunSnapshot();
+    this.run = null;
+    this.runEquippedOverrides = {};
+
+    const hasNext = stageIndex < CONTRA_STAGE_COUNT;
+    const titleText = hasNext ? t('contra.clear.title') : t('contra.clear.allClearTitle');
+    const stageTitle = isEn
+      ? `Stage ${stageIndex} · ${t(`contra.stage.${stageIndex}`)}`
+      : stage.name;
+    const bestScore = this.save.records.contraBestScores?.[stageIndex] ?? score;
+    const r = settled.reward;
+
+    this.modalLayer.innerHTML = `
+      <div class="contra-clear-modal" id="contra-clear-modal" role="dialog" aria-modal="true">
+        <div class="ornate-panel contra-clear-card">
+          <div class="badge-pill" style="align-self:center;border-color:#ff7b4a;color:#ffd994">${stageTitle}</div>
+          <h2 style="margin:0;color:#ffe69b;font-size:24px">${titleText}</h2>
+          <div class="contra-clear-rank" title="Rank ${r.rank}">${r.rank}</div>
+          <div style="font-size:12px;color:#d6c7e6">
+            ${getClassDef(classId).name} · ${payload.clearTimeSec.toFixed(1)}s · ❤️ ×${livesLeft}${r.flawless ? ' (无伤完美通关!)' : ''}${settled.isNewBest ? ' · 🏆 新纪录!' : ''}
+          </div>
+          <div class="contra-clear-stats">
+            <div class="contra-clear-stat">
+              <span style="font-size:11px;color:#b8abc8">${t('contra.clear.score')}</span>
+              <strong style="font-size:16px;color:#ffe380">${score.toLocaleString()}</strong>
+            </div>
+            <div class="contra-clear-stat">
+              <span style="font-size:11px;color:#b8abc8">${t('contra.clear.bestScore')}</span>
+              <strong style="font-size:16px;color:#9ef7c8">${bestScore.toLocaleString()}</strong>
+            </div>
+            <div class="contra-clear-stat">
+              <span style="font-size:11px;color:#b8abc8">通关战利品</span>
+              <strong style="font-size:13px;color:#ffd24c">+${r.gold} 金币 · +${r.crystals} 💎 · +${r.shards} 残片</strong>
+            </div>
+            <div class="contra-clear-stat">
+              <span style="font-size:11px;color:#b8abc8">成长经验</span>
+              <strong style="font-size:13px;color:#8ce9ff">+${r.battlePassXp} 战令XP · +${engRes.settlement.xpGained} 精通XP</strong>
+            </div>
+          </div>
+          <div class="contra-clear-actions">
+            ${
+              hasNext
+                ? `<button class="gold-btn" id="contra-next-btn" type="button">${t('contra.clear.nextStage')} ▶</button>`
+                : ''
+            }
+            <button class="iron-btn" id="contra-replay-btn" type="button">${t('contra.clear.replay')}</button>
+            <button class="iron-btn" id="contra-hub-btn" type="button">${t('contra.clear.returnHub')}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#contra-next-btn')?.addEventListener('click', () => {
+      this.modalLayer.innerHTML = '';
+      this.startContraStage(stageIndex + 1);
+    });
+    this.modalLayer.querySelector('#contra-replay-btn')?.addEventListener('click', () => {
+      this.modalLayer.innerHTML = '';
+      this.startContraStage(stageIndex);
+    });
+    this.modalLayer.querySelector('#contra-hub-btn')?.addEventListener('click', () => {
+      this.modalLayer.innerHTML = '';
+      this.enterHub();
+    });
+  }
+
   private challengeHudText(): string | null {
     const ch = this.run?.challenge;
     if (!ch || !this.world) return null;
@@ -3236,7 +3445,7 @@ class AbyssApp {
           );
           this.startCombatRoom({
             roomMode: 'endless_abyss',
-            act: 3,
+            act: ACT_COUNT,
             layer: LAYERS_PER_ACT - 1,
             endlessDepth: this.run.endlessDepth,
             bgKey: 'bg-abyss',
@@ -3435,13 +3644,19 @@ class AbyssApp {
       },
       onPlayAgain: !this.run.challenge
         ? () => {
+            const wasContra = this.world?.roomMode === 'contra_assault';
+            const contraIdx = this.world?.contraStageIndex ?? 1;
             if (this.run) {
               this.run.gold = goldRetained;
               this.run.crystalsEarned = crystalsRetained;
               this.run.itemsLooted = [];
             }
             this.commitRunToSave(false);
-            this.startNewRun();
+            if (wasContra) {
+              this.startContraStage(contraIdx);
+            } else {
+              this.startNewRun();
+            }
           }
         : undefined,
     });
@@ -3593,6 +3808,13 @@ class AbyssApp {
       channel: this.channel,
       demoMode: this.channel === 'demo',
     });
+
+    if (cleared) {
+      next = recordHeroRosterProgress(next, run.classId);
+    }
+    if (fullClear && run.map.currentAct >= ACT_COUNT) {
+      next = recordAchievementMedal(next, V2_ACHIEVEMENT_MEDALS.campaign5ActClear);
+    }
 
     this.save = this.evaluateAndSyncAchievements(next);
     this.persist();

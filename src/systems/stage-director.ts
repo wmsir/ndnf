@@ -1,4 +1,5 @@
 import {
+  ACT_COUNT,
   FLOOR_MAX_Y,
   FLOOR_MIN_Y,
   ROOM_LEFT_PAD,
@@ -20,13 +21,90 @@ export const PACING_TARGETS: Record<RoomMode, number> = {
   hell_pillar: 36,
   boss: 56,
   endless_abyss: 48,
+  contra_assault: 110,
 };
 
 export const SESSION_PACING_SUMMARY = {
   roomSeconds: '35~65 秒',
   actMinutes: '4~5 分钟',
-  fullRunMinutes: '12~15 分钟',
+  fullRunMinutes: '16~22 分钟',
 } as const;
+
+export interface ActDirectorSpec {
+  act: 1 | 2 | 3 | 4 | 5;
+  name: string;
+  subtitle: string;
+  bgKey: 'bg-forest' | 'bg-ruins' | 'bg-volcano' | 'bg-citadel' | 'bg-abyss';
+  bossId: EnemyId;
+  bossName: string;
+  bossVariant: 'projection' | 'finale' | null;
+  bossTheme: 'tau' | 'projection' | 'fortress' | 'archon' | 'finale';
+  accentColor: string;
+}
+
+/** Canonical 5-Act campaign metadata shared by map, world boss spawns, and UI headers. */
+export const ACT_DIRECTOR_SPECS: Record<1 | 2 | 3 | 4 | 5, ActDirectorSpec> = {
+  1: {
+    act: 1,
+    name: '幽影古林',
+    subtitle: '暮光古林 · 裂隙外围',
+    bgKey: 'bg-forest',
+    bossId: 'boss_tau',
+    bossName: '铁角督军·莫格罗斯',
+    bossVariant: null,
+    bossTheme: 'tau',
+    accentColor: '#52e088',
+  },
+  2: {
+    act: 2,
+    name: '荒漠遗迹',
+    subtitle: '灰烬遗迹 · 守卫高墙',
+    bgKey: 'bg-ruins',
+    bossId: 'boss_abyss_lord',
+    bossName: '星陨秘影 · 裂隙化身',
+    bossVariant: 'projection',
+    bossTheme: 'projection',
+    accentColor: '#5ce6ff',
+  },
+  3: {
+    act: 3,
+    name: '熔岩要塞',
+    subtitle: '熔岩要塞 · 锻铁核心',
+    bgKey: 'bg-volcano',
+    bossId: 'boss_iron_fortress',
+    bossName: '熔铁堡垒核心',
+    bossVariant: null,
+    bossTheme: 'fortress',
+    accentColor: '#ff7b36',
+  },
+  4: {
+    act: 4,
+    name: '苍穹浮城',
+    subtitle: '苍穹浮城 · 霜星圣殿',
+    bgKey: 'bg-citadel',
+    bossId: 'boss_abyss_lord',
+    bossName: '苍穹执政官 · 霜星圣影',
+    bossVariant: 'projection',
+    bossTheme: 'archon',
+    accentColor: '#7dd3fc',
+  },
+  5: {
+    act: 5,
+    name: '深渊王座',
+    subtitle: '深渊王座 · 终焉回响',
+    bgKey: 'bg-abyss',
+    bossId: 'boss_abyss_lord',
+    bossName: '深渊魔君 · 终焉',
+    bossVariant: 'finale',
+    bossTheme: 'finale',
+    accentColor: '#c084fc',
+  },
+};
+
+export function getActDirectorSpec(act: number): ActDirectorSpec {
+  const clamped = Math.max(1, Math.min(ACT_COUNT, Math.round(act))) as 1 | 2 | 3 | 4 | 5;
+  return ACT_DIRECTOR_SPECS[clamped] ?? ACT_DIRECTOR_SPECS[1];
+}
 
 export type DirectorFlowLabel = '护航减压' | '心流平衡' | '顺风施压';
 
@@ -183,9 +261,9 @@ export function updateRunFlowRating(
 }
 
 /**
- * Calibrated Act & Layer progression curve.
- * Keeps Act 1 snappy yet meaty (~35s rooms), makes Act 2 Boss ("Projection") a fair
- * bridge instead of a sudden spike, and crowns Act 3 Boss ("True Form") as the climax.
+ * Calibrated 5-Act & Layer progression curve.
+ * Preserves verified Act 1–3 combat curves (keeping playtest benchmarks & challenge modes intact)
+ * while adding Act 3 Iron Fortress, Act 4 Sky Citadel Archon, and Act 5 Final Abyss Lord scaling.
  */
 export function getActDifficultyCurve(
   act: number,
@@ -193,7 +271,7 @@ export function getActDifficultyCurve(
   _roomMode: RoomMode,
   enemyId?: EnemyId,
 ): { hpScale: number; atkScale: number } {
-  const safeAct = Math.max(1, Math.min(3, Math.round(act)));
+  const safeAct = Math.max(1, Math.min(ACT_COUNT, Math.round(act)));
   const safeLayer = Math.max(0, layer);
 
   if (enemyId === 'boss_tau') {
@@ -203,19 +281,34 @@ export function getActDifficultyCurve(
     };
   }
 
-  if (enemyId === 'boss_abyss_lord') {
-    if (safeAct <= 2) {
-      // Act 2: 深渊魔君·投影 — stepped clearly between Act 1 Tau and Act 3 Finale
-      return { hpScale: 3.05, atkScale: 0.78 };
-    }
-    // Act 3: 深渊魔君·终焉 — true climactic finale scaling against late-run boon stacks
-    return { hpScale: 6.15, atkScale: 0.75 };
+  if (enemyId === 'boss_iron_fortress') {
+    if (safeAct <= 2) return { hpScale: 2.85, atkScale: 0.74 };
+    if (safeAct === 3) return { hpScale: 3.45, atkScale: 0.78 };
+    if (safeAct === 4) return { hpScale: 4.15, atkScale: 0.84 };
+    return { hpScale: 4.85, atkScale: 0.9 };
   }
 
-  const hpTable = [2.2, 2.48, 5.65];
-  const atkTable = [0.88, 0.94, 0.98];
-  const hpBase = hpTable[safeAct - 1] ?? 1.48;
-  const atkBase = atkTable[safeAct - 1] ?? 1.14;
+  if (enemyId === 'boss_abyss_lord') {
+    if (safeAct <= 2) {
+      // Act 2: 星陨秘影 · 裂隙化身
+      return { hpScale: 3.05, atkScale: 0.78 };
+    }
+    if (safeAct === 3) {
+      // Act 3 legacy / Boss Rush parity
+      return { hpScale: 6.15, atkScale: 0.75 };
+    }
+    if (safeAct === 4) {
+      // Act 4: 苍穹执政官 · 霜星圣影
+      return { hpScale: 6.55, atkScale: 0.82 };
+    }
+    // Act 5: 深渊魔君 · 终焉
+    return { hpScale: 7.45, atkScale: 0.88 };
+  }
+
+  const hpTable = [2.2, 2.48, 5.65, 6.65, 7.8];
+  const atkTable = [0.88, 0.94, 0.98, 1.04, 1.1];
+  const hpBase = hpTable[safeAct - 1] ?? 2.2;
+  const atkBase = atkTable[safeAct - 1] ?? 0.94;
 
   return {
     hpScale: Number((hpBase * (1 + safeLayer * 0.06)).toFixed(3)),
@@ -238,7 +331,6 @@ function pickSafeWaveX(
     } else {
       x = clamp(playerX - 300 - rng() * 240, minX, maxX);
     }
-    // If still clipped against a wall, spawn cleanly across the opposite corridor
     if (Math.abs(x - playerX) < 240) {
       x = playerX > WORLD_ROOM_W * 0.5 ? minX + rng() * 140 : maxX - rng() * 140;
     }
@@ -247,7 +339,8 @@ function pickSafeWaveX(
 }
 
 /**
- * Generates role-balanced, anti-face-spawn wave rosters for combat & endless rooms.
+ * Generates role-balanced, anti-face-spawn wave rosters for combat & endless rooms across Acts 1–5.
+ * Acts 3–4 tastefully blend `assault_trooper` and `turret_bunker` (capped to avoid bullet clutter).
  */
 export function composeWaveSpawns(opts: {
   act: number;
@@ -262,14 +355,20 @@ export function composeWaveSpawns(opts: {
   const laneSpan = Math.max(40, FLOOR_MAX_Y - FLOOR_MIN_Y - 52);
   const spawns: WaveSpawnPlan[] = [];
   let rangedCount = 0;
+  let turretCount = 0;
 
   const chooseEnemy = (pool: EnemyId[], fallback: EnemyId): EnemyId => {
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       const candidate = pool[Math.floor(rng() * pool.length)] ?? fallback;
-      const isRangedRole = candidate === 'goblin_thrower' || candidate === 'abyss_caller';
-      if (isRangedRole && rangedCount >= 2) {
-        continue;
-      }
+      const isTurret = candidate === 'turret_bunker';
+      const isRangedRole =
+        candidate === 'goblin_thrower' ||
+        candidate === 'abyss_caller' ||
+        candidate === 'turret_bunker' ||
+        candidate === 'assault_trooper';
+      if (isTurret && turretCount >= 1) continue;
+      if (isRangedRole && rangedCount >= 2) continue;
+      if (isTurret) turretCount += 1;
       if (isRangedRole) rangedCount += 1;
       return candidate;
     }
@@ -277,12 +376,18 @@ export function composeWaveSpawns(opts: {
   };
 
   if (wave === 1) {
-    const count = isEndless ? 5 : Math.min(5, 4 + Math.floor(act / 2));
+    const count = isEndless ? 5 : Math.min(6, 4 + Math.floor(act / 2));
     const pool: EnemyId[] = isEndless
-      ? ['lugaru', 'shield_warden', 'abyss_caller', 'abyss_demon']
+      ? ['lugaru', 'shield_warden', 'abyss_caller', 'assault_trooper', 'abyss_demon']
       : act === 1
         ? ['goblin', 'goblin_thrower', 'lugaru']
-        : ['goblin', 'shield_warden', 'lugaru', 'abyss_caller', 'elite_lugaru'];
+        : act === 2
+          ? ['goblin', 'shield_warden', 'lugaru', 'abyss_caller', 'elite_lugaru']
+          : act === 3
+            ? ['assault_trooper', 'shield_warden', 'lugaru', 'turret_bunker', 'elite_lugaru']
+            : act === 4
+              ? ['assault_trooper', 'abyss_caller', 'shield_warden', 'turret_bunker', 'abyss_demon']
+              : ['assault_trooper', 'shield_warden', 'abyss_caller', 'elite_lugaru', 'abyss_demon'];
 
     for (let i = 0; i < count; i++) {
       const eid = chooseEnemy(pool, 'goblin');
@@ -296,22 +401,29 @@ export function composeWaveSpawns(opts: {
 
   if (wave === 2) {
     const extraHard = flowRating >= 0.35 && act >= 2 ? 1 : 0;
-    const count = isEndless ? 6 : 5 + (act >= 2 ? 1 : 0) + extraHard;
+    const count = isEndless ? 6 : Math.min(7, 5 + (act >= 2 ? 1 : 0) + extraHard);
     const pool: EnemyId[] = isEndless
-      ? ['lugaru', 'shield_warden', 'abyss_caller', 'elite_lugaru', 'abyss_demon']
+      ? ['lugaru', 'shield_warden', 'abyss_caller', 'assault_trooper', 'elite_lugaru', 'abyss_demon']
       : act === 1
         ? ['goblin', 'goblin_thrower', 'lugaru', 'shield_warden']
-        : ['shield_warden', 'lugaru', 'abyss_caller', 'elite_lugaru', 'abyss_demon'];
+        : act === 2
+          ? ['shield_warden', 'lugaru', 'abyss_caller', 'elite_lugaru', 'abyss_demon']
+          : act === 3
+            ? ['assault_trooper', 'shield_warden', 'turret_bunker', 'elite_lugaru', 'abyss_demon']
+            : act === 4
+              ? ['assault_trooper', 'abyss_caller', 'shield_warden', 'turret_bunker', 'abyss_demon']
+              : ['assault_trooper', 'shield_warden', 'abyss_caller', 'elite_lugaru', 'abyss_demon'];
 
     for (let i = 0; i < count; i++) {
       const eid =
         i === 0 && act >= 2
           ? 'shield_warden'
-          : i === 1 && act >= 2 && rangedCount < 2
-            ? ((rangedCount += 1), 'abyss_caller')
-            : chooseEnemy(pool, 'lugaru');
-      // Keep tight combat staging near the player without face-spawning
-      const flankLeft = i === count - 1 && playerX > 560;
+          : i === 1 && (act === 3 || act === 4) && turretCount < 1 && rangedCount < 2
+            ? ((turretCount += 1), (rangedCount += 1), 'turret_bunker')
+            : i === 1 && act >= 2 && rangedCount < 2
+              ? ((rangedCount += 1), 'abyss_caller')
+              : chooseEnemy(pool, 'lugaru');
+      const flankLeft = i === count - 1 && playerX > 560 && eid !== 'turret_bunker';
       const anchorX = clamp(playerX + 340, 740, 1260);
       const rawX = flankLeft
         ? Math.max(ROOM_LEFT_PAD + 110, playerX - 340)
@@ -323,7 +435,7 @@ export function composeWaveSpawns(opts: {
     return spawns;
   }
 
-  // Wave 3 (Final Wave): 1-2 Elites + 3-4 escorts (with Shield Warden / Abyss Caller tactical roles)
+  // Wave 3 (Final Wave): 1-2 Elites + 3-4 escorts (with Shield Warden / Abyss Caller / Assault Trooper tactical roles)
   const eliteCount =
     flowRating <= -0.4 && act <= 2 ? 1 : isEndless || act >= 2 ? 2 : 1;
   const eliteId: EnemyId = isEndless || act >= 2 ? 'abyss_demon' : 'elite_lugaru';
@@ -339,7 +451,12 @@ export function composeWaveSpawns(opts: {
   const escortPool: EnemyId[] =
     act === 1
       ? ['goblin', 'goblin_thrower', 'lugaru', 'shield_warden']
-      : ['lugaru', 'shield_warden', 'abyss_caller', 'elite_lugaru'];
+      : act === 2
+        ? ['lugaru', 'shield_warden', 'abyss_caller', 'elite_lugaru']
+        : act === 3 || act === 4
+          ? ['assault_trooper', 'shield_warden', 'abyss_caller', 'elite_lugaru']
+          : ['assault_trooper', 'shield_warden', 'abyss_caller', 'abyss_demon'];
+
   for (let i = 0; i < escortCount; i++) {
     const eid =
       i === 0
@@ -724,11 +841,13 @@ export function computeCombatNavigation(input: {
   }
 
   const wavePrefix =
-    input.roomMode === 'boss'
-      ? '⚔️ 首领战'
-      : input.roomMode === 'hell_pillar'
-        ? `🔮 狂宴柱 ${input.waveIndex}/${input.totalWaves}`
-        : `⚔️ 第 ${input.waveIndex}/${input.totalWaves} 波`;
+    input.roomMode === 'contra_assault'
+      ? '🔥 魂斗罗突袭'
+      : input.roomMode === 'boss'
+        ? '⚔️ 首领战'
+        : input.roomMode === 'hell_pillar'
+          ? `🔮 狂宴柱 ${input.waveIndex}/${input.totalWaves}`
+          : `⚔️ 第 ${input.waveIndex}/${input.totalWaves} 波`;
 
   return {
     phase: 'fight',

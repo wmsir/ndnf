@@ -94,7 +94,9 @@ function testBossPair() {
     timed.step(FIXED_DT, neutral);
   }
   assert.ok(timed.enemies.some((e) => e.enemyId === 'boss_abyss_lord'), 'the Lord arrives after 20 seconds');
-  const solo = new CombatWorld({ seed: 5, classId: 'warden', difficultyId: 'normal', roomMode: 'boss', act: 3, layer: 5, callbacks: noop });
+  const soloAct3 = new CombatWorld({ seed: 5, classId: 'warden', difficultyId: 'normal', roomMode: 'boss', act: 3, layer: 5, callbacks: noop });
+  assert.ok(soloAct3.enemies.some((e) => e.enemyId === 'boss_iron_fortress'), 'Act 3 boss is Iron Fortress');
+  const solo = new CombatWorld({ seed: 5, classId: 'warden', difficultyId: 'normal', roomMode: 'boss', act: 5, layer: 5, callbacks: noop });
   const soloLord = solo.enemies.find((e) => e.enemyId === 'boss_abyss_lord');
   const pairLord = bosses.find((e) => e.enemyId === 'boss_abyss_lord');
   assert.ok(pairLord.maxHp < soloLord.maxHp, 'paired bosses have reduced HP');
@@ -213,6 +215,8 @@ function testSaveMigration() {
   assert.deepEqual(legacy.records.medals, []);
   assert.equal(legacy.stats.bossRushClears, 0);
   assert.equal(legacy.stats.totalKills, 50);
+  assert.equal(legacy.records.contraUnlockedStage, 1, 'legacy saves default Contra stage unlock to 1');
+  assert.deepEqual(legacy.records.contraBestScores, {}, 'legacy saves default Contra scores cleanly');
 
   const fresh = normalizeSave({});
   assert.equal(fresh.tutorial.combatDone, false, 'new players get the tutorial');
@@ -231,6 +235,8 @@ function testSaveMigration() {
 }
 
 function testAchievements() {
+  assert.equal(Object.keys(CLASSES).length, 10, 'v2.0 has 10 playable classes');
+  assert.equal(ACHIEVEMENTS.length, 29, 'v2.0 has 29 achievements');
   const ids = new Set(ACHIEVEMENTS.map((a) => a.id));
   assert.equal(ids.size, ACHIEVEMENTS.length, 'unique ids');
   const stats = createDefaultSave().stats;

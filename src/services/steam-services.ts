@@ -52,6 +52,12 @@ const CLASS_LABEL: Record<ClassId, string> = {
   blademaster: '流光剑客',
   elementalist: '虚咒术士',
   warden: '霜戟守望',
+  gunner: '赤星游侠',
+  assassin: '影刃织夜',
+  paladin: '圣辉裁决',
+  brawler: '烈拳破军',
+  archer: '翠风游隼',
+  mecha: '机甲炮师',
 };
 
 /** Formats a concise localized Rich Presence status string for Steam Friends & Overlay. */

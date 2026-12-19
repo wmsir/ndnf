@@ -3,13 +3,16 @@ import { webcrypto } from 'node:crypto';
 
 import {
   AURAS,
+  HERO_SIGNATURE_SKINS,
   PRODUCTS,
   PRODUCT_MAP,
   SKINS,
   STARLIGHT_COSMETIC_COSTS,
   TITLES,
   TRAILS,
+  UNIVERSAL_SKINS,
   getProductByCodeIndex,
+  getSkinsForClass,
 } from '../src/monetization/catalog.ts';
 import {
   equipCosmetic,
@@ -277,9 +280,20 @@ const code = await signRedeemCode(payload, pair.privateKey);
 
 // ---------------------------------------------------------------- expanded catalog, trails & channel policy
 {
-  assert.equal(SKINS.length, 7, 'catalog has 7 skins');
+  assert.equal(SKINS.length, 13, 'catalog has 13 total skins (7 universal + 6 hero signature)');
+  assert.equal(UNIVERSAL_SKINS.length, 7, 'catalog has 7 universal skins');
+  assert.equal(HERO_SIGNATURE_SKINS.length, 6, 'catalog has 6 v2.0 hero signature skins');
   for (const id of ['default', 'dawn', 'frost', 'venom', 'ember', 'eclipse', 'seraph']) {
-    assert.ok(SKINS.some((s) => s.id === id), `skin ${id} exists`);
+    assert.ok(UNIVERSAL_SKINS.some((s) => s.id === id), `universal skin ${id} exists`);
+  }
+  for (const cid of ['gunner', 'assassin', 'paladin', 'brawler', 'archer', 'mecha']) {
+    assert.equal(getSkinsForClass(cid).length, 8, `${cid} sees 7 universal + 1 signature skin`);
+  }
+  for (const cid of ['berserker', 'blademaster', 'elementalist', 'warden']) {
+    assert.equal(getSkinsForClass(cid).length, 7, `legacy ${cid} sees 7 universal skins`);
+  }
+  for (const sk of SKINS) {
+    assert.equal(sk.priceCny ?? 0, 0, `skin ${sk.id} has zero unpurchasable RMB price`);
   }
   assert.equal(AURAS.length, 7, 'catalog has default + 6 custom auras');
   for (const id of ['default', 'dawn', 'frost', 'jade', 'prism', 'crimson_eclipse', 'celestial']) {

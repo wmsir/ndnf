@@ -1,8 +1,27 @@
-import type { AchievementDef, SaveData } from '../types.ts';
+import type { AchievementDef, ClassId, SaveData } from '../types.ts';
 
 // ============================================================================
-// 23 Achievements with Claimable Abyss Crystals
+// 29 Achievements (23 Core + 6 v2.0 Contra / 5-Act / 10-Hero Roster Milestones)
 // ============================================================================
+
+export const V2_ACHIEVEMENT_MEDALS = {
+  contraFlawless: 'contra_flawless',
+  campaign5ActClear: 'campaign_5act_clear',
+  heroUsedPrefix: 'hero_used_',
+} as const;
+
+const ALL_CLASS_IDS: readonly ClassId[] = [
+  'berserker',
+  'blademaster',
+  'elementalist',
+  'warden',
+  'gunner',
+  'assassin',
+  'paladin',
+  'brawler',
+  'archer',
+  'mecha',
+];
 
 export const ACHIEVEMENTS: AchievementDef[] = [
   {
@@ -170,7 +189,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_covenant_4',
     name: '立契者',
-    desc: '在深渊契约热度 4 以上打通三幕。',
+    desc: '在深渊契约热度 4 以上打通深渊全幕。',
     icon: '📜',
     rewardCrystals: 40,
     target: 4,
@@ -179,7 +198,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_covenant_10',
     name: '深渊之主',
-    desc: '在深渊契约热度 10 以上打通三幕。',
+    desc: '在深渊契约热度 10 以上打通深渊全幕。',
     icon: '🔥',
     rewardCrystals: 80,
     target: 10,
@@ -212,11 +231,137 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     target: 1,
     statKey: 'weeklyClears',
   },
+
+  // ---------------- v2.0.0: Contra Assault, 5-Act Campaign & 10-Hero Roster ----------------
+  {
+    id: 'ach_contra_stage1',
+    name: '丛林突袭先锋',
+    desc: '在魂斗罗横版闯关模式中打通第 1 关「丛林突袭」。',
+    icon: '🎯',
+    rewardCrystals: 35,
+    target: 1,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_contra_all5',
+    name: '钢铁防线征服者',
+    desc: '打通魂斗罗横版闯关模式全部 5 大要塞关卡。',
+    icon: '🏆',
+    rewardCrystals: 80,
+    target: 5,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_contra_flawless',
+    name: '一命通关大师',
+    desc: '在魂斗罗横版闯关模式中以满 3 命无阵亡完美通关任意关卡。',
+    icon: '🛡️',
+    rewardCrystals: 60,
+    target: 1,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_campaign_5act',
+    name: '五幕破晓征服者',
+    desc: '完成完整五幕深渊主线征程并击败深渊王座终焉魔君。',
+    icon: '👑',
+    rewardCrystals: 70,
+    target: 1,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_roster_5_heroes',
+    name: '群星集结',
+    desc: '使用 5 位不同职业完成过征程、挑战或魂斗罗关卡。',
+    icon: '🌟',
+    rewardCrystals: 45,
+    target: 5,
+    statKey: 'runsStarted',
+  },
+  {
+    id: 'ach_roster_10_heroes',
+    name: '十英全精通',
+    desc: '使用全部 10 位职业完成过征程、挑战或魂斗罗关卡。',
+    icon: '⚔️',
+    rewardCrystals: 100,
+    target: 10,
+    statKey: 'runsStarted',
+  },
 ];
 
 export const ACHIEVEMENT_MAP: Record<string, AchievementDef> = Object.fromEntries(
   ACHIEVEMENTS.map((a) => [a.id, a]),
 );
+
+/** Counts distinct hero classes recorded across challenge bests & roster medals. */
+export function countRosterHeroesCleared(save: SaveData): number {
+  const seen = new Set<ClassId>();
+  const classSet = new Set<string>(ALL_CLASS_IDS);
+
+  for (const cid of Object.keys(save.records.bossRushBest ?? {})) {
+    if (classSet.has(cid)) seen.add(cid as ClassId);
+  }
+  for (const cid of Object.keys(save.records.trialBest ?? {})) {
+    if (classSet.has(cid)) seen.add(cid as ClassId);
+  }
+  for (const m of save.records.medals ?? []) {
+    if (m.startsWith(V2_ACHIEVEMENT_MEDALS.heroUsedPrefix)) {
+      const cid = m.slice(V2_ACHIEVEMENT_MEDALS.heroUsedPrefix.length);
+      if (classSet.has(cid)) seen.add(cid as ClassId);
+    }
+  }
+  return seen.size;
+}
+
+const CUSTOM_ACHIEVEMENT_EVALUATORS: Record<string, (save: SaveData) => number> = {
+  ach_contra_stage1: (save) => {
+    const unlocked = save.records.contraUnlockedStage ?? 1;
+    const s1 = save.records.contraBestScores?.[1] ?? 0;
+    return unlocked >= 2 || s1 > 0 || save.records.medals.includes('contra_clear_1') ? 1 : 0;
+  },
+  ach_contra_all5: (save) => {
+    const scores = save.records.contraBestScores ?? {};
+    let cleared = 0;
+    for (let i = 1; i <= 5; i++) {
+      if ((scores[i] ?? 0) > 0 || save.records.medals.includes(`contra_clear_${i}`)) {
+        cleared += 1;
+      }
+    }
+    return cleared;
+  },
+  ach_contra_flawless: (save) =>
+    save.records.medals.includes(V2_ACHIEVEMENT_MEDALS.contraFlawless) ? 1 : 0,
+  ach_campaign_5act: (save) =>
+    save.records.medals.includes(V2_ACHIEVEMENT_MEDALS.campaign5ActClear) ||
+    (save.stats.runsCleared >= 1 && save.stats.bossesKilled >= 5)
+      ? 1
+      : 0,
+  ach_roster_5_heroes: (save) => countRosterHeroesCleared(save),
+  ach_roster_10_heroes: (save) => countRosterHeroesCleared(save),
+};
+
+function getAchievementCurrentValue(save: SaveData, ach: AchievementDef): number {
+  const custom = CUSTOM_ACHIEVEMENT_EVALUATORS[ach.id];
+  if (custom) return custom(save);
+  return save.stats[ach.statKey] ?? 0;
+}
+
+/** Idempotently records a v2.0 achievement medal (e.g. `contra_flawless` or `campaign_5act_clear`). */
+export function recordAchievementMedal(save: SaveData, medal: string): SaveData {
+  if (!medal || save.records.medals.includes(medal)) return save;
+  return {
+    ...save,
+    records: {
+      ...save.records,
+      medals: [...save.records.medals, medal],
+    },
+  };
+}
+
+/** Idempotently records that the player completed a run/stage with a given hero for 10-hero roster milestones. */
+export function recordHeroRosterProgress(save: SaveData, classId: ClassId): SaveData {
+  return recordAchievementMedal(save, `${V2_ACHIEVEMENT_MEDALS.heroUsedPrefix}${classId}`);
+}
 
 export function evaluateAchievements(save: SaveData): {
   save: SaveData;
@@ -227,7 +372,7 @@ export function evaluateAchievements(save: SaveData): {
 
   for (const ach of ACHIEVEMENTS) {
     if (unlockedSet.has(ach.id)) continue;
-    const val = save.stats[ach.statKey] ?? 0;
+    const val = getAchievementCurrentValue(save, ach);
     if (val >= ach.target) {
       unlockedSet.add(ach.id);
       newlyUnlocked.push(ach);
@@ -315,7 +460,7 @@ export function getAchievementProgress(save: SaveData): AchievementView[] {
   const claimedSet = new Set(save.claimedAchievements);
 
   return ACHIEVEMENTS.map((def) => {
-    const current = save.stats[def.statKey] ?? 0;
+    const current = getAchievementCurrentValue(save, def);
     const unlocked = unlockedSet.has(def.id) || current >= def.target;
     const claimed = claimedSet.has(def.id);
     return { def, current, unlocked, claimed };

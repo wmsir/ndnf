@@ -14,7 +14,9 @@ import {
   SET_META,
 } from '../data/constants.ts';
 import { CLASSES } from '../data/classes.ts';
+import { CLASS_ASPECTS } from '../data/aspects.ts';
 import { computeEquipmentBonuses, SET_BONUSES } from '../data/equipment.ts';
+import { getContraStages } from '../systems/contra.ts';
 import {
   canUpgradeTalent,
   computeTalentBonuses,
@@ -209,6 +211,7 @@ export interface HubHandlers {
   onToggleDaily: () => void;
   onStartRun: () => void;
   onStartChallenge: (kind: ChallengeKind) => void;
+  onStartContraStage?: (stageIndex: number) => void;
   onSelectForgeItem: (uid: string) => void;
   onAttemptForge: (uid: string) => void;
   onEquipItem: (uid: string) => void;
@@ -231,6 +234,24 @@ const SLOT_LABEL: Record<EquipSlot, string> = {
   armor: '防具',
   accessory: '首饰',
 };
+
+type RosterFilter = 'all' | 'melee' | 'ranged';
+
+const HERO_ROSTER_ORDER: readonly ClassId[] = [
+  'berserker',
+  'blademaster',
+  'elementalist',
+  'warden',
+  'gunner',
+  'assassin',
+  'paladin',
+  'brawler',
+  'archer',
+  'mecha',
+];
+
+let activeRosterFilter: RosterFilter = 'all';
+let selectedContraStage = 1;
 
 export function mountHubScreen(
   container: HTMLElement,
@@ -337,31 +358,55 @@ export function mountHubScreen(
   let bodyHtml = '';
 
   if (view.activeTab === 'expedition') {
-    const classOrder: ClassId[] = ['berserker', 'blademaster', 'elementalist', 'warden'];
-    const classCards = classOrder
+    const contraStages = getContraStages();
+    const contraUnlocked = Math.max(1, Math.min(contraStages.length, save.records.contraUnlockedStage ?? 1));
+    const contraBestScores = save.records.contraBestScores ?? {};
+    if (selectedContraStage < 1 || selectedContraStage > contraUnlocked) {
+      selectedContraStage = contraUnlocked;
+    }
+    const activeContraStage = contraStages[selectedContraStage - 1] ?? contraStages[0];
+
+    const classCards = HERO_ROSTER_ORDER
+      .filter((cid) => Boolean(CLASSES[cid]))
       .map((cid) => {
         const c = CLASSES[cid];
+        const arch = c.archetype ?? 'melee';
         const portraitUrl =
           assets.getUrl(c.portrait) || `./assets/portraits/${c.portrait}.png`;
         const allowed = isClassAllowedInChannel(channel, cid);
         const isSel = save.selectedClass === cid && allowed;
         const displayName = isEn ? t(`class.${cid}`) : c.name;
+        const heroMastery = getClassMasteryInfo(cid, view.engagement?.masteryXp[cid] ?? 0);
+        const hidden = activeRosterFilter !== 'all' && arch !== activeRosterFilter;
+        const archLabel = arch === 'ranged' ? (isEn ? 'Ranged' : '远程') : (isEn ? 'Melee' : '近战');
         return `
-          <div class="class-card hok-hero-tile ${isSel ? 'selected' : ''} ${allowed ? '' : 'is-demo-locked'}" data-class-id="${cid}" ${allowed ? '' : 'data-demo-locked="1"'} style="--hero-accent:${c.accent}">
+          <div class="class-card hok-hero-tile ${isSel ? 'selected' : ''} ${allowed ? '' : 'is-demo-locked'}" data-class-id="${cid}" data-archetype="${arch}" ${allowed ? '' : 'data-demo-locked="1"'} style="--hero-accent:${c.accent};${hidden ? 'display:none;' : ''}">
             <div class="class-portrait-wrap hok-tile-portrait">
               <img src="${esc(portraitUrl)}" alt="${esc(displayName)}"${c.portraitFilter ? ` style="filter:${esc(c.portraitFilter)}"` : ''} />
+              <span class="hok-tile-mastery" title="职业精通等级">Lv.${heroMastery.level}</span>
               ${isSel ? `<span class="hok-tile-check">${isEn ? 'READY' : '出战'}</span>` : !allowed ? `<span class="hok-demo-lock-badge">🔒 ${esc(t('hub.demoLocked'))}</span>` : ''}
             </div>
             <div class="hok-tile-info">
               <div class="class-name-row">
                 <span class="class-name">${esc(displayName)}</span>
               </div>
-              <div class="hok-role-tag" style="color:${allowed ? c.accent : '#9b93b0'}">${allowed ? esc(c.roleTag) : `🔒 ${esc(t('hub.demoLocked'))}`}</div>
+              <div class="hok-tile-meta-row">
+                <span class="hok-arch-dot ${arch === 'ranged' ? 'is-ranged' : 'is-melee'}" aria-hidden="true"></span>
+                <span class="hok-role-tag" style="color:${allowed ? c.accent : '#9b93b0'}">${allowed ? esc(`${archLabel} · ${c.roleTag}`) : `🔒 ${esc(t('hub.demoLocked'))}`}</span>
+              </div>
             </div>
           </div>
         `;
       })
       .join('');
+
+    const rosterFiltersHtml = `
+      <div class="hero-roster-filters" id="hero-roster-filters" role="tablist" aria-label="${esc(t('hub.classSelect'))}">
+        <button class="hero-filter-btn ${activeRosterFilter === 'all' ? 'active' : ''}" data-roster-filter="all" type="button">${esc(t('hub.roster.all'))}</button>
+        <button class="hero-filter-btn ${activeRosterFilter === 'melee' ? 'active' : ''}" data-roster-filter="melee" type="button">${esc(t('hub.roster.melee'))}</button>
+        <button class="hero-filter-btn ${activeRosterFilter === 'ranged' ? 'active' : ''}" data-roster-filter="ranged" type="button">${esc(t('hub.roster.ranged'))}</button>
+      </div>
+    `;
 
     const diffOrder: DifficultyId[] = ['normal', 'expert', 'master', 'king'];
     const diffBtns = diffOrder
@@ -506,11 +551,84 @@ export function mountHubScreen(
       .join('');
 
     const initSkill = previewSkills[1] ?? previewSkills[0];
+    const activeAspects = CLASS_ASPECTS[activeCls.id] ?? [];
+    const aspectsStripHtml = activeAspects.length > 0
+      ? `<div class="hok-aspect-strip" id="hok-aspect-strip">
+          ${activeAspects
+            .map(
+              (asp) => `
+              <div class="hok-aspect-pill" title="${esc(`${asp.name}（${asp.tag}）：${asp.desc}`)}">
+                <span class="hok-aspect-ico">${renderGlyph(asp.icon)}</span>
+                <span class="hok-aspect-name">${esc(asp.name)}</span>
+                <span class="hok-aspect-tag">${esc(asp.tag)}</span>
+              </div>`,
+            )
+            .join('')}
+        </div>`
+      : '';
+
+    const contraStageButtonsHtml = contraStages
+      .map((st) => {
+        const unlocked = st.stageIndex <= contraUnlocked;
+        const best = contraBestScores[st.stageIndex] ?? 0;
+        const cleared = best > 0;
+        const isSel = st.stageIndex === selectedContraStage;
+        const stageShort = isEn ? t(`contra.stage.${st.stageIndex}`) : st.shortName;
+        return `
+          <button
+            class="contra-stage-btn ${isSel ? 'is-selected' : ''} ${cleared ? 'is-cleared' : ''} ${unlocked ? '' : 'is-locked'}"
+            data-contra-stage="${st.stageIndex}"
+            data-contra-name="${esc(stageShort)}"
+            data-contra-sub="${esc(st.subtitle)}"
+            ${unlocked ? '' : 'disabled'}
+            title="${unlocked ? esc(`${st.name}：${st.subtitle}`) : esc(t('contra.locked'))}"
+            type="button"
+          >
+            <span class="contra-stage-num">${unlocked ? `S${st.stageIndex}` : '🔒'}</span>
+            <span class="contra-stage-name">${esc(stageShort)}</span>
+            <span class="contra-stage-score">${cleared ? `★${best.toLocaleString()}` : unlocked ? (isEn ? 'OPEN' : '可出击') : (isEn ? 'LOCK' : '未解锁')}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const activeContraShort = isEn
+      ? t(`contra.stage.${activeContraStage.stageIndex}`)
+      : activeContraStage.shortName;
+
+    const contraCardHtml = `
+      <div class="contra-mode-card" id="hub-contra-card">
+        <div class="contra-mode-head">
+          <span class="contra-mode-title">🎮 ${esc(t('contra.modeTitle'))} · ${isEn ? '5 Assault Stages' : '5大推进关卡'}</span>
+          <span class="contra-mode-badge">S / L / M / F / B</span>
+        </div>
+        <div class="contra-mode-desc" id="hub-contra-desc">${esc(isEn ? t('contra.modeDesc') : '横版 5400px 推进 · 击落红胶囊抢 [S][L][M][F][B] 武器 · 经典 3 命强攻要塞首领')}</div>
+        <div class="contra-stage-grid" id="hub-contra-stage-grid">
+          ${contraStageButtonsHtml}
+        </div>
+        <button
+          class="bronze-btn primary contra-start-btn"
+          id="hub-contra-start-btn"
+          data-contra-launch="${selectedContraStage}"
+          type="button"
+        >
+          🚀 ${isEn ? `Deploy Stage ${selectedContraStage} · ${esc(activeContraShort)}` : `出击第 ${selectedContraStage} 关 · ${esc(activeContraShort)}`}
+        </button>
+      </div>
+    `;
+
+    const activeArchLabel =
+      (activeCls.archetype ?? 'melee') === 'ranged'
+        ? (isEn ? 'Ranged' : '远程')
+        : (isEn ? 'Melee' : '近战');
 
     bodyHtml = `
       <div class="expedition-grid hok-lobby-grid">
         <div class="gothic-panel hok-hero-roster class-cards-row">
-          ${classCards}
+          ${rosterFiltersHtml}
+          <div class="hero-roster-grid" id="hero-roster-grid">
+            ${classCards}
+          </div>
         </div>
 
         <div class="gothic-panel hok-hero-showcase" style="--hero-accent:${activeCls.accent}">
@@ -523,6 +641,7 @@ export function mountHubScreen(
               <div class="hok-showcase-name-row">
                 <span class="hok-showcase-name">${esc(isEn ? t(`class.${activeCls.id}`) : activeCls.name)}</span>
                 <span class="badge-pill" style="border-color:${activeCls.accent};color:${activeCls.accent};font-size:10px;padding:1px 7px">${esc(activeCls.title)}</span>
+                <span class="badge-pill" style="border-color:${activeCls.archetype === 'ranged' ? '#56d8ff' : '#ff9d5c'};color:${activeCls.archetype === 'ranged' ? '#9beeff' : '#ffd2a8'};font-size:10px;padding:1px 6px">${esc(activeArchLabel)}</span>
               </div>
               <div class="hok-passive-line">
                 <strong style="color:${activeCls.accent}">${esc(activeCls.passiveName)}：</strong>${esc(activeCls.passiveDesc)}
@@ -543,6 +662,8 @@ export function mountHubScreen(
               </div>
             </div>
           </div>
+
+          ${aspectsStripHtml}
 
           <div class="hok-skill-section">
             <div class="hok-skill-bar" id="hok-skill-bar">
@@ -568,8 +689,9 @@ export function mountHubScreen(
                   </div>`
                 : ''
             }
+            ${contraCardHtml}
             <div>
-              <div class="hok-sec-label">${esc(isEn ? t('hub.difficulty') : '远征契阶 · 深渊深度')}</div>
+              <div class="hok-sec-label">${esc(isEn ? t('hub.difficulty') : '远征契阶 · 五幕深渊')}</div>
               <div class="diff-grid">${diffBtns}</div>
             </div>
 
@@ -1038,6 +1160,47 @@ export function mountHubScreen(
       const cid = el.dataset.classId as ClassId;
       if (cid) handlers.onSelectClass(cid);
     });
+  });
+
+  // Roster filter pills (All 10 / Melee / Ranged)
+  const filterBtns = container.querySelectorAll<HTMLButtonElement>('[data-roster-filter]');
+  const rosterTiles = container.querySelectorAll<HTMLElement>('#hero-roster-grid [data-class-id]');
+  filterBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const f = (btn.dataset.rosterFilter ?? 'all') as RosterFilter;
+      activeRosterFilter = f;
+      filterBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      rosterTiles.forEach((tile) => {
+        const arch = tile.dataset.archetype ?? 'melee';
+        tile.style.display = f === 'all' || arch === f ? '' : 'none';
+      });
+    });
+  });
+
+  // Contra Assault 5-stage selector + launch CTA
+  const contraStageBtns = container.querySelectorAll<HTMLButtonElement>('[data-contra-stage]');
+  const contraLaunchBtn = container.querySelector<HTMLButtonElement>('#hub-contra-start-btn');
+  const contraDescEl = container.querySelector<HTMLElement>('#hub-contra-desc');
+  contraStageBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.contraStage ?? 1);
+      if (!Number.isFinite(idx) || idx < 1 || btn.disabled) return;
+      selectedContraStage = idx;
+      contraStageBtns.forEach((b) => b.classList.toggle('is-selected', b === btn));
+      const stName = btn.dataset.contraName ?? `第 ${idx} 关`;
+      const stSub = btn.dataset.contraSub ?? '';
+      if (contraDescEl && stSub) contraDescEl.textContent = stSub;
+      if (contraLaunchBtn) {
+        contraLaunchBtn.dataset.contraLaunch = String(idx);
+        contraLaunchBtn.textContent = isEn
+          ? `🚀 Deploy Stage ${idx} · ${stName}`
+          : `🚀 出击第 ${idx} 关 · ${stName}`;
+      }
+    });
+  });
+  contraLaunchBtn?.addEventListener('click', () => {
+    const idx = Number(contraLaunchBtn.dataset.contraLaunch ?? selectedContraStage);
+    handlers.onStartContraStage?.(Number.isFinite(idx) && idx >= 1 ? idx : 1);
   });
 
   container.querySelectorAll<HTMLButtonElement>('[data-diff-id]').forEach((btn) => {

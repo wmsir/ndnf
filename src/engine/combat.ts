@@ -83,6 +83,10 @@ const voidNovaIcdTimers = new WeakMap<Actor, number>();
 const apexOverloadIcdTimers = new WeakMap<Actor, number>();
 /** Internal cooldown for Apex Duo: Eclipse (Blood + Frost) barrier procs (seconds). */
 const apexEclipseShieldIcdTimers = new WeakMap<Actor, number>();
+/** Internal cooldown for Paladin / Mecha skill shield generation (seconds). */
+const classShieldIcdTimers = new WeakMap<Actor, number>();
+/** Internal cooldown for Paladin Sanctuary heal aspect (seconds). */
+const classHealIcdTimers = new WeakMap<Actor, number>();
 /** Re-entrancy guards so AoE kill/chain procs never recurse infinitely. */
 let inExecuteVoidNova = false;
 let inApexOverload = false;
@@ -418,6 +422,12 @@ export function getPlayerMoveElement(moveId: string): ElementTag | null {
   if (moveId.startsWith('bm_')) return 'thunder';
   if (moveId.startsWith('ele_')) return 'frost';
   if (moveId.startsWith('wd_')) return 'frost';
+  if (moveId.startsWith('gun_')) return 'thunder';
+  if (moveId.startsWith('asn_')) return 'void';
+  if (moveId.startsWith('pal_')) return 'blood';
+  if (moveId.startsWith('brw_')) return 'blood';
+  if (moveId.startsWith('arc_')) return 'frost';
+  if (moveId.startsWith('mec_')) return 'thunder';
   return null;
 }
 
@@ -453,6 +463,29 @@ export function resolveAttackHit(
       if (defender.freezeTimer > 0) baseAtk *= 1.3;
       else if (defender.chillTimer > 0) baseAtk *= 1.15;
     }
+    // v2.0 Hero Passives (strictly isolated to the 6 new heroes)
+    const targetDist = Math.hypot(defender.x - attacker.x, (defender.y - attacker.y) * 1.25);
+    if (attacker.classId === 'gunner') {
+      baseAtk *= targetDist >= 150 ? 1.14 : 1.08;
+    } else if (attacker.classId === 'assassin') {
+      if (isBackAttack || isCounter) {
+        baseAtk *= ctx.aspectId === 'asn_lethal_backstab' ? 1.6 : 1.25;
+      }
+    } else if (attacker.classId === 'brawler') {
+      if (isCounter) {
+        baseAtk *= ctx.aspectId === 'brw_dragon_combo' ? 1.55 : 1.25;
+      }
+      if (ctx.aspectId === 'brw_iron_will') {
+        baseAtk *= 1 + missingHpRatio * 0.26;
+      }
+    } else if (attacker.classId === 'archer') {
+      const maxRangeAmp = ctx.aspectId === 'arc_gale_snipe' ? 0.38 : 0.22;
+      const distRatio = clamp(targetDist / 280, 0, 1);
+      baseAtk *= 1 + 0.06 + distRatio * (maxRangeAmp - 0.06);
+      if (ctx.aspectId === 'arc_frost_volley' && (defender.chillTimer > 0 || defender.freezeTimer > 0)) {
+        baseAtk *= 1.25;
+      }
+    }
   }
 
   let dmgMult = overrideDmgMult ?? move.dmgMult;
@@ -469,6 +502,58 @@ export function resolveAttackHit(
       (move.kind === 'air' || move.vfxKind === 'air_slam')
     ) {
       dmgMult *= 1.4;
+    } else if (ctx.aspectId === 'gun_hyper_spread' && move.kind === 'normal') {
+      dmgMult *= 1.18;
+    } else if (
+      ctx.aspectId === 'gun_napalm_shells' &&
+      (move.id === 'gun_grenade_arc' || move.id === 'gun_starfall_barrage')
+    ) {
+      dmgMult *= 1.28;
+    } else if (ctx.aspectId === 'gun_orbital_overclock' && move.id === 'gun_orbital_laser') {
+      dmgMult *= 1.35;
+    } else if (
+      ctx.aspectId === 'asn_void_shuriken' &&
+      (move.id === 'asn_shuriken_fan' || move.kind === 'normal')
+    ) {
+      dmgMult *= 1.2;
+    } else if (ctx.aspectId === 'asn_phantom_dance') {
+      if (move.id === 'asn_phantom_clone' || move.id === 'asn_crescent_kick') dmgMult *= 1.3;
+      else if (move.kind === 'air' || move.vfxKind === 'air_slam') dmgMult *= 1.32;
+    } else if (
+      ctx.aspectId === 'pal_solar_hammer' &&
+      (move.id === 'pal_dawn_hammer' || move.id === 'pal_n4')
+    ) {
+      dmgMult *= 1.32;
+    } else if (
+      ctx.aspectId === 'pal_judgment_storm' &&
+      (move.id === 'pal_judgment_lance' || move.id === 'pal_shield_charge')
+    ) {
+      dmgMult *= 1.26;
+    } else if (
+      ctx.aspectId === 'brw_dragon_combo' &&
+      (move.id === 'brw_meteor_upper' || move.id === 'brw_gatling_fists')
+    ) {
+      dmgMult *= 1.28;
+    } else if (
+      ctx.aspectId === 'brw_magma_quake' &&
+      (move.id === 'brw_seismic_slam' || move.id === 'brw_slam')
+    ) {
+      dmgMult *= 1.35;
+    } else if (ctx.aspectId === 'arc_gale_snipe' && move.id === 'arc_pierce_snipe') {
+      dmgMult *= 1.35;
+    } else if (
+      ctx.aspectId === 'arc_hurricane_rain' &&
+      (move.id === 'arc_gale_rain' || move.id === 'arc_tempest_barrage')
+    ) {
+      dmgMult *= 1.3;
+    } else if (ctx.aspectId === 'mec_heavy_ordnance') {
+      if (move.id === 'mec_plasma_burst' || move.id === 'mec_homing_missiles') dmgMult *= 1.3;
+      else if (move.kind === 'normal') dmgMult *= 1.16;
+    } else if (
+      ctx.aspectId === 'mec_railgun_overload' &&
+      (move.id === 'mec_railgun_beam' || move.id === 'mec_drone_deploy')
+    ) {
+      dmgMult *= 1.36;
     }
   }
   if (isPlayerAttack && mods.elementDmgPct) {
@@ -491,18 +576,55 @@ export function resolveAttackHit(
     isPlayerAttack && (attacker.killHasteTimer ?? 0) > 0
       ? Math.min(0.075, (attacker.killHasteStacks ?? 0) * 0.015)
       : 0;
+  let classCritBonus = 0;
+  let forcedAspectCrit = false;
+  if (isPlayerAttack) {
+    if (attacker.classId === 'archer') {
+      const d = Math.hypot(defender.x - attacker.x, (defender.y - attacker.y) * 1.25);
+      classCritBonus += clamp(d / 280, 0, 1) * 0.1;
+    }
+    if (
+      ctx.aspectId === 'gun_hyper_spread' &&
+      (move.id === 'gun_twin_volley' || move.id === 'gun_n4')
+    ) {
+      classCritBonus += 0.14;
+    }
+    if (ctx.aspectId === 'asn_lethal_backstab' && move.id === 'asn_shadow_blink') {
+      forcedAspectCrit = true;
+    }
+  }
   const effectiveCritRate = isPlayerAttack
-    ? clamp(attacker.critRate + mods.critRateBonus + (ctx.feverCritBonus ?? 0) + killHasteCrit, 0, 0.95)
+    ? clamp(
+        attacker.critRate + mods.critRateBonus + (ctx.feverCritBonus ?? 0) + killHasteCrit + classCritBonus,
+        0,
+        0.95,
+      )
     : clamp(attacker.critRate, 0, 0.5);
-  const isCrit = usedPerfectDodgeBuff || ctx.rng() < effectiveCritRate;
+  const isCrit = usedPerfectDodgeBuff || forcedAspectCrit || ctx.rng() < effectiveCritRate;
+  const aspectCritDmg =
+    isPlayerAttack && ctx.aspectId === 'asn_lethal_backstab' ? 0.3 : 0;
   const effectiveCritDmg = isPlayerAttack
-    ? attacker.critDmg + mods.critDmgBonus
+    ? attacker.critDmg + mods.critDmgBonus + aspectCritDmg
     : attacker.critDmg;
 
   // Armor mitigation & pierce
   let pierce = isPlayerAttack ? mods.armorPiercePct : 0;
   if (isPlayerAttack && mods.duoBloodVoid && (isBackAttack || isCounter)) {
     pierce = clamp(pierce + 0.35, 0, 1);
+  }
+  if (isPlayerAttack && ctx.aspectId) {
+    if (ctx.aspectId === 'gun_orbital_overclock' && move.id === 'gun_orbital_laser') {
+      pierce = clamp(pierce + 0.3, 0, 1);
+    } else if (ctx.aspectId === 'asn_lethal_backstab' && move.id === 'asn_shadow_blink') {
+      pierce = clamp(pierce + 0.25, 0, 1);
+    } else if (ctx.aspectId === 'arc_gale_snipe' && move.id === 'arc_pierce_snipe') {
+      pierce = clamp(pierce + 0.35, 0, 1);
+    } else if (
+      ctx.aspectId === 'mec_railgun_overload' &&
+      (move.id === 'mec_railgun_beam' || move.id === 'mec_drone_deploy')
+    ) {
+      pierce = clamp(pierce + 0.35, 0, 1);
+    }
   }
   const effectiveDef = Math.max(0, defender.def * (1 - clamp(pierce, 0, 1)));
   const defMitigation = 100 / (100 + effectiveDef * 2.2);
@@ -550,9 +672,31 @@ export function resolveAttackHit(
 
   // Player defensive reduction (includes optional Assist Mode -30% damage)
   if (defender.isPlayer) {
-    const classReduction = defender.classId === 'warden' ? 0.12 : 0;
+    const classReduction =
+      defender.classId === 'warden'
+        ? 0.12
+        : defender.classId === 'paladin'
+          ? 0.16
+          : defender.classId === 'mecha'
+            ? ctx.aspectId === 'mec_reactive_armor'
+              ? 0.24
+              : 0.18
+            : defender.classId === 'gunner' || defender.classId === 'archer'
+              ? 0.14
+              : defender.classId === 'brawler'
+                ? defender.state === 'skill'
+                  ? 0.26
+                  : 0.12
+                : defender.classId === 'assassin'
+                  ? 0.1
+                  : 0;
     const aspectReduction =
-      ctx.aspectId === 'wd_aegis_counter' && defender.moveId === 'wd_skill2' ? 0.25 : 0;
+      (ctx.aspectId === 'wd_aegis_counter' && defender.moveId === 'wd_skill2')
+        ? 0.25
+        : ctx.aspectId === 'brw_iron_will' &&
+            (defender.state === 'skill' || defender.state === 'attack')
+          ? 0.14
+          : 0;
     const assistReduction = ctx.assistMode ? 0.3 : 0;
     rawDmg *= Math.max(0.2, 1 - mods.dmgReductionPct - classReduction - aspectReduction - assistReduction);
   }
@@ -659,6 +803,22 @@ export function resolveAttackHit(
     if (frontalBlocked && (move.kind === 'skill' || move.vfxKind === 'combo_finisher')) {
       shred += 8;
     }
+    if (attacker.classId === 'paladin') {
+      shred = Math.round(shred * 1.22);
+    } else if (attacker.classId === 'mecha' && (move.kind === 'skill' || move.kind === 'awakening')) {
+      shred = Math.round(shred * 1.2);
+    }
+    if (ctx.aspectId === 'gun_napalm_shells' && (move.id === 'gun_grenade_arc' || move.id === 'gun_starfall_barrage')) {
+      shred += 24;
+    } else if (ctx.aspectId === 'asn_void_shuriken' && (move.id === 'asn_shuriken_fan' || move.kind === 'normal')) {
+      shred += 18;
+    } else if (ctx.aspectId === 'pal_solar_hammer' && (move.id === 'pal_dawn_hammer' || move.id === 'pal_n4')) {
+      shred += 26;
+    } else if (ctx.aspectId === 'brw_magma_quake' && (move.id === 'brw_seismic_slam' || move.id === 'brw_slam')) {
+      shred += 26;
+    } else if (ctx.aspectId === 'mec_heavy_ordnance' && (move.id === 'mec_plasma_burst' || move.id === 'mec_homing_missiles')) {
+      shred += 24;
+    }
     applyToughnessDamage(ctx, defender, shred);
   }
 
@@ -721,6 +881,64 @@ export function resolveAttackHit(
         ctx.aspectId === 'ele_twin_singularity' && move.kind === 'skill' ? 18 : 11;
       attacker.mp = Math.min(attacker.maxMp, attacker.mp + mpGain);
       eleMpFlowIcds.set(attacker, 0.72);
+    }
+
+    // v2.0 Class MP flow & bounded Paladin/Mecha skill shield passives
+    if (
+      (attacker.classId === 'gunner' ||
+        attacker.classId === 'archer' ||
+        attacker.classId === 'mecha') &&
+      (move.kind === 'skill' || move.id.endsWith('_n4')) &&
+      (eleMpFlowIcds.get(attacker) ?? 0) <= 0
+    ) {
+      const extraMp =
+        ctx.aspectId === 'gun_orbital_overclock' && move.kind === 'skill' ? 10 : 0;
+      attacker.mp = Math.min(attacker.maxMp, attacker.mp + 10 + extraMp);
+      eleMpFlowIcds.set(attacker, 0.72);
+    } else if (
+      (attacker.classId === 'assassin' || ctx.aspectId === 'arc_hurricane_rain') &&
+      isCrit &&
+      (eleMpFlowIcds.get(attacker) ?? 0) <= 0
+    ) {
+      attacker.mp = Math.min(attacker.maxMp, attacker.mp + (attacker.classId === 'assassin' ? 10 : 8));
+      eleMpFlowIcds.set(attacker, 0.65);
+    }
+
+    if (
+      ((attacker.classId === 'paladin' && (move.kind === 'skill' || move.kind === 'awakening')) ||
+        (ctx.aspectId === 'mec_reactive_armor' && (move.kind === 'skill' || move.kind === 'awakening'))) &&
+      (classShieldIcdTimers.get(attacker) ?? 0) <= 0
+    ) {
+      const isRadiant = ctx.aspectId === 'pal_aegis_radiance';
+      const maxRatio = isRadiant ? 0.28 : 0.22;
+      const gainRatio = isRadiant ? 0.08 : 0.055;
+      const maxShield = Math.max(24, Math.round(attacker.maxHp * maxRatio));
+      const gain = Math.max(8, Math.round(attacker.maxHp * gainRatio));
+      const prev = attacker.shieldHp ?? 0;
+      const next = Math.min(maxShield, prev + gain);
+      attacker.shieldMax = Math.max(attacker.shieldMax ?? 0, maxShield);
+      attacker.shieldHp = next;
+      classShieldIcdTimers.set(attacker, 1.1);
+      if (next > prev) {
+        ctx.emitText(
+          attacker.x,
+          attacker.y,
+          attacker.z + attacker.height + 22,
+          `${attacker.classId === 'paladin' ? '🛡️ 圣辉护盾' : '🛡️ 反应装甲'} +${next - prev}`,
+          attacker.classId === 'paladin' ? '#ffd15c' : '#38bdf8',
+          false,
+        );
+      }
+    }
+    if (
+      ctx.aspectId === 'pal_aegis_radiance' &&
+      move.id === 'pal_sanctuary_nova' &&
+      (classHealIcdTimers.get(attacker) ?? 0) <= 0
+    ) {
+      const heal = Math.max(12, Math.round(attacker.maxHp * 0.06));
+      attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+      classHealIcdTimers.set(attacker, 1.5);
+      ctx.emitText(attacker.x, attacker.y, attacker.z + attacker.height + 10, `+${heal} HP`, '#ffd15c', false);
     }
 
     ctx.addCombo(1, isCrit ? 2.4 : 1.4);
@@ -851,12 +1069,32 @@ export function resolveAttackHit(
 
     // 1. Blood Bleed
     const innateBleed =
-      elem === 'blood' && attacker.classId === 'berserker' ? 0.35 : 0;
+      elem === 'blood' && attacker.classId === 'berserker'
+        ? 0.35
+        : elem === 'blood' && attacker.classId === 'brawler'
+          ? 0.22
+          : 0;
+    const aspectBleed =
+      (ctx.aspectId === 'gun_napalm_shells' &&
+        (move.id === 'gun_grenade_arc' || move.id === 'gun_starfall_barrage')) ||
+      (ctx.aspectId === 'pal_solar_hammer' &&
+        (move.id === 'pal_dawn_hammer' || move.id === 'pal_n4')) ||
+      (ctx.aspectId === 'brw_magma_quake' &&
+        (move.id === 'brw_seismic_slam' || move.id === 'brw_slam'))
+        ? 1.0
+        : 0;
     const duoBleed = mods.duoBloodVoid && (isBackAttack || isCounter) ? 1.0 : 0;
-    const bleedProb = clamp(mods.bleedChance + innateBleed + duoBleed, 0, 1);
+    const bleedProb = clamp(mods.bleedChance + innateBleed + aspectBleed + duoBleed, 0, 1);
     if (bleedProb > 0 && ctx.rng() < bleedProb) {
       applyBleed(defender, mods.bleedDps, mods.bleedDuration);
       triggeredBleed = true;
+    }
+
+    if (
+      ctx.aspectId === 'asn_void_shuriken' &&
+      (move.id === 'asn_shuriken_fan' || move.kind === 'normal')
+    ) {
+      defender.voidMarkTimer = Math.max(defender.voidMarkTimer, 4.0);
     }
 
     // 1b. Blood Crit-Bleed Burst (裂脉暴涌): crits on bleeding targets detonate bonus rend burst
@@ -896,20 +1134,32 @@ export function resolveAttackHit(
       triggerDodgeLightningArc(ctx, attacker, attacker.x, attacker.y);
     }
 
-    // 2. Frost Chill -> Freeze -> Shatter (plus ele_frost_overload extra chill)
+    // 2. Frost Chill -> Freeze -> Shatter (plus ele_frost_overload & arc_frost_volley extra chill)
     const innateChill = elem === 'frost' ? 0.55 : 0;
-    const chillProb = clamp(mods.chillChance + innateChill, 0, 1);
+    const aspectChillForce =
+      ctx.aspectId === 'arc_frost_volley' &&
+      (move.id === 'arc_triple_arrow' || move.id === 'arc_backflip_shot');
+    const chillProb = aspectChillForce ? 1 : clamp(mods.chillChance + innateChill, 0, 1);
     const chillStacksToAdd =
-      ctx.aspectId === 'ele_frost_overload' && move.id === 'ele_skill1' ? 2 : 1;
+      (ctx.aspectId === 'ele_frost_overload' && move.id === 'ele_skill1') || aspectChillForce
+        ? 2
+        : 1;
     if (chillProb > 0 && ctx.rng() < chillProb) {
       const shatterRes = applyChillStack(ctx, attacker, defender, chillStacksToAdd);
       if (shatterRes) triggeredShatter = true;
     }
 
-    // 3. Thunder Shock & Chain Lightning (short 0.28s ICD; guaranteed on bm_aerial_tempest air moves)
+    // 3. Thunder Shock & Chain Lightning (short 0.28s ICD; guaranteed on bm_aerial_tempest & signature thunder aspects)
     const forcedAerialBolt =
       ctx.aspectId === 'bm_aerial_tempest' &&
       (move.kind === 'air' || move.vfxKind === 'air_slam');
+    const forcedAspectBolt =
+      (ctx.aspectId === 'gun_hyper_spread' &&
+        (move.id === 'gun_twin_volley' || move.id === 'gun_n4')) ||
+      (ctx.aspectId === 'pal_judgment_storm' &&
+        (move.id === 'pal_judgment_lance' || move.id === 'pal_shield_charge')) ||
+      (ctx.aspectId === 'mec_railgun_overload' &&
+        (move.id === 'mec_railgun_beam' || move.id === 'mec_drone_deploy'));
     const innateThunder = elem === 'thunder' ? 0.16 : 0;
     const lightningProb = clamp(
       mods.chainLightningChance + innateThunder + (mods.duoBloodThunder && isCrit ? 1 : 0),
@@ -918,6 +1168,7 @@ export function resolveAttackHit(
     );
     if (
       forcedAerialBolt ||
+      (forcedAspectBolt && (lightningIcdTimers.get(attacker) ?? 0) <= 0) ||
       (lightningProb > 0 &&
         (lightningIcdTimers.get(attacker) ?? 0) <= 0 &&
         ctx.rng() < lightningProb)
@@ -1547,6 +1798,8 @@ export function tickActorStatuses(
   decayIcd(voidNovaIcdTimers);
   decayIcd(apexOverloadIcdTimers);
   decayIcd(apexEclipseShieldIcdTimers);
+  decayIcd(classShieldIcdTimers);
+  decayIcd(classHealIcdTimers);
 
   if ((actor.killHasteTimer ?? 0) > 0) {
     actor.killHasteTimer = Math.max(0, (actor.killHasteTimer ?? 0) - dt);

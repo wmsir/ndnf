@@ -7,8 +7,11 @@ import {
 } from '../src/data/boons.ts';
 import {
   BOSS_VARIANT_META,
+  ENEMIES,
   ENEMY_MOVES,
 } from '../src/data/enemies.ts';
+import { CLASSES } from '../src/data/classes.ts';
+import { CLASS_ASPECTS } from '../src/data/aspects.ts';
 import {
   MAP_EVENT_IDS,
   applyEventOutcome,
@@ -34,6 +37,7 @@ import {
   SET_BONUSES,
   computeEquipmentBonuses,
   createEquipmentFromTemplate,
+  createStarterEquipment,
   generateEquipmentDrop,
   rollAffixes,
 } from '../src/data/equipment.ts';
@@ -98,7 +102,24 @@ import {
   claimAllAchievements,
   evaluateAchievements,
 } from '../src/systems/achievements.ts';
-import { FIXED_DT, FORGE_CONFIG, SAVE_STORAGE_KEY, createDefaultBoonMods } from '../src/data/constants.ts';
+import {
+  CONTRA_MAX_LIVES,
+  CONTRA_POWERUP_META,
+  CONTRA_STAGE_COUNT,
+  CONTRA_STAGES,
+  CONTRA_WEAPON_DEFS,
+  applyContraClearToSave,
+  calcContraClearRewards,
+  getContraStage,
+} from '../src/systems/contra.ts';
+import {
+  ACT_COUNT,
+  CONTRA_STAGE_W,
+  FIXED_DT,
+  FORGE_CONFIG,
+  SAVE_STORAGE_KEY,
+  createDefaultBoonMods,
+} from '../src/data/constants.ts';
 
 function runTests() {
   // 1. Boons (40 total, 10 per element), Bonds & 8 Duo Synergies (6 Core + 2 Apex)
@@ -190,15 +211,17 @@ function runTests() {
   assert.equal(talentBonuses.atk, 36);
   assert.equal(talentBonuses.rerolls, 1);
 
-  // 4. Branching Star-Map & Daily Challenge Seed
+  // 4. Branching 5-Act Star-Map & Daily Challenge Seed
+  assert.equal(ACT_COUNT, 5, 'v2.0.0 campaign expands to 5 Acts');
   const daily1 = generateRunMap({ isDaily: true, dailyDate: '2026-12-12' });
   const daily2 = generateRunMap({ isDaily: true, dailyDate: '2026-12-12' });
+  assert.equal(daily1.acts, ACT_COUNT, 'Generated run map has 5 acts');
   assert.equal(daily1.seed, daily2.seed);
   assert.deepEqual(
     Object.keys(daily1.nodes).sort(),
     Object.keys(daily2.nodes).sort(),
   );
-  for (let act = 1; act <= 3; act++) {
+  for (let act = 1; act <= ACT_COUNT; act++) {
     const layers = getActNodesByLayer(daily1, act);
     assert.equal(layers.length, 6);
     assert.equal(layers[5].length, 1);
@@ -223,11 +246,17 @@ function runTests() {
   walked = markNodeCleared(walked);
   assert.ok(getAvailableNodeIds(walked).length >= 1);
 
-  // Act 1 Boss clear transitions to Act 2 entries
-  const act1BossId = getActNodesByLayer(walked, 1)[5][0].id;
-  walked = selectMapNode(walked, act1BossId);
-  walked = markNodeCleared(walked);
-  assert.deepEqual(getAvailableNodeIds(walked), walked.actEntryNodeIds[2]);
+  // Act 1..4 Boss clear transitions sequentially to Acts 2..5 entries
+  for (let act = 1; act < ACT_COUNT; act++) {
+    const bossId = getActNodesByLayer(walked, act)[5][0].id;
+    walked = selectMapNode(walked, bossId);
+    walked = markNodeCleared(walked);
+    assert.deepEqual(
+      getAvailableNodeIds(walked),
+      walked.actEntryNodeIds[act + 1],
+      `Act ${act} Boss transitions cleanly to Act ${act + 1} entries`,
+    );
+  }
 
   // 5. Boon Engine: Tags, Bonds, Duos, Mods, Draft
   const boonIds = [
@@ -384,7 +413,7 @@ function runTests() {
   const reloaded = loadSave(mockStorage);
   assert.equal(reloaded.equipped.weapon, 'test_youhun_wpn');
 
-  assert.equal(ACHIEVEMENTS.length, 23);
+  assert.equal(ACHIEVEMENTS.length, 29, `Expected 29 v2.0.0 achievements, got ${ACHIEVEMENTS.length}`);
   const evalRes = evaluateAchievements(reloaded);
   assert.ok(evalRes.newlyUnlocked.length >= 8);
   const claimOne = claimAchievementReward(evalRes.save, 'ach_first_blood');
@@ -825,8 +854,109 @@ function runTests() {
     assert.equal(w.player.killHasteStacks, 0, 'Kill haste stacks reset cleanly after duration');
   }
 
+  // 13. v2.0.0 10-Hero Roster, 30 Weapon Core Aspects & Starter Weapons
+  {
+    const allClassIds = Object.keys(CLASSES);
+    assert.equal(allClassIds.length, 10, `Expected 10 classes, got ${allClassIds.length}`);
+    let totalAspects = 0;
+    for (const cid of allClassIds) {
+      const def = CLASSES[cid];
+      assert.ok(def.archetype === 'melee' || def.archetype === 'ranged', `${cid} has valid archetype`);
+      assert.equal(def.skills.length, 5, `${cid} has 5 skills`);
+      const aspects = CLASS_ASPECTS[cid];
+      assert.ok(Array.isArray(aspects) && aspects.length === 3, `${cid} has 3 Weapon Core Aspects`);
+      totalAspects += aspects.length;
+      const starter = createStarterEquipment(cid);
+      assert.ok(starter.length >= 1, `${cid} receives starter equipment`);
+      assert.ok(
+        starter.some((it) => it.slot === 'weapon'),
+        `${cid} starter equipment includes a usable weapon`,
+      );
+    }
+    assert.equal(totalAspects, 30, `Expected 30 total aspects across 10 heroes, got ${totalAspects}`);
+  }
+
+  // 14. v2.0.0 Contra Assault Mode (`src/systems/contra.ts`)
+  {
+    assert.equal(CONTRA_STAGE_COUNT, 5);
+    assert.equal(CONTRA_STAGES.length, 5, 'Expected 5 Contra Assault stages');
+    assert.equal(CONTRA_STAGE_W, 5400);
+
+    // Weapon definitions (S/L/M/F) & Power-up metadata (S/L/M/F/B)
+    for (const wid of ['spread', 'laser', 'machine', 'fire']) {
+      const wdef = CONTRA_WEAPON_DEFS[wid];
+      assert.ok(wdef && wdef.anglesDeg.length >= 1 && wdef.damageMult > 0 && wdef.speed > 0, `Contra weapon ${wid} valid`);
+    }
+    for (const pid of ['spread', 'laser', 'machine', 'fire', 'barrier']) {
+      const meta = CONTRA_POWERUP_META[pid];
+      assert.ok(meta && meta.shortBadge && meta.color && meta.label, `Contra powerup ${pid} valid`);
+    }
+    assert.equal(CONTRA_POWERUP_META.barrier.isWeapon, false);
+    assert.equal(CONTRA_POWERUP_META.barrier.durationSec, 8);
+
+    // Stage integrity: 5400px width, monotonic stageIndex 1..5, valid EnemyIds
+    for (let i = 0; i < CONTRA_STAGES.length; i++) {
+      const st = CONTRA_STAGES[i];
+      assert.equal(st.stageIndex, i + 1);
+      assert.equal(st.stageLength, CONTRA_STAGE_W, `Stage ${st.stageIndex} length is 5400px`);
+      assert.equal(getContraStage(st.stageIndex).id, st.id);
+      assert.ok(st.ambushZones.length >= 5, `Stage ${st.stageIndex} has >= 5 ambush zones`);
+      assert.ok(st.barricades.length >= 2, `Stage ${st.stageIndex} has barricades`);
+      assert.ok(st.turrets.length >= 2, `Stage ${st.stageIndex} has turrets`);
+      assert.ok(st.capsules.length >= 4, `Stage ${st.stageIndex} has flying capsules`);
+      assert.ok(ENEMIES[st.boss.enemyId], `Stage ${st.stageIndex} boss ${st.boss.enemyId} exists in ENEMIES`);
+      for (const z of st.ambushZones) {
+        for (const sp of z.spawns) {
+          assert.ok(ENEMIES[sp.enemyId], `Stage ${st.stageIndex} ambush enemy ${sp.enemyId} exists in ENEMIES`);
+        }
+      }
+      for (const tu of st.turrets) {
+        assert.ok(ENEMIES[tu.enemyId], `Stage ${st.stageIndex} turret ${tu.enemyId} exists in ENEMIES`);
+      }
+      for (const esc of st.boss.phase2Escorts ?? []) {
+        assert.ok(ENEMIES[esc.enemyId], `Stage ${st.stageIndex} escort ${esc.enemyId} exists in ENEMIES`);
+      }
+    }
+
+    // Rewards math: S flawless + firstClear bonus vs lower rank, stage 5 clamps nextUnlockedStage
+    const flawlessS = calcContraClearRewards(1, CONTRA_MAX_LIVES, 14000, true);
+    assert.equal(flawlessS.rank, 'S');
+    assert.equal(flawlessS.flawless, true);
+    assert.ok(flawlessS.firstClearBonusCrystals > 0);
+    assert.equal(flawlessS.nextUnlockedStage, 2);
+
+    const lowRankB = calcContraClearRewards(2, 1, 2000, false);
+    assert.equal(lowRankB.rank, 'B');
+    assert.equal(lowRankB.flawless, false);
+    assert.equal(lowRankB.firstClearBonusCrystals, 0);
+    assert.equal(lowRankB.nextUnlockedStage, 3);
+
+    const finalStageReward = calcContraClearRewards(5, 2, 30000, true);
+    assert.equal(finalStageReward.nextUnlockedStage, 5, 'Stage 5 clamps nextUnlockedStage at 5');
+
+    // Backward-compatible legacy SaveData progression via applyContraClearToSave
+    const legacySave = createDefaultSave();
+    delete legacySave.records.contraUnlockedStage;
+    delete legacySave.records.contraBestScores;
+    const clear1 = applyContraClearToSave(legacySave, 1, CONTRA_MAX_LIVES, 13500);
+    assert.equal(clear1.firstClear, true);
+    assert.equal(clear1.isNewBest, true);
+    assert.equal(clear1.save.records.contraUnlockedStage, 2);
+    assert.equal(clear1.save.records.contraBestScores[1], 13500);
+    assert.ok(clear1.save.records.medals.includes('contra_clear_1'));
+    assert.ok(clear1.save.records.medals.includes('contra_flawless'));
+    assert.ok(clear1.save.gold > legacySave.gold && clear1.save.abyssCrystals > legacySave.abyssCrystals);
+
+    // Replay with lower score keeps higher best score and marks firstClear=false
+    const replayLower = applyContraClearToSave(clear1.save, 1, 1, 9000);
+    assert.equal(replayLower.firstClear, false);
+    assert.equal(replayLower.isNewBest, false);
+    assert.equal(replayLower.save.records.contraBestScores[1], 13500);
+    assert.equal(replayLower.save.records.contraUnlockedStage, 2);
+  }
+
   console.log(
-    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${MAP_EVENT_IDS.length} events, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, 3-act map, +12 pity forge, ${ACHIEVEMENTS.length} achievements, engagement loops, stage director, and v1.4.0 combat procs verified.`,
+    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${MAP_EVENT_IDS.length} events, ${Object.keys(CLASSES).length} heroes, 30 aspects, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, ${ACT_COUNT}-act map, ${CONTRA_STAGES.length} Contra stages, +12 pity forge, ${ACHIEVEMENTS.length} achievements, engagement loops, stage director, and v1.4.0 combat procs verified.`,
   );
 }
 

@@ -30,7 +30,9 @@ export type TelemetryEventName =
   | 'cosmetic_equip'
   | 'demo_complete'
   | 'demo_cta_click'
-  | 'iap_intent';
+  | 'iap_intent'
+  | 'contra_stage_start'
+  | 'contra_stage_clear';
 
 export const TELEMETRY_EVENT_NAMES: readonly TelemetryEventName[] = [
   'session_start',
@@ -45,6 +47,8 @@ export const TELEMETRY_EVENT_NAMES: readonly TelemetryEventName[] = [
   'demo_complete',
   'demo_cta_click',
   'iap_intent',
+  'contra_stage_start',
+  'contra_stage_clear',
 ];
 
 export interface TelemetryEventPayload {
@@ -72,6 +76,9 @@ export interface TelemetryEventPayload {
   productId?: string;
   locale?: string;
   runtime?: string;
+  contraStage?: number;
+  contraScore?: number;
+  contraWeapon?: string;
   [key: string]: string | number | boolean | null | undefined;
 }
 
@@ -103,6 +110,8 @@ interface TelemetryCounters {
   demoCompletions: number;
   demoCtaClicks: number;
   iapIntents: number;
+  contraStarts: number;
+  contraClears: number;
 }
 
 interface TelemetryStoreData {
@@ -129,6 +138,8 @@ export interface TelemetrySummary {
   demoCtaClicks: number;
   demoConversionPct: number;
   iapIntents: number;
+  contraStarts: number;
+  contraClears: number;
   totalEventsBuffered: number;
   endpointConfigured: boolean;
   recentEvents: TelemetryEvent[];
@@ -145,7 +156,18 @@ export interface TelemetryConfigureOptions {
   debounceMs?: number;
 }
 
-const VALID_CLASSES = new Set<ClassId>(['berserker', 'blademaster', 'elementalist', 'warden']);
+const VALID_CLASSES = new Set<string>([
+  'berserker',
+  'blademaster',
+  'elementalist',
+  'warden',
+  'gunner',
+  'assassin',
+  'paladin',
+  'brawler',
+  'archer',
+  'mecha',
+]);
 const VALID_EVENTS = new Set<string>(TELEMETRY_EVENT_NAMES);
 
 function createEmptyCounters(): TelemetryCounters {
@@ -167,6 +189,8 @@ function createEmptyCounters(): TelemetryCounters {
     demoCompletions: 0,
     demoCtaClicks: 0,
     iapIntents: 0,
+    contraStarts: 0,
+    contraClears: 0,
   };
 }
 
@@ -334,6 +358,12 @@ function applyEventToCounters(c: TelemetryCounters, ev: TelemetryEvent): void {
     case 'iap_intent':
       c.iapIntents += 1;
       break;
+    case 'contra_stage_start':
+      c.contraStarts += 1;
+      break;
+    case 'contra_stage_clear':
+      c.contraClears += 1;
+      break;
   }
 }
 
@@ -382,6 +412,8 @@ function normalizeStore(raw: unknown): TelemetryStoreData {
     baseCounters.demoCompletions = num(src.demoCompletions);
     baseCounters.demoCtaClicks = num(src.demoCtaClicks);
     baseCounters.iapIntents = num(src.iapIntents);
+    baseCounters.contraStarts = num(src.contraStarts);
+    baseCounters.contraClears = num(src.contraClears);
     if (src.classStarts && typeof src.classStarts === 'object') {
       for (const [k, v] of Object.entries(src.classStarts)) {
         if (VALID_CLASSES.has(k as ClassId) && typeof v === 'number' && v > 0) {
@@ -622,6 +654,8 @@ export function getTelemetrySummary(storage?: StorageLike | null): TelemetrySumm
     demoCtaClicks: c.demoCtaClicks,
     demoConversionPct,
     iapIntents: c.iapIntents,
+    contraStarts: c.contraStarts,
+    contraClears: c.contraClears,
     totalEventsBuffered: data.events.length,
     endpointConfigured: resolveEndpoint().length > 0,
     recentEvents: data.events.slice(-20),

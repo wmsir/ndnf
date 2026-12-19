@@ -3,7 +3,17 @@
 // Owned by architect. Do not modify without coordinator approval.
 // ============================================================================
 
-export type ClassId = 'berserker' | 'blademaster' | 'elementalist' | 'warden';
+export type ClassId =
+  | 'berserker'
+  | 'blademaster'
+  | 'elementalist'
+  | 'warden'
+  | 'gunner'
+  | 'assassin'
+  | 'paladin'
+  | 'brawler'
+  | 'archer'
+  | 'mecha';
 
 export type ElementTag = 'blood' | 'thunder' | 'frost' | 'void';
 
@@ -28,7 +38,7 @@ export type MapNodeType =
   | 'event'
   | 'boss';
 
-export type RoomMode = 'combat' | 'hell_pillar' | 'boss' | 'endless_abyss';
+export type RoomMode = 'combat' | 'hell_pillar' | 'boss' | 'endless_abyss' | 'contra_assault';
 
 export type EnemyId =
   | 'goblin'
@@ -39,8 +49,11 @@ export type EnemyId =
   | 'abyss_demon'
   | 'shield_warden'
   | 'abyss_caller'
+  | 'turret_bunker'
+  | 'assault_trooper'
   | 'boss_tau'
-  | 'boss_abyss_lord';
+  | 'boss_abyss_lord'
+  | 'boss_iron_fortress';
 
 export type SceneId =
   | 'title'
@@ -405,12 +418,16 @@ export interface WeeklySave {
 
 export type ChallengeKind = 'boss_rush' | 'time_trial';
 
-/** Personal bests for the challenge modes (seconds, lower is better). */
+/** Personal bests for the challenge modes (seconds, lower is better) & Contra Assault progress. */
 export interface ChallengeRecords {
   bossRushBest: Partial<Record<ClassId, number>>;
   trialBest: Partial<Record<ClassId, number>>;
   /** One-time medal rewards already granted, e.g. `trial_gold` */
   medals: string[];
+  /** Highest unlocked Contra Assault stage (1..5), default 1 */
+  contraUnlockedStage?: number;
+  /** Personal best score per Contra Assault stage index (1..5) */
+  contraBestScores?: Record<number, number>;
 }
 
 /** Progress of a challenge-mode run (Boss Rush / Time Trial). Challenge runs skip the star map. */
@@ -654,6 +671,8 @@ export interface ClassDef {
   airSlamMove: string;
   evadeMove: string;
   skills: SkillSlotDef[];
+  /** Optional combat range archetype for 10-hero roster filtering ('melee' | 'ranged') */
+  archetype?: 'melee' | 'ranged';
   /**
    * Placeholder recolour for classes that borrow another class's sprites until their own
    * art exists. Applied under any cosmetic skin; the portrait gets the CSS filter below.
@@ -849,7 +868,8 @@ export interface DestructibleProp {
     | 'explosive_barrel'
     | 'frost_crystal'
     | 'boss_pylon'
-    | 'mystery_chest';
+    | 'mystery_chest'
+    | 'barricade';
   name: string;
   x: number;
   y: number;
@@ -905,6 +925,8 @@ export interface ProjectileEntity {
   chainCancelMult?: number;
   isFinisher?: boolean;
   trailTimer?: number;
+  contraSplashRadius?: number;
+  contraVfx?: VfxEvent['kind'];
 }
 
 export interface TelegraphZone {
@@ -932,6 +954,53 @@ export interface VoidRiftZone {
   duration: number;
   dps: number;
   tickTimer: number;
+}
+
+// ----------------------------------------------------------------------------
+// Contra-Style Assault Mode Types (v2.0.0)
+// ----------------------------------------------------------------------------
+
+export type ContraWeaponId = 'spread' | 'laser' | 'machine' | 'fire';
+
+export type ContraPowerupKind = ContraWeaponId | 'barrier';
+
+export interface ContraCapsuleEntity {
+  id: number;
+  x: number;
+  y: number;
+  baseY: number;
+  z: number;
+  vx: number;
+  age: number;
+  hp: number;
+  powerup: ContraPowerupKind;
+}
+
+export interface ContraPowerupDrop {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  vz: number;
+  vx: number;
+  kind: ContraPowerupKind;
+  age: number;
+  pickedUp: boolean;
+}
+
+export interface ContraRunSnapshot {
+  stageIndex: number;
+  stageName: string;
+  lives: number;
+  maxLives: number;
+  score: number;
+  weapon: ContraWeaponId | null;
+  weaponLevel: number;
+  barrierTimer: number;
+  progressPct: number;
+  stageWidth: number;
+  bossActive: boolean;
+  checkpointLabel: string;
 }
 
 // ----------------------------------------------------------------------------
@@ -982,7 +1051,12 @@ export interface VfxEvent {
     | 'perfect_dodge'
     | 'stagger_break'
     | 'stagger_execute'
-    | 'barrel_blast';
+    | 'barrel_blast'
+    | 'laser_beam'
+    | 'missile_blast'
+    | 'holy_pillar'
+    | 'arrow_rain'
+    | 'capsule_burst';
   x: number;
   y: number;
   z: number;
@@ -1101,6 +1175,9 @@ export interface CombatRoomClearPayload {
   multiKills?: number;
   chestsOpened?: number;
   highestRank?: ComboRank;
+  contraStageIndex?: number;
+  contraScore?: number;
+  contraLivesLeft?: number;
 }
 
 export interface CombatCallbacks {
@@ -1234,6 +1311,7 @@ export interface GameSnapshot {
     label: string;
     timer: number;
   } | null;
+  contra?: ContraRunSnapshot | null;
 }
 
 export interface CombatNavigationState {

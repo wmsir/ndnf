@@ -11,7 +11,7 @@ import type {
 declare const __APP_VERSION__: string | undefined;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '1.4.0';
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '2.0.0';
 
 // ----------------------------------------------------------------------------
 // 2.5D Belt-Scroller Stage & Physics Constants
@@ -20,6 +20,7 @@ export const APP_VERSION: string =
 export const STAGE_W = 1280;
 export const STAGE_H = 720;
 export const WORLD_ROOM_W = 1920;
+export const CONTRA_STAGE_W = 5400;
 export const FLOOR_MIN_Y = 468;
 export const FLOOR_MAX_Y = 642;
 export const ROOM_LEFT_PAD = 72;
@@ -46,7 +47,7 @@ export const MAX_VFX_EVENTS = 64;
 export const SAVE_STORAGE_KEY = 'abyss_covenant_v1';
 export const SAVE_VERSION = 2;
 export const MAX_INVENTORY_SIZE = 60;
-export const ACT_COUNT = 3;
+export const ACT_COUNT = 5;
 export const LAYERS_PER_ACT = 6;
 
 export const EXTRACT_CONFIG = {

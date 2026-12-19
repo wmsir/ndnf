@@ -8,8 +8,10 @@ import {
   TITLES,
   TRAILS,
   formatPrice,
+  getSkinsForClass,
   type EntitlementId,
 } from '../monetization/catalog.ts';
+import { getLocale, t } from '../platform/i18n.ts';
 import {
   isAuraUnlocked,
   isSkinUnlocked,
@@ -239,11 +241,16 @@ export function renderStoreTab(view: StoreView): string {
   const policy = getChannelPolicy(resolvedChannel);
   const useGallery = policy.useWardrobeGallery || (Boolean(view.isDesktopBuyout) && !view.channel);
 
+  const isEn = getLocale() === 'en-US';
+  const classSkins = getSkinsForClass(view.wardrobeClass);
+  const activeClassName = isEn ? t(`class.${view.wardrobeClass}`) : CLASSES[view.wardrobeClass].name;
+
   const classTabs = (Object.keys(CLASSES) as ClassId[])
-    .map(
-      (cid) =>
-        `<button class="hub-tab-btn ${view.wardrobeClass === cid ? 'active' : ''}" data-wardrobe-class="${cid}" type="button" style="padding:5px 12px;font-size:12px">${esc(CLASSES[cid].name)}</button>`,
-    )
+    .map((cid) => {
+      const c = CLASSES[cid];
+      const name = isEn ? t(`class.${cid}`) : c.name;
+      return `<button class="hub-tab-btn ${view.wardrobeClass === cid ? 'active' : ''}" data-wardrobe-class="${cid}" type="button" style="padding:4px 9px;font-size:11.5px;border-color:${view.wardrobeClass === cid ? c.accent : ''}">${esc(name)}</button>`;
+    })
     .join('');
 
   const renderStarlightBtn = (req: EntitlementId | null, label: string) => {
@@ -273,12 +280,14 @@ export function renderStoreTab(view: StoreView): string {
       `;
     };
 
-    const skinCards = SKINS.map((s) => {
+    const skinCards = classSkins.map((s) => {
       const unlocked = isSkinUnlocked(save, s.id);
       const isOn = active.skinId === s.id;
+      const isSig = Boolean(s.heroClassId && s.heroClassId === view.wardrobeClass);
       return `
-        <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
+        <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'} ${isSig ? 'is-signature' : ''}">
           <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="skin" data-cosmetic-id="${s.id}" ${unlocked ? '' : 'disabled'} type="button">
+            ${isSig ? '<span class="wardrobe-sig-badge">专属</span>' : ''}
             <canvas class="skin-preview" width="76" height="92" data-skin-preview="${s.id}"></canvas>
             <span style="color:${s.swatch};font-weight:800">${esc(s.name)}</span>
             <small>${isOn ? '已穿戴 ✓' : unlocked ? '点击穿戴' : '未解锁'}</small>
@@ -343,11 +352,11 @@ export function renderStoreTab(view: StoreView): string {
     ].join('');
 
     const unlockedTotal =
-      SKINS.filter((s) => isSkinUnlocked(save, s.id)).length +
+      classSkins.filter((s) => isSkinUnlocked(save, s.id)).length +
       AURAS.filter((a) => isAuraUnlocked(save, a.id)).length +
       TRAILS.filter((tr) => isTrailUnlocked(save, tr.id)).length +
       TITLES.filter((t) => isTitleUnlocked(save, t.id)).length;
-    const totalCosmetics = SKINS.length + AURAS.length + TRAILS.length + TITLES.length;
+    const totalCosmetics = classSkins.length + AURAS.length + TRAILS.length + TITLES.length;
 
     const supporterCtaHtml =
       policy.allowSupporterDlcCta && view.storeUrl
@@ -369,13 +378,13 @@ export function renderStoreTab(view: StoreView): string {
                 ? `<button class="bronze-btn" data-open-battlepass="1" type="button" style="padding:4px 10px;font-size:11.5px">🎖️ 破晓战令</button>`
                 : ''
             }
-            <div style="display:flex;gap:6px;flex-wrap:wrap">${classTabs}</div>
+            <div class="wardrobe-class-strip">${classTabs}</div>
           </div>
         </div>
 
         <div class="wardrobe-sections-grid">
           <section class="wardrobe-section">
-            <div class="settings-label">职业配色（${esc(CLASSES[view.wardrobeClass].name)} · 共 ${SKINS.length} 款）</div>
+            <div class="settings-label">职业配色（${esc(activeClassName)} · 共 ${classSkins.length} 款）</div>
             <div class="cosmetic-row">${skinCards}</div>
           </section>
 
@@ -427,12 +436,14 @@ export function renderStoreTab(view: StoreView): string {
     `;
   }).join('');
 
-  const skinCards = SKINS.map((s) => {
+  const skinCards = classSkins.map((s) => {
     const unlocked = isSkinUnlocked(save, s.id);
     const isOn = active.skinId === s.id;
+    const isSig = Boolean(s.heroClassId && s.heroClassId === view.wardrobeClass);
     return `
-      <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
+      <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'} ${isSig ? 'is-signature' : ''}">
         <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="skin" data-cosmetic-id="${s.id}" ${unlocked ? '' : 'disabled'} type="button">
+          ${isSig ? '<span class="wardrobe-sig-badge">专属</span>' : ''}
           <canvas class="skin-preview" width="72" height="88" data-skin-preview="${s.id}"></canvas>
           <span style="color:${s.swatch}">${esc(s.name)}</span>
           <small>${isOn ? '使用中' : unlocked ? '点击使用' : '未解锁'}</small>
@@ -557,8 +568,8 @@ export function renderStoreTab(view: StoreView): string {
           <div style="font-size:16px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">👘 衣橱与外观工坊</div>
           <span class="res-chip" style="border-color:rgba(214,164,255,0.5);color:#f3d8ff">✦ 星辉币：${starlight}</span>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">${classTabs}</div>
-        <div class="settings-label">配色（${esc(CLASSES[view.wardrobeClass].name)} · ${SKINS.length} 款）</div>
+        <div class="wardrobe-class-strip">${classTabs}</div>
+        <div class="settings-label">配色（${esc(activeClassName)} · ${classSkins.length} 款）</div>
         <div class="cosmetic-row">${skinCards}</div>
         <div class="settings-label">武器光环（所有职业通用）</div>
         <div class="cosmetic-row">${auraCards}</div>

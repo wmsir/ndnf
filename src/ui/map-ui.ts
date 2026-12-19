@@ -11,11 +11,12 @@ import type {
   RunMap,
   ShopListing,
 } from '../types.ts';
-import { RARITY_META, SET_META } from '../data/constants.ts';
+import { ACT_COUNT, RARITY_META, SET_META } from '../data/constants.ts';
 import { BOON_MAP, DUO_MAP } from '../data/boons.ts';
-import { getActNodesByLayer, getAvailableNodeIds } from '../systems/map.ts';
+import { getActMapMeta, getActNodesByLayer, getAvailableNodeIds } from '../systems/map.ts';
 import { assets } from '../render/assets.ts';
-import { recommendNextNode } from '../systems/stage-director.ts';
+import { getActDirectorSpec, recommendNextNode } from '../systems/stage-director.ts';
+import { getLocale, t } from '../platform/i18n.ts';
 import { renderElementalBondBar } from './boon-ui.ts';
 import {
   ICON_CRYSTAL,
@@ -74,11 +75,19 @@ const NODE_STYLE: Record<
   },
 };
 
-const ACT_NAMES: Record<number, string> = {
-  1: '第一幕 · 破晓深渊前哨',
-  2: '第二幕 · 暗黑玄关裂隙',
-  3: '第三幕 · 虚空魔君圣殿',
-};
+function formatActHeaderBadge(viewAct: number, totalActs: number): { label: string; bossLabel: string; accentColor: string } {
+  const meta = getActMapMeta(viewAct);
+  const spec = getActDirectorSpec(viewAct);
+  const isEn = getLocale() === 'en-US';
+  const actName = isEn ? t(`act.${meta.act}`) : meta.title;
+  return {
+    label: isEn
+      ? `Act ${viewAct}/${totalActs} · ${actName}`
+      : `第 ${viewAct}/${totalActs} 幕 · ${actName}`,
+    bossLabel: isEn ? `Boss: ${meta.bossLabel}` : `守关首领：${meta.bossLabel}`,
+    accentColor: spec.accentColor,
+  };
+}
 
 const REWARD_FOCUS_META: Record<
   ElementTag | 'relic',
@@ -302,13 +311,27 @@ export function mountMapScreen(
     })
     .join(' / ');
 
+  const totalActs = Math.max(1, state.runMap.acts || ACT_COUNT);
+  const actHeader = formatActHeaderBadge(viewAct, totalActs);
+  const actStepperHtml = Array.from({ length: totalActs }, (_, i) => {
+    const a = i + 1;
+    const isCurr = a === viewAct;
+    const isDone = a < viewAct;
+    const aMeta = getActMapMeta(a);
+    return `<span class="map-act-step ${isCurr ? 'is-current' : ''} ${isDone ? 'is-done' : ''}" title="第 ${a}/${totalActs} 幕 · ${esc(aMeta.title)}">${a}</span>`;
+  }).join('');
+
   container.innerHTML = `
     <div class="map-screen">
       <div class="gothic-panel map-header">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
-          <span class="badge-pill" style="border-color:#ffd35c;color:#ffe6a1">
-            ${esc(ACT_NAMES[viewAct] ?? `第 ${viewAct} 幕`)}
+          <span class="badge-pill" style="border-color:${actHeader.accentColor};color:#ffe6a1">
+            ${esc(actHeader.label)}
           </span>
+          <span class="badge-pill map-hide-mobile" style="border-color:${actHeader.accentColor}88;color:${actHeader.accentColor};font-size:10.5px">
+            👑 ${esc(actHeader.bossLabel)}
+          </span>
+          <span class="map-act-stepper map-hide-mobile" aria-label="五幕进度">${actStepperHtml}</span>
           ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill map-hide-mobile" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
           ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周 ${esc(state.runMap.weekKey)}</span>` : ''}
           ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join('、'))}">🔥${state.covenantHeat}</span>` : ''}

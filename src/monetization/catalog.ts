@@ -4,8 +4,10 @@
  * - Entitlement：玩家拥有的"权益"，存档里只记录 id。
  * - Product：可以购买（或兑换码激活）的商品，一个商品发放若干权益。
  * - 价格单位：人民币分（priceFen），仅用于已启用合规支付的渠道展示和下单。
- * - 注意：所有已有 codeIndex (1..5) 保持严格不变，确保历史兑换码与测试 100% 兼容。
+ * - 注意：所有已有 codeIndex (1..6) 保持严格不变，确保历史兑换码与测试 100% 兼容。
+ * - v2.0.0：全十职业外观支持，新增 6 位英雄专属典藏配色（0 RMB，支持星辉币 / 职业精通 / 战令解锁）。
  */
+import type { ClassId } from '../types.ts';
 
 export type EntitlementId =
   | 'perk_ad_free'
@@ -49,9 +51,9 @@ export const PRODUCTS: ProductDef[] = [
   {
     id: 'supporter_pack',
     name: '破晓典藏外观包',
-    tagline: '四职业「破晓金」外观 · 金焰光环 · 先驱称号 · 含第1赛季尊享战令',
+    tagline: '全十职业「破晓金」外观 · 金焰光环 · 先驱称号 · 含第1赛季尊享战令',
     contents: [
-      '四职业（猩红断刃 / 流光剑客 / 虚咒术士 / 霜戟守望）「破晓金」配色外观',
+      '全十职业通用「破晓金」配色外观（含全部近战与远程英雄）',
       '「破晓金焰」全职业武器光环',
       '专属称号「破晓先驱」',
       '附赠「第一赛季 · 破晓远征」尊享战令轨解锁资格',
@@ -64,8 +66,8 @@ export const PRODUCTS: ProductDef[] = [
   {
     id: 'skin_frost_pack',
     name: '霜月配色包',
-    tagline: '全四职业冰蓝配色外观',
-    contents: ['猩红断刃 / 流光剑客 / 虚咒术士 / 霜戟守望「霜月」配色外观'],
+    tagline: '全十职业冰蓝配色外观',
+    contents: ['全十职业通用「霜月」冰蓝配色外观（涵盖全部 10 位英雄）'],
     priceFen: 600,
     grants: ['skin_frost'],
     codeIndex: 2,
@@ -73,8 +75,8 @@ export const PRODUCTS: ProductDef[] = [
   {
     id: 'skin_venom_pack',
     name: '翠毒配色包',
-    tagline: '全四职业翠绿配色外观',
-    contents: ['猩红断刃 / 流光剑客 / 虚咒术士 / 霜戟守望「翠毒」配色外观'],
+    tagline: '全十职业翠绿配色外观',
+    contents: ['全十职业通用「翠毒」翠绿配色外观（涵盖全部 10 位英雄）'],
     priceFen: 600,
     grants: ['skin_venom'],
     codeIndex: 3,
@@ -93,7 +95,7 @@ export const PRODUCTS: ProductDef[] = [
     name: '典藏全收集',
     tagline: '全套外观、光环、典藏称号与尊享战令，一次拥有',
     contents: [
-      '包含破晓典藏外观包、霜月 / 翠毒配色包、星辉光环包全部内容（全四职业通用）',
+      '包含破晓典藏外观包、霜月 / 翠毒配色包、星辉光环包全部内容（全十职业通用）',
       '附赠「第一赛季 · 破晓远征」尊享战令轨 + 限定称号「深渊典藏家」',
     ],
     priceFen: 3000,
@@ -142,7 +144,8 @@ export function formatPrice(fen: number): string {
 }
 
 // ----------------------------------------------------------------------------
-// Cosmetic definitions (7 Skins, 6 Custom Auras + Default, 4 Trails, 5 Titles)
+// Cosmetic definitions: 7 Universal Skins + 6 v2.0 Hero Signature Skins (10-Hero Support),
+// 6 Custom Auras + Default, 4 Trails, 5 Titles
 // ----------------------------------------------------------------------------
 
 export interface SkinDef {
@@ -156,17 +159,116 @@ export interface SkinDef {
   brightness: number;
   requires: EntitlementId | null;
   swatch: string;
+  /** Optional hero class affinity for v2.0 signature hero skins (0 RMB; Starlight / mastery unlockable). */
+  heroClassId?: ClassId;
+  /** Always 0 RMB for progression / Starlight / mastery unlockable hero skins. */
+  priceCny?: 0;
+  /** Suggested Starlight Token workshop cost (pure cosmetic currency). */
+  starlightCost?: number;
+  /** Suggested class mastery level milestone for free unlock. */
+  masteryUnlockLevel?: number;
 }
 
-export const SKINS: SkinDef[] = [
-  { id: 'default', name: '原初', hueDeg: 0, saturation: 1, brightness: 1, requires: null, swatch: '#8e6c38' },
-  { id: 'dawn', name: '破晓金', hueDeg: 38, saturation: 1.15, brightness: 1.08, requires: 'skin_dawn', swatch: '#ffc24a' },
-  { id: 'frost', name: '霜月', hueDeg: 185, saturation: 0.95, brightness: 1.05, requires: 'skin_frost', swatch: '#6fd8ff' },
-  { id: 'venom', name: '翠毒', hueDeg: 105, saturation: 1.1, brightness: 1, requires: 'skin_venom', swatch: '#52e088' },
-  { id: 'ember', name: '炽炎余烬', hueDeg: -18, saturation: 1.28, brightness: 1.06, requires: 'skin_ember', swatch: '#ff6a3d' },
-  { id: 'eclipse', name: '永夜星穹', hueDeg: 262, saturation: 1.18, brightness: 0.96, requires: 'skin_eclipse', swatch: '#b97aff' },
-  { id: 'seraph', name: '破晓炽天使', hueDeg: 48, saturation: 1.25, brightness: 1.18, requires: 'skin_seraph', swatch: '#fff0a8' },
+/** 7 universal palette skins usable by every one of the 10 heroes. */
+export const UNIVERSAL_SKINS: SkinDef[] = [
+  { id: 'default', name: '原初', hueDeg: 0, saturation: 1, brightness: 1, requires: null, swatch: '#8e6c38', priceCny: 0 },
+  { id: 'dawn', name: '破晓金', hueDeg: 38, saturation: 1.15, brightness: 1.08, requires: 'skin_dawn', swatch: '#ffc24a', priceCny: 0, starlightCost: 140 },
+  { id: 'frost', name: '霜月', hueDeg: 185, saturation: 0.95, brightness: 1.05, requires: 'skin_frost', swatch: '#6fd8ff', priceCny: 0, starlightCost: 90 },
+  { id: 'venom', name: '翠毒', hueDeg: 105, saturation: 1.1, brightness: 1, requires: 'skin_venom', swatch: '#52e088', priceCny: 0, starlightCost: 90 },
+  { id: 'ember', name: '炽炎余烬', hueDeg: -18, saturation: 1.28, brightness: 1.06, requires: 'skin_ember', swatch: '#ff6a3d', priceCny: 0, starlightCost: 110 },
+  { id: 'eclipse', name: '永夜星穹', hueDeg: 262, saturation: 1.18, brightness: 0.96, requires: 'skin_eclipse', swatch: '#b97aff', priceCny: 0, starlightCost: 160 },
+  { id: 'seraph', name: '破晓炽天使', hueDeg: 48, saturation: 1.25, brightness: 1.18, requires: 'skin_seraph', swatch: '#fff0a8', priceCny: 0, starlightCost: 220 },
 ];
+
+/** 6 bespoke v2.0 hero signature skins (0 RMB; unlocked via Starlight / Mastery / Battle Pass palettes). */
+export const HERO_SIGNATURE_SKINS: SkinDef[] = [
+  {
+    id: 'gunner_starburst',
+    name: '赤星突击',
+    hueDeg: -12,
+    saturation: 1.24,
+    brightness: 1.1,
+    requires: 'skin_ember',
+    swatch: '#ff5d47',
+    heroClassId: 'gunner',
+    priceCny: 0,
+    starlightCost: 110,
+    masteryUnlockLevel: 3,
+  },
+  {
+    id: 'assassin_nightshade',
+    name: '织夜幽影',
+    hueDeg: 278,
+    saturation: 1.25,
+    brightness: 0.94,
+    requires: 'skin_eclipse',
+    swatch: '#a855f7',
+    heroClassId: 'assassin',
+    priceCny: 0,
+    starlightCost: 160,
+    masteryUnlockLevel: 3,
+  },
+  {
+    id: 'paladin_solaris',
+    name: '烈阳圣誓',
+    hueDeg: 42,
+    saturation: 1.22,
+    brightness: 1.14,
+    requires: 'skin_dawn',
+    swatch: '#ffd966',
+    heroClassId: 'paladin',
+    priceCny: 0,
+    starlightCost: 140,
+    masteryUnlockLevel: 3,
+  },
+  {
+    id: 'brawler_magma',
+    name: '熔核铁拳',
+    hueDeg: -26,
+    saturation: 1.32,
+    brightness: 1.04,
+    requires: 'skin_ember',
+    swatch: '#ff7b2e',
+    heroClassId: 'brawler',
+    priceCny: 0,
+    starlightCost: 110,
+    masteryUnlockLevel: 3,
+  },
+  {
+    id: 'archer_zephyr',
+    name: '苍岚游隼',
+    hueDeg: 158,
+    saturation: 1.16,
+    brightness: 1.06,
+    requires: 'skin_venom',
+    swatch: '#34d399',
+    heroClassId: 'archer',
+    priceCny: 0,
+    starlightCost: 90,
+    masteryUnlockLevel: 3,
+  },
+  {
+    id: 'mecha_valkyrie',
+    name: '极光泰坦',
+    hueDeg: 196,
+    saturation: 1.18,
+    brightness: 1.1,
+    requires: 'skin_frost',
+    swatch: '#38bdf8',
+    heroClassId: 'mecha',
+    priceCny: 0,
+    starlightCost: 90,
+    masteryUnlockLevel: 3,
+  },
+];
+
+/** Complete skin catalog (7 universal skins + 6 v2.0 hero signature skins). */
+export const SKINS: SkinDef[] = [...UNIVERSAL_SKINS, ...HERO_SIGNATURE_SKINS];
+
+/** Returns the skins applicable to a given hero class (7 universal + any hero signature skin). */
+export function getSkinsForClass(classId: ClassId): SkinDef[] {
+  return SKINS.filter((s) => !s.heroClassId || s.heroClassId === classId);
+}
 
 export interface AuraDef {
   id: string;

@@ -1,5 +1,6 @@
 import {
   COMBO_DECAY_SEC,
+  CONTRA_STAGE_W,
   DASH_CADENCE_PX,
   DIFFICULTIES,
   EXTRACT_CONFIG,
@@ -38,8 +39,17 @@ import {
   computeCombatNavigation,
   computeDirectorState,
   getActDifficultyCurve,
+  getActDirectorSpec,
   updateRunFlowRating,
 } from '../systems/stage-director.ts';
+import {
+  CONTRA_BARRIER_DURATION,
+  CONTRA_MAX_LIVES,
+  CONTRA_POWERUP_META,
+  CONTRA_WEAPON_DEFS,
+  getContraStage,
+  type ContraStageDef,
+} from '../systems/contra.ts';
 import {
   getComboFeverBonus,
   pickHigherComboRank,
@@ -76,6 +86,11 @@ import type {
   CombatCallbacks,
   CombatRoomClearPayload,
   ComboRank,
+  ContraCapsuleEntity,
+  ContraPowerupDrop,
+  ContraPowerupKind,
+  ContraRunSnapshot,
+  ContraWeaponId,
   DestructibleProp,
   DifficultyId,
   EliteAffixId,
@@ -150,6 +165,8 @@ export interface CombatWorldOptions {
   enemyHpMult?: number;
   /** Equipped cosmetic dash/kill VFX trail colors (purely visual). */
   cosmeticTrail?: { id: string; primaryColor: string; secondaryColor: string } | null;
+  /** Contra Assault stage index (1..5), used when roomMode === 'contra_assault' */
+  contraStageIndex?: number;
   audio?: AudioEngine;
   callbacks: WorldCombatCallbacks;
 }
@@ -186,6 +203,7 @@ export class CombatWorld {
   private pairLordPending = false;
   public readonly modifier: RoomModifier | null;
   public readonly bgKey: string;
+  public readonly roomWidth: number;
 
   public player: Actor;
   public enemies: Actor[] = [];
@@ -199,6 +217,25 @@ export class CombatWorld {
   public decals: FloorDecal[] = [];
   public floatingTexts: FloatingText[] = [];
   public afterimages: AfterimageGhost[] = [];
+
+  // Contra-Style Assault Mode live state (publicly readable by renderer & tests)
+  public contraStage: ContraStageDef | null = null;
+  public contraStageIndex = 1;
+  public contraCapsules: ContraCapsuleEntity[] = [];
+  public contraDrops: ContraPowerupDrop[] = [];
+  public contraLives = CONTRA_MAX_LIVES;
+  public contraScore = 0;
+  public contraWeapon: ContraWeaponId | null = null;
+  public contraWeaponLevel = 1;
+  public contraBarrierTimer = 0;
+  private contraFireCooldown = 0;
+  private contraTriggeredZones = new Set<string>();
+  private contraTriggeredCapsules = new Set<string>();
+  private contraBossSpawned = false;
+  private contraBossPhase2EscortsSpawned = false;
+  private contraActiveLockZoneId: string | null = null;
+  private contraCameraLockX: number | null = null;
+  private contraCheckpointLabel = '';
 
   public mods: BoonCombatMods;
   public boonIds: string[];
@@ -390,13 +427,20 @@ export class CombatWorld {
     this.isDaily = Boolean(opts.isDaily);
     this.bossPair = Boolean(opts.bossPair);
     this.modifier = opts.modifier ?? null;
+    if (this.roomMode === 'contra_assault') {
+      this.contraStageIndex = Math.max(1, Math.min(5, Math.round(opts.contraStageIndex ?? this.act ?? 1)));
+      this.contraStage = getContraStage(this.contraStageIndex);
+      this.roomWidth = this.contraStage.stageLength || CONTRA_STAGE_W;
+    } else {
+      this.roomWidth = WORLD_ROOM_W;
+    }
     this.bgKey =
       opts.bgKey ??
-      (this.roomMode === 'endless_abyss' || this.act >= 3
-        ? 'bg-abyss'
-        : this.act === 2
-          ? 'bg-ruins'
-          : 'bg-forest');
+      (this.contraStage
+        ? this.contraStage.bgKey
+        : this.roomMode === 'endless_abyss'
+          ? 'bg-abyss'
+          : getActDirectorSpec(this.act).bgKey);
 
     const seed =
       opts.seed ??
@@ -583,6 +627,11 @@ export class CombatWorld {
   }
 
   private setupRoomEntities(): void {
+    if (this.roomMode === 'contra_assault') {
+      this.setupContraStage();
+      return;
+    }
+
     const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
     const themes: ReadonlyArray<'explosive' | 'frost' | 'blitz' | 'trial'> = [
       'explosive',
@@ -606,7 +655,7 @@ export class CombatWorld {
       this.roomMode === 'endless_abyss'
     ) {
       const jitterX = (base: number, span = 120) =>
-        clamp(base + (this.rng() - 0.5) * span, 620, WORLD_ROOM_W - 260);
+        clamp(base + (this.rng() - 0.5) * span, 620, this.roomWidth - 260);
       const jitterY = (base: number, span = 44) =>
         clamp(base + (this.rng() - 0.5) * span, FLOOR_MIN_Y + 26, FLOOR_MAX_Y - 26);
 
@@ -688,15 +737,27 @@ export class CombatWorld {
     if (this.roomMode === 'boss') {
       this.totalWaves = 1;
       this.waveIndex = 1;
-      const bossId: EnemyId = this.act <= 1 ? 'boss_tau' : 'boss_abyss_lord';
+      const actSpec = getActDirectorSpec(this.act);
+      const bossId: EnemyId = actSpec.bossId;
       const spawnedBoss = this.spawnEnemy(bossId, 1320, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
+      spawnedBoss.name = actSpec.bossName;
+      if (actSpec.bossVariant) {
+        spawnedBoss.bossVariant = actSpec.bossVariant;
+      }
       if (bossId === 'boss_tau') {
         this.spawnEnemy('goblin', 1060, FLOOR_MIN_Y + 42);
         this.spawnEnemy('goblin_thrower', 1480, FLOOR_MAX_Y - 38);
+      } else if (bossId === 'boss_iron_fortress') {
+        this.spawnEnemy('assault_trooper', 1060, FLOOR_MIN_Y + 42);
+        this.spawnEnemy('turret_bunker', 1520, FLOOR_MAX_Y - 38);
       } else if (this.act <= 2) {
         // Act 2 Boss (Projection) escorts keep pressure fair without double-demon pileups
         this.spawnEnemy('lugaru', 1080, FLOOR_MIN_Y + 44);
         this.spawnEnemy('goblin_thrower', 1480, FLOOR_MAX_Y - 40);
+      } else if (this.act === 4) {
+        // Act 4 Sky Citadel Archon escorts
+        this.spawnEnemy('shield_warden', 1080, FLOOR_MIN_Y + 44);
+        this.spawnEnemy('abyss_caller', 1480, FLOOR_MAX_Y - 40);
       } else {
         this.spawnEnemy('abyss_demon', 1080, FLOOR_MIN_Y + 44);
         this.spawnEnemy('lugaru', 1460, FLOOR_MAX_Y - 42);
@@ -769,7 +830,7 @@ export class CombatWorld {
   /** Boss Rush finale boss: each of the pair is a little less durable than solo. */
   private spawnPairBoss(id: 'boss_tau' | 'boss_abyss_lord'): Actor {
     const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
-    const x = id === 'boss_tau' ? 1040 : Math.min(WORLD_ROOM_W - 160, Math.max(this.player.x + 420, 1440));
+    const x = id === 'boss_tau' ? 1040 : Math.min(this.roomWidth - 160, Math.max(this.player.x + 420, 1440));
     const boss = this.spawnEnemy(id, x, id === 'boss_tau' ? midY - 40 : midY + 40);
     boss.maxHp = Math.round(boss.maxHp * PAIR_BOSS_HP_MULT);
     boss.hp = boss.maxHp;
@@ -815,7 +876,7 @@ export class CombatWorld {
     if (!isEndless && wave === 2 && this.roomTheme === 'blitz') {
       this.spawnWaveEnemy(
         'treasure_goblin',
-        clamp(this.player.x + 360, ROOM_LEFT_PAD + 160, WORLD_ROOM_W - ROOM_RIGHT_PAD - 160),
+        clamp(this.player.x + 360, ROOM_LEFT_PAD + 160, this.roomWidth - ROOM_RIGHT_PAD - 160),
         (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5,
       );
     }
@@ -887,13 +948,20 @@ export class CombatWorld {
         hp: 50,
         spriteKey: 'loot-equip',
       },
+      barricade: {
+        name: '钢铁拒马',
+        width: 96,
+        depth: 64,
+        hp: 420,
+        spriteKey: '',
+      },
     };
     const cfg = meta[kind];
     const prop: DestructibleProp = {
       id: this.allocId(),
       kind,
       name: cfg.name,
-      x: clamp(x, ROOM_LEFT_PAD + 40, WORLD_ROOM_W - ROOM_RIGHT_PAD - 40),
+      x: clamp(x, ROOM_LEFT_PAD + 40, this.roomWidth - ROOM_RIGHT_PAD - 40),
       y: clamp(y, FLOOR_MIN_Y + 12, FLOOR_MAX_Y - 12),
       width: cfg.width,
       depth: cfg.depth,
@@ -946,13 +1014,15 @@ export class CombatWorld {
 
     const bossVariant: Actor['bossVariant'] =
       enemyId === 'boss_abyss_lord'
-        ? this.act <= 2
-          ? 'projection'
-          : 'finale'
+        ? this.endlessDepth > 0 || this.act >= 5
+          ? 'finale'
+          : 'projection'
         : undefined;
     const displayName =
       enemyId === 'boss_abyss_lord'
-        ? BOSS_VARIANT_META[bossVariant ?? 'finale'].name
+        ? this.act === 4 && this.endlessDepth === 0
+          ? getActDirectorSpec(4).bossName
+          : BOSS_VARIANT_META[bossVariant ?? 'finale'].name
         : def.name;
     const initToughness = def.isBoss
       ? 180 + this.act * 55
@@ -975,7 +1045,7 @@ export class CombatWorld {
       isElite: def.isElite,
       isTreasure: def.isTreasure,
       hpBars: def.hpBars,
-      x: clamp(x, ROOM_LEFT_PAD + 50, WORLD_ROOM_W - ROOM_RIGHT_PAD - 50),
+      x: clamp(x, ROOM_LEFT_PAD + 50, this.roomWidth - ROOM_RIGHT_PAD - 50),
       y: clamp(y, FLOOR_MIN_Y + 14, FLOOR_MAX_Y - 14),
       z: 0,
       vx: 0,
@@ -1365,7 +1435,7 @@ export class CombatWorld {
         clamp(
           this.player.x + this.player.facing * 155,
           ROOM_LEFT_PAD + 60,
-          WORLD_ROOM_W - ROOM_RIGHT_PAD - 60,
+          this.roomWidth - ROOM_RIGHT_PAD - 60,
         ),
         this.player.y,
         Math.max(220, this.mods.voidPullRadius),
@@ -1506,6 +1576,7 @@ export class CombatWorld {
       this.directorState.maxAttackTokens,
     );
     updateEnemiesAi(aiCtx, dt);
+    this.updateContraAndFortressAi(dt);
 
     // Keep reusable combatCtx actors synced if boss phase spawned adds
     if (this.allActorsBuf.length !== this.enemies.length + 1) {
@@ -1532,18 +1603,74 @@ export class CombatWorld {
     this.updateProps(dt);
     this.updateBossPylons(dt);
     this.updateLoots(dt);
+    if (this.roomMode === 'contra_assault') {
+      this.updateContraStage(dt, combatCtx);
+    }
     this.updateRoomTrial();
     this.updateTransientVisuals(dt);
 
-    // Smooth camera tracking
-    const targetCamX = clamp(this.player.x - STAGE_W * 0.42, 0, WORLD_ROOM_W - STAGE_W);
-    this.cameraX += (targetCamX - this.cameraX) * Math.min(1, dt * 8);
+    // Smooth camera tracking (supports Contra Assault 5400px scrolling + ambush/boss arena locks)
+    const maxCamX = Math.max(0, this.roomWidth - STAGE_W);
+    if (this.roomMode === 'contra_assault') {
+      const desiredCamX =
+        this.contraCameraLockX !== null
+          ? clamp(this.contraCameraLockX, 0, maxCamX)
+          : clamp(this.player.x - STAGE_W * 0.36, 0, maxCamX);
+      this.cameraX += (desiredCamX - this.cameraX) * Math.min(1, dt * 7.5);
+      if (this.contraCameraLockX !== null) {
+        const minPlayX = Math.max(ROOM_LEFT_PAD, this.cameraX + 42);
+        const maxPlayX = Math.min(this.roomWidth - ROOM_RIGHT_PAD, this.cameraX + STAGE_W - 42);
+        this.player.x = clamp(this.player.x, minPlayX, maxPlayX);
+      }
+    } else {
+      const targetCamX = clamp(this.player.x - STAGE_W * 0.42, 0, maxCamX);
+      this.cameraX += (targetCamX - this.cameraX) * Math.min(1, dt * 8);
+    }
 
-    // Check player death -> GameOver
+    // Check player death -> Contra 3-Lives Respawn or GameOver
     if (this.player.hp <= 0 && !this.gameOverTriggered) {
-      this.player.state = 'dead';
-      this.gameOverTriggered = true;
-      this.callbacks.onGameOver('你在深渊交锋中倒下了');
+      if (this.roomMode === 'contra_assault' && this.contraLives > 1) {
+        this.contraLives -= 1;
+        this.contraWeapon = null;
+        this.contraWeaponLevel = 1;
+        this.contraBarrierTimer = 0;
+        const p = this.player;
+        p.hp = p.maxHp;
+        p.mp = p.maxMp;
+        p.state = 'jump';
+        p.moveId = null;
+        p.moveTimer = 0;
+        p.superArmor = false;
+        p.hitstunTimer = 0;
+        p.freezeTimer = 0;
+        p.bleedTimer = 0;
+        p.x = clamp(p.x, this.cameraX + 90, this.cameraX + STAGE_W - 90);
+        p.z = 240;
+        p.vz = 0;
+        p.vx = 0;
+        p.vy = 0;
+        p.invulnTimer = 2.6;
+        this.emitVfx({
+          kind: 'cast_ring',
+          x: p.x,
+          y: p.y,
+          z: 4,
+          radius: 96,
+          color: '#ffd24c',
+          duration: 0.48,
+        });
+        this.emitText(p.x, p.y, 175, `❤️ 剩余生命 ×${this.contraLives}`, '#ffd24c', true);
+        this.callbacks.onToast(`重新空降战场！剩余生命 ×${this.contraLives}（2.6秒无敌保护）`, 'warn');
+        this.audio?.playSfx('coin_pickup');
+      } else {
+        this.player.state = 'dead';
+        this.gameOverTriggered = true;
+        this.callbacks.onGameOver(
+          this.roomMode === 'contra_assault'
+            ? '生命耗尽，突袭行动失败！'
+            : '你在深渊交锋中倒下了',
+        );
+      }
     }
 
     // Check room clear condition
@@ -2621,7 +2748,7 @@ export class CombatWorld {
     actor.x = clamp(
       sanitizeNumber(actor.x + actor.vx * dt, prevX),
       ROOM_LEFT_PAD,
-      WORLD_ROOM_W - ROOM_RIGHT_PAD,
+      this.roomWidth - ROOM_RIGHT_PAD,
     );
     actor.y = clamp(
       sanitizeNumber(actor.y + actor.vy * dt, prevY),
@@ -2804,7 +2931,20 @@ export class CombatWorld {
         angle = 0.55;
       }
 
-      const evKind: VfxEvent['kind'] = (move.vfxKind as VfxEvent['kind']) ?? 'slash';
+      const signatureVfxOverride: VfxEvent['kind'] | undefined =
+        move.id === 'gun_orbital_laser' || move.id === 'mec_railgun_beam'
+          ? 'laser_beam'
+          : move.id === 'gun_grenade_arc' ||
+              move.id === 'mec_homing_missiles' ||
+              move.id === 'mec_titan_orbital'
+            ? 'missile_blast'
+            : move.id === 'pal_sanctuary_nova' || move.id === 'pal_solar_cataclysm'
+              ? 'holy_pillar'
+              : move.id === 'arc_gale_rain' || move.id === 'arc_tempest_barrage'
+                ? 'arrow_rain'
+                : undefined;
+      const evKind: VfxEvent['kind'] =
+        signatureVfxOverride ?? (move.vfxKind as VfxEvent['kind']) ?? 'slash';
       const evDur =
         move.kind === 'awakening'
           ? 0.48
@@ -2936,7 +3076,7 @@ export class CombatWorld {
       ) {
         this.pendingAftershocks.push({
           kind: 'quake',
-          x: clamp(actor.x + actor.facing * 85, ROOM_LEFT_PAD + 50, WORLD_ROOM_W - ROOM_RIGHT_PAD - 50),
+          x: clamp(actor.x + actor.facing * 85, ROOM_LEFT_PAD + 50, this.roomWidth - ROOM_RIGHT_PAD - 50),
           y: actor.y,
           timer: 0.32,
           radius: 245,
@@ -2975,7 +3115,7 @@ export class CombatWorld {
       ) {
         this.pendingAftershocks.push({
           kind: 'iaido',
-          x: clamp(actor.x + actor.facing * 120, ROOM_LEFT_PAD + 50, WORLD_ROOM_W - ROOM_RIGHT_PAD - 50),
+          x: clamp(actor.x + actor.facing * 120, ROOM_LEFT_PAD + 50, this.roomWidth - ROOM_RIGHT_PAD - 50),
           y: actor.y,
           timer: 0.24,
           radius: 280,
@@ -3023,7 +3163,7 @@ export class CombatWorld {
           const tgt = candidates[k] ?? candidates[0];
           const tx = tgt
             ? tgt.x
-            : clamp(actor.x + actor.facing * (180 + k * 95), ROOM_LEFT_PAD + 60, WORLD_ROOM_W - ROOM_RIGHT_PAD - 60);
+            : clamp(actor.x + actor.facing * (180 + k * 95), ROOM_LEFT_PAD + 60, this.roomWidth - ROOM_RIGHT_PAD - 60);
           const ty = tgt ? tgt.y : actor.y;
           this.pendingAftershocks.push({
             kind: 'lightning',
@@ -3043,7 +3183,7 @@ export class CombatWorld {
         actor.moveHitTick === 1 &&
         move.id === 'wd_n4'
       ) {
-        const fx = clamp(actor.x + actor.facing * 155, ROOM_LEFT_PAD + 50, WORLD_ROOM_W - ROOM_RIGHT_PAD - 50);
+        const fx = clamp(actor.x + actor.facing * 155, ROOM_LEFT_PAD + 50, this.roomWidth - ROOM_RIGHT_PAD - 50);
         const dmg = Math.max(18, Math.round(actor.atk * (1 + this.mods.atkPct) * 1.15));
         this.emitVfx({
           kind: 'glacier_fissure',
@@ -3088,6 +3228,22 @@ export class CombatWorld {
       }
     }
 
+    // Contra Assault equipped special weapon overrides basic attacks (normal / air / dash)
+    if (
+      this.roomMode === 'contra_assault' &&
+      actor.isPlayer &&
+      this.contraWeapon &&
+      (move.kind === 'normal' || move.kind === 'air' || move.kind === 'dash')
+    ) {
+      if (this.contraFireCooldown <= 0) {
+        this.fireContraWeapon(actor, this.contraWeapon);
+      }
+      // Keep ranged heroes from double-hitting with base projectiles while melee can still cleave point-blank
+      if (actor.classId && getClassDef(actor.classId).archetype === 'ranged') {
+        return;
+      }
+    }
+
     // Spawn projectile if move has one
     if (move.projectile) {
       const baseProjCfg = {
@@ -3128,8 +3284,8 @@ export class CombatWorld {
           });
         }
       }
-      // For pure ranged projectiles without wide melee hitbox, still let close hits connect
-      if (move.kind === 'normal' && actor.classId === 'elementalist') {
+      // Pure ranged heroes fire their projectile stream without also stacking a melee duplicate hit
+      if (move.kind === 'normal' && actor.classId && getClassDef(actor.classId).archetype === 'ranged') {
         return;
       }
     }
@@ -3205,6 +3361,27 @@ export class CombatWorld {
         this.shatterBossPylon(prop);
       } else if (prop.kind === 'mystery_chest') {
         this.openMysteryChest(prop);
+      } else if (prop.kind === 'barricade') {
+        this.emitVfx({
+          kind: 'missile_blast',
+          x: prop.x,
+          y: prop.y,
+          z: 36,
+          radius: 130,
+          color: '#ff9642',
+          duration: 0.42,
+        });
+        this.emitParticles(prop.x, prop.y, 38, '#ffb86c', 18, 260, true);
+        this.emitParticles(prop.x, prop.y, 28, '#9aa5b8', 12, 220, false);
+        this.shakeTimer = Math.max(this.shakeTimer, 0.22);
+        this.audio?.playSfx('impact_heavy');
+        if (this.roomMode === 'contra_assault') {
+          this.contraScore += 300;
+          this.emitText(prop.x, prop.y, 125, '+300 拒马击破!', '#ffd24c', true);
+        }
+        if (this.rng() < 0.45) {
+          this.spawnLoot(this.rng() < 0.55 ? 'hp_potion' : 'gold', prop.x, prop.y, 45);
+        }
       } else if (prop.kind === 'crate' || prop.kind === 'barrel') {
         const roll = this.rng();
         const hpThreshold = 0.38 + this.directorState.potionDropBonus;
@@ -3444,6 +3621,8 @@ export class CombatWorld {
       hitstop?: number;
       chainCancelMult?: number;
       isFinisher?: boolean;
+      contraSplashRadius?: number;
+      contraVfx?: VfxEvent['kind'];
     },
   ): void {
     const dmg = Math.max(
@@ -3480,6 +3659,8 @@ export class CombatWorld {
       chainCancelMult: cfg.chainCancelMult,
       isFinisher: cfg.isFinisher,
       trailTimer: 0,
+      contraSplashRadius: cfg.contraSplashRadius,
+      contraVfx: cfg.contraVfx,
     });
   }
 
@@ -3499,7 +3680,7 @@ export class CombatWorld {
       if (
         proj.life <= 0 ||
         proj.x < 0 ||
-        proj.x > WORLD_ROOM_W
+        proj.x > this.roomWidth
       ) {
         this.projectiles.splice(i, 1);
         continue;
@@ -3603,6 +3784,25 @@ export class CombatWorld {
                 }
               }
             }
+            if (proj.contraSplashRadius && proj.contraSplashRadius > 0) {
+              const splashR = proj.contraSplashRadius;
+              const splashDmg = Math.max(14, Math.round(proj.dmg * 0.65));
+              this.emitVfx({
+                kind: proj.contraVfx ?? 'missile_blast',
+                x: target.x,
+                y: target.y,
+                z: target.z + 36,
+                radius: splashR,
+                color: proj.color,
+                duration: 0.34,
+              });
+              for (const other of this.enemies) {
+                if (other.id === target.id || other.state === 'dead' || other.hp <= 0) continue;
+                if (Math.hypot(other.x - target.x, (other.y - target.y) * 1.35) <= splashR + other.width * 0.4) {
+                  applyRawElementDamage(combatCtx, this.player, other, splashDmg, proj.color);
+                }
+              }
+            }
             if (syntheticMove.hitstop > 0) {
               const stop =
                 (hitRes.isCrit ? syntheticMove.hitstop * 1.45 + 0.012 : syntheticMove.hitstop) *
@@ -3615,6 +3815,26 @@ export class CombatWorld {
           if (!proj.pierce) {
             remove = true;
             break;
+          }
+        }
+      }
+
+      // Player projectiles can also shoot flying Contra capsules & break crates/pillars/barricades
+      if (!remove && proj.isPlayerOwned && this.contraCapsules.length > 0) {
+        for (let ci = this.contraCapsules.length - 1; ci >= 0; ci--) {
+          const cap = this.contraCapsules[ci];
+          if (
+            Math.abs(cap.x - proj.x) <= proj.radius + 44 &&
+            Math.abs(cap.y - proj.y) <= proj.radius + 82
+          ) {
+            cap.hp -= 1;
+            if (cap.hp <= 0) {
+              this.popContraCapsule(ci);
+            }
+            if (!proj.pierce) {
+              remove = true;
+              break;
+            }
           }
         }
       }
@@ -3719,7 +3939,7 @@ export class CombatWorld {
       const loot = this.loots[i];
       loot.age += dt;
       if (loot.z > 0 || loot.vz !== 0) {
-        loot.x = clamp(loot.x + loot.vx * dt, ROOM_LEFT_PAD, WORLD_ROOM_W - ROOM_RIGHT_PAD);
+        loot.x = clamp(loot.x + loot.vx * dt, ROOM_LEFT_PAD, this.roomWidth - ROOM_RIGHT_PAD);
         loot.z += loot.vz * dt;
         loot.vz -= GRAVITY * dt;
         if (loot.z <= 0) {
@@ -3750,7 +3970,7 @@ export class CombatWorld {
               ? 820
               : 480 + (1 - clamp(dist / 220, 0, 1)) * 280;
           const stepDist = Math.min(dist, pullSpeed * dt);
-          loot.x = clamp(loot.x + (dx / dist) * stepDist, ROOM_LEFT_PAD, WORLD_ROOM_W - ROOM_RIGHT_PAD);
+          loot.x = clamp(loot.x + (dx / dist) * stepDist, ROOM_LEFT_PAD, this.roomWidth - ROOM_RIGHT_PAD);
           loot.y = clamp(loot.y + (dy / dist) * stepDist, FLOOR_MIN_Y + 8, FLOOR_MAX_Y - 8);
         }
 
@@ -3846,7 +4066,7 @@ export class CombatWorld {
     const drop: LootDrop = {
       id: this.allocId(),
       kind,
-      x: clamp(x, ROOM_LEFT_PAD + 20, WORLD_ROOM_W - ROOM_RIGHT_PAD - 20),
+      x: clamp(x, ROOM_LEFT_PAD + 20, this.roomWidth - ROOM_RIGHT_PAD - 20),
       y: clamp(y, FLOOR_MIN_Y + 12, FLOOR_MAX_Y - 12),
       z: 24,
       vz: isEquipment ? 320 + this.rng() * 80 : 250 + this.rng() * 70,
@@ -3882,6 +4102,16 @@ export class CombatWorld {
     this.kills += 1;
     this.bouncedActorIds.delete(victim.id);
     if (victim.isElite || victim.isBoss) this.elitesKilled += 1;
+    if (this.roomMode === 'contra_assault' && !this.sweepingBossAdds) {
+      const pts = victim.isBoss
+        ? 3000
+        : victim.isElite
+          ? 500
+          : victim.enemyId === 'turret_bunker'
+            ? 350
+            : 150;
+      this.contraScore += pts;
+    }
     if (!this.sweepingBossAdds) {
       // Directional knockback death ghost follow-through + elemental shatter burst
       const awayDir: 1 | -1 = victim.x >= this.player.x ? 1 : -1;
@@ -4042,7 +4272,22 @@ export class CombatWorld {
       this.soulsEarned += 15 + this.act * 8;
 
       // Immediately sweep leftover boss adds & hazards once all bosses in the room fall
-      if (this.roomMode === 'boss' && !this.pairLordPending && !this.hasBossAlive()) {
+      if (this.roomMode === 'contra_assault') {
+      if (!this.contraBossSpawned) return;
+      if (this.hasBossAlive()) return;
+      // Fortress Boss defeated: sweep leftover escorts cleanly before final clear fanfare
+      let leftoverAdds = false;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (!e.isBoss && e.state !== 'dead' && e.hp > 0) {
+          leftoverAdds = true;
+          break;
+        }
+      }
+      if (leftoverAdds) {
+        this.sweepRemainingBossAdds(this.player.x, this.player.y);
+      }
+    } else if (this.roomMode === 'boss' && !this.pairLordPending && !this.hasBossAlive()) {
         this.sweepRemainingBossAdds(victim.x, victim.y);
       }
     } else if ((victim.isElite && this.rng() < 0.55) || this.rng() < 0.14) {
@@ -4110,7 +4355,22 @@ export class CombatWorld {
     if (this.roomCleared || this.gameOverTriggered) return;
     this.updatePairBossArrival();
 
-    if (this.roomMode === 'boss' && !this.pairLordPending && !this.hasBossAlive()) {
+    if (this.roomMode === 'contra_assault') {
+      if (!this.contraBossSpawned) return;
+      if (this.hasBossAlive()) return;
+      // Fortress Boss defeated: sweep leftover escorts cleanly before final clear fanfare
+      let leftoverAdds = false;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (!e.isBoss && e.state !== 'dead' && e.hp > 0) {
+          leftoverAdds = true;
+          break;
+        }
+      }
+      if (leftoverAdds) {
+        this.sweepRemainingBossAdds(this.player.x, this.player.y);
+      }
+    } else if (this.roomMode === 'boss' && !this.pairLordPending && !this.hasBossAlive()) {
       let leftoverAdds = false;
       for (let i = 0; i < this.enemies.length; i++) {
         const e = this.enemies[i];
@@ -4146,7 +4406,7 @@ export class CombatWorld {
         });
         this.spawnLoot('equipment', pillar.x, pillar.y, 1, guaranteed);
       }
-    } else if (this.waveIndex < this.totalWaves) {
+    } else if (this.roomMode !== 'contra_assault' && this.waveIndex < this.totalWaves) {
       if (this.nextWaveDelayTimer < 0) {
         this.nextWaveDelayTimer = 0.42;
         return;
@@ -4256,6 +4516,11 @@ export class CombatWorld {
         }
       }
 
+      if (this.roomMode === 'contra_assault') {
+        this.contraScore += this.contraLives * 1000;
+        this.audio?.playSfx('epic_fanfare');
+      }
+
       const payload: CombatRoomClearPayload = {
         roomMode: this.roomMode,
         act: this.act,
@@ -4278,6 +4543,13 @@ export class CombatWorld {
         multiKills: this.multiKills,
         chestsOpened: this.chestsOpened,
         highestRank: finalRank,
+        ...(this.roomMode === 'contra_assault'
+          ? {
+              contraStageIndex: this.contraStageIndex,
+              contraScore: this.contraScore,
+              contraLivesLeft: this.contraLives,
+            }
+          : {}),
       };
 
       if (this.roomMode === 'boss') {
@@ -4459,8 +4731,8 @@ export class CombatWorld {
               : bannerText;
           this.announceWave(resolvedBanner, 2.3);
           this.shakeTimer = Math.max(this.shakeTimer, 0.35);
-          const leftAnchor = clamp(boss.x - 280, ROOM_LEFT_PAD + 160, WORLD_ROOM_W - ROOM_RIGHT_PAD - 360);
-          const rightAnchor = clamp(boss.x + 280, ROOM_LEFT_PAD + 360, WORLD_ROOM_W - ROOM_RIGHT_PAD - 160);
+          const leftAnchor = clamp(boss.x - 280, ROOM_LEFT_PAD + 160, this.roomWidth - ROOM_RIGHT_PAD - 360);
+          const rightAnchor = clamp(boss.x + 280, ROOM_LEFT_PAD + 360, this.roomWidth - ROOM_RIGHT_PAD - 160);
           if (boss.enemyId === 'boss_tau') {
             if (phase === 2) {
               this.spawnWaveEnemy('lugaru', leftAnchor, FLOOR_MIN_Y + 42);
@@ -4476,9 +4748,9 @@ export class CombatWorld {
               this.spawnWaveEnemy('lugaru', rightAnchor, FLOOR_MAX_Y - 44);
               if (this.act >= 2) {
                 const pylonX = clamp(
-                  boss.x + (boss.x > WORLD_ROOM_W * 0.5 ? -260 : 260),
+                  boss.x + (boss.x > this.roomWidth * 0.5 ? -260 : 260),
                   320,
-                  WORLD_ROOM_W - 320,
+                  this.roomWidth - 320,
                 );
                 this.spawnProp('boss_pylon', pylonX, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
                 this.emitVfx({
@@ -4496,7 +4768,12 @@ export class CombatWorld {
               this.spawnWaveEnemy('abyss_demon', leftAnchor, FLOOR_MIN_Y + 44);
               this.spawnWaveEnemy('abyss_demon', rightAnchor, FLOOR_MAX_Y - 44);
               if (this.act >= 2) {
-                const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
+                if (this.roomMode === 'contra_assault') {
+      this.setupContraStage();
+      return;
+    }
+
+    const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
                 this.spawnProp('boss_pylon', 680, midY - 36);
                 this.spawnProp('boss_pylon', 1280, midY + 36);
                 this.callbacks.onToast('双生虚空充能柱现世！优先击碎瓦解领主霸体！', 'epic');
@@ -4775,6 +5052,30 @@ export class CombatWorld {
 
   public getNavigationState(preResolvedPillar?: DestructibleProp | null): CombatNavigationState {
     const pillar = preResolvedPillar !== undefined ? preResolvedPillar : this.findAbyssPillar();
+    if (this.roomMode === 'contra_assault' && !this.roomCleared && this.clearDelayTimer < 0) {
+      let inViewEnemies = 0;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.state === 'dead' || e.hp <= 0) continue;
+        if (e.x >= this.cameraX - 40 && e.x <= this.cameraX + STAGE_W + 40) {
+          inViewEnemies++;
+        }
+      }
+      if (!this.contraBossSpawned && this.contraActiveLockZoneId === null && inViewEnemies === 0) {
+        return {
+          phase: 'advance',
+          objectiveText: `🔥 ${this.contraCheckpointLabel || this.contraStage?.shortName || '突袭推进'} · 向右推进强攻要塞 ▶`,
+          showGoBanner: true,
+          goDirection: 'right',
+          goTitle: 'GO ❯❯',
+          goSubtitle: '向右推进突破防线 · 击落红胶囊获取强化武器',
+          showExitPortal: false,
+          offscreenLeft: 0,
+          offscreenRight: 0,
+          pillarTarget: null,
+        };
+      }
+    }
     return computeCombatNavigation({
       enemies: this.enemies,
       pillar,
@@ -4999,6 +5300,531 @@ export class CombatWorld {
               timer: Math.round(this.multiKillBannerTimer * 100) / 100,
             }
           : null,
+      contra:
+        this.roomMode === 'contra_assault' && this.contraStage
+          ? {
+              stageIndex: this.contraStageIndex,
+              stageName: this.contraStage.name,
+              lives: this.contraLives,
+              maxLives: CONTRA_MAX_LIVES,
+              score: this.contraScore,
+              weapon: this.contraWeapon,
+              weaponLevel: this.contraWeaponLevel,
+              barrierTimer: Math.round(this.contraBarrierTimer * 10) / 10,
+              progressPct: clamp(
+                Math.round(
+                  (this.player.x / Math.max(1, this.contraStage.boss.triggerX)) * 100,
+                ),
+                0,
+                100,
+              ),
+              stageWidth: this.roomWidth,
+              bossActive: this.contraBossSpawned && this.hasBossAlive(),
+              checkpointLabel: this.contraCheckpointLabel,
+            }
+          : null,
     };
+  }
+
+  // ==========================================================================
+  // Contra-Style Side-Scrolling Stage Assault & Iron Fortress Boss AI (v2.0.0)
+  // ==========================================================================
+
+  private setupContraStage(): void {
+    const stage = this.contraStage ?? getContraStage(this.contraStageIndex);
+    this.contraStage = stage;
+    this.totalWaves = stage.ambushZones.length + 1;
+    this.waveIndex = 1;
+    this.contraLives = CONTRA_MAX_LIVES;
+    this.contraScore = 0;
+    this.contraWeapon = null;
+    this.contraWeaponLevel = 1;
+    this.contraBarrierTimer = 0;
+    this.contraFireCooldown = 0;
+    this.contraCapsules = [];
+    this.contraDrops = [];
+    this.contraTriggeredZones.clear();
+    this.contraTriggeredCapsules.clear();
+    this.contraBossSpawned = false;
+    this.contraBossPhase2EscortsSpawned = false;
+    this.contraActiveLockZoneId = null;
+    this.contraCameraLockX = null;
+    this.contraCheckpointLabel = stage.shortName;
+
+    // Place destructible armored barricades along the 5400px advance corridor
+    for (const bar of stage.barricades) {
+      const prop = this.spawnProp('barricade', bar.x, bar.y);
+      prop.hp = bar.hp;
+      prop.maxHp = bar.hp;
+      if (bar.label) prop.name = bar.label;
+    }
+
+    // Place fortified immobile bunkers / turrets along the stage
+    for (const tur of stage.turrets) {
+      const e = this.spawnEnemy(tur.enemyId, tur.x, tur.y);
+      e.hp = Math.max(80, Math.round(e.hp * stage.hpMult));
+      e.maxHp = e.hp;
+      e.atk = Math.max(8, Math.round(e.atk * stage.atkMult));
+    }
+
+    // Scatter supply crates along the corridor so melee & ranged heroes can stay topped off
+    const crateSpots = [720, 1860, 3120, 4120];
+    for (const cx of crateSpots) {
+      this.spawnProp('crate', cx, FLOOR_MIN_Y + 26 + this.rng() * 120);
+    }
+
+    // Spawn an opening patrol right ahead so combat kicks off within 1 second
+    const opening = this.spawnEnemy('assault_trooper', 840, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
+    opening.hp = Math.max(60, Math.round(opening.hp * stage.hpMult));
+    opening.maxHp = opening.hp;
+    opening.atk = Math.max(6, Math.round(opening.atk * stage.atkMult));
+
+    this.announceWave(`🔥 ${stage.name} · ${stage.subtitle}`, 2.5);
+  }
+
+  private updateContraStage(dt: number, _combatCtx: CombatContext): void {
+    const stage = this.contraStage;
+    if (!stage) return;
+
+    if (this.contraFireCooldown > 0) {
+      this.contraFireCooldown = Math.max(0, this.contraFireCooldown - dt);
+    }
+    if (this.contraBarrierTimer > 0) {
+      this.contraBarrierTimer = Math.max(0, this.contraBarrierTimer - dt);
+      this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.12);
+    }
+
+    const px = this.player.x;
+
+    // 1. Trigger ambush zones as player advances rightward
+    for (const zone of stage.ambushZones) {
+      if (this.contraTriggeredZones.has(zone.id)) continue;
+      if (px >= zone.triggerX) {
+        this.contraTriggeredZones.add(zone.id);
+        this.contraCheckpointLabel = zone.checkpointLabel;
+        this.waveIndex = Math.min(this.totalWaves, this.contraTriggeredZones.size + 1);
+        for (const sp of zone.spawns) {
+          const e = this.spawnWaveEnemy(sp.enemyId, sp.x, sp.y);
+          e.hp = Math.max(60, Math.round(e.hp * stage.hpMult));
+          e.maxHp = e.hp;
+          e.atk = Math.max(6, Math.round(e.atk * stage.atkMult));
+          if (sp.isElite) e.isElite = true;
+        }
+        if (zone.lockCameraX != null) {
+          this.contraActiveLockZoneId = zone.id;
+          this.contraCameraLockX = zone.lockCameraX;
+          this.announceWave(`⚔️ ${zone.checkpointLabel} · 歼灭伏兵突破防线!`, 2.0);
+        } else {
+          this.emitText(this.player.x, this.player.y, 165, `▶ ${zone.checkpointLabel}`, '#ffd24c', false);
+        }
+      }
+    }
+
+    // 2. Release ambush camera lock once all enemies in the active zone are cleared
+    if (this.contraActiveLockZoneId !== null && !this.contraBossSpawned) {
+      const lockX = this.contraCameraLockX ?? this.cameraX;
+      let localAlive = 0;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.state === 'dead' || e.hp <= 0) continue;
+        if (e.x >= lockX - 120 && e.x <= lockX + STAGE_W + 240) {
+          localAlive++;
+        }
+      }
+      if (localAlive === 0) {
+        this.contraActiveLockZoneId = null;
+        this.contraCameraLockX = null;
+        this.contraScore += 400;
+        this.announceWave('突破成功！继续向右 ❯❯', 1.8);
+        this.emitText(this.player.x, this.player.y, 165, '+400 突破防线!', '#52e088', true);
+        this.audio?.playSfx('coin_pickup');
+      }
+    }
+
+    // 3. Trigger Stage Fortress Boss
+    if (!this.contraBossSpawned && px >= stage.boss.triggerX) {
+      this.contraBossSpawned = true;
+      this.contraActiveLockZoneId = 'boss';
+      this.contraCameraLockX = stage.boss.arenaLockX;
+      this.contraCheckpointLabel = stage.boss.name;
+      this.waveIndex = this.totalWaves;
+      const boss = this.spawnEnemy(stage.boss.enemyId, stage.boss.spawnX, stage.boss.spawnY);
+      boss.name = stage.boss.name;
+      boss.hp = Math.max(300, Math.round(boss.hp * stage.boss.hpMult));
+      boss.maxHp = boss.hp;
+      boss.atk = Math.max(12, Math.round(boss.atk * stage.boss.atkMult));
+      this.audio?.playBgm('boss');
+      this.shakeTimer = Math.max(this.shakeTimer, 0.32);
+      this.announceWave(`🚨 WARNING · ${stage.boss.name} 出现!`, 2.6);
+    }
+
+    // 4. Spawn Boss Phase-2 escorts when Fortress Boss drops under 55% HP
+    if (
+      this.contraBossSpawned &&
+      !this.contraBossPhase2EscortsSpawned &&
+      stage.boss.phase2Escorts &&
+      stage.boss.phase2Escorts.length > 0
+    ) {
+      let bossActor: Actor | null = null;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.isBoss && e.hp > 0 && e.state !== 'dead') {
+          bossActor = e;
+          break;
+        }
+      }
+      if (bossActor && bossActor.hp <= bossActor.maxHp * 0.55) {
+        this.contraBossPhase2EscortsSpawned = true;
+        for (const esc of stage.boss.phase2Escorts) {
+          const e = this.spawnWaveEnemy(esc.enemyId, esc.x, esc.y);
+          e.hp = Math.max(60, Math.round(e.hp * stage.hpMult));
+          e.maxHp = e.hp;
+          e.atk = Math.max(6, Math.round(e.atk * stage.atkMult));
+          if (esc.isElite) e.isElite = true;
+        }
+        this.callbacks.onToast('⚠️ 要塞警报！堡垒增援部队空降介入！', 'warn');
+      }
+    }
+
+    // 5. Spawn & step Flying Red Weapon Capsules
+    for (const capDef of stage.capsules) {
+      if (this.contraTriggeredCapsules.has(capDef.id)) continue;
+      if (px >= capDef.triggerX) {
+        this.contraTriggeredCapsules.add(capDef.id);
+        this.contraCapsules.push({
+          id: this.allocId(),
+          x: Math.max(capDef.spawnX, this.cameraX + STAGE_W - 30),
+          y: capDef.baseY,
+          baseY: capDef.baseY,
+          z: capDef.z,
+          vx: capDef.vx,
+          age: 0,
+          hp: Math.max(1, capDef.hp),
+          powerup: capDef.powerup,
+        });
+      }
+    }
+
+    const playerActiveMelee =
+      (this.player.state === 'attack' || this.player.state === 'skill') &&
+      this.player.hp > 0;
+    for (let i = this.contraCapsules.length - 1; i >= 0; i--) {
+      const cap = this.contraCapsules[i];
+      cap.age += dt;
+      cap.x += cap.vx * dt;
+      cap.y = clamp(cap.baseY + Math.sin(cap.age * 4.2) * 34, FLOOR_MIN_Y + 12, FLOOR_MAX_Y - 12);
+      cap.z = 148 + Math.sin(cap.age * 5.6) * 24;
+
+      if (cap.x < this.cameraX - 240 || cap.age > 18) {
+        this.contraCapsules.splice(i, 1);
+        continue;
+      }
+
+      // Allow melee swings / jump slashes / skills to also pop capsules in reach
+      if (
+        playerActiveMelee &&
+        Math.abs(cap.x - (this.player.x + this.player.facing * 56)) <= 125 &&
+        Math.abs(cap.y - this.player.y) <= 84
+      ) {
+        cap.hp -= 1;
+        if (cap.hp <= 0) {
+          this.popContraCapsule(i);
+        }
+      }
+    }
+
+    // 6. Step bouncing Contra Power-Up Drops & pickup checks
+    for (let i = this.contraDrops.length - 1; i >= 0; i--) {
+      const drop = this.contraDrops[i];
+      drop.age += dt;
+      if (drop.z > 0 || drop.vz !== 0) {
+        drop.x = clamp(drop.x + drop.vx * dt, ROOM_LEFT_PAD + 20, this.roomWidth - ROOM_RIGHT_PAD - 20);
+        drop.z += drop.vz * dt;
+        drop.vz -= GRAVITY * dt;
+        if (drop.z <= 0) {
+          drop.z = 0;
+          if (Math.abs(drop.vz) > 260) {
+            drop.vz = 185;
+            drop.vx *= 0.45;
+          } else {
+            drop.vz = 0;
+            drop.vx = 0;
+          }
+        }
+      }
+
+      if (
+        !drop.pickedUp &&
+        this.player.hp > 0 &&
+        Math.abs(this.player.x - drop.x) <= 68 &&
+        Math.abs(this.player.y - drop.y) <= 52 &&
+        Math.abs(this.player.z - drop.z) <= 105
+      ) {
+        this.pickupContraDrop(drop);
+        this.contraDrops.splice(i, 1);
+        continue;
+      }
+
+      if (drop.age > 20) {
+        this.contraDrops.splice(i, 1);
+      }
+    }
+  }
+
+  private popContraCapsule(index: number): void {
+    const cap = this.contraCapsules[index];
+    if (!cap) return;
+    this.contraCapsules.splice(index, 1);
+    this.contraScore += 250;
+    const meta = CONTRA_POWERUP_META[cap.powerup];
+    this.emitVfx({
+      kind: 'capsule_burst',
+      x: cap.x,
+      y: cap.y,
+      z: cap.z,
+      radius: 78,
+      color: meta.color,
+      duration: 0.38,
+    });
+    this.emitParticles(cap.x, cap.y, cap.z, meta.color, 14, 240, true);
+    this.emitText(cap.x, cap.y, cap.z + 30, `+250 [${meta.shortBadge}]!`, meta.color, true);
+    this.audio?.playSfx('impact_heavy');
+    this.contraDrops.push({
+      id: this.allocId(),
+      x: cap.x,
+      y: cap.y,
+      z: Math.max(40, cap.z),
+      vz: 280,
+      vx: 36,
+      kind: cap.powerup,
+      age: 0,
+      pickedUp: false,
+    });
+  }
+
+  private pickupContraDrop(drop: ContraPowerupDrop): void {
+    drop.pickedUp = true;
+    const meta = CONTRA_POWERUP_META[drop.kind];
+    if (drop.kind === 'barrier') {
+      this.contraBarrierTimer = CONTRA_BARRIER_DURATION;
+      this.player.invulnTimer = Math.max(this.player.invulnTimer, CONTRA_BARRIER_DURATION);
+      this.contraScore += 350;
+      this.emitText(this.player.x, this.player.y, 160, '🛡️ [B] 无敌护盾 8秒!', meta.color, true);
+      this.callbacks.onToast('🛡️ 拾取 [B] 无敌护盾（8秒绝对无敌）！', 'boon');
+    } else {
+      if (this.contraWeapon === drop.kind) {
+        this.contraWeaponLevel = Math.min(2, this.contraWeaponLevel + 1);
+      } else {
+        this.contraWeapon = drop.kind;
+        this.contraWeaponLevel = 1;
+      }
+      this.contraScore += 300;
+      const lvTag = this.contraWeaponLevel >= 2 ? ' Lv.2 (+25%)' : '';
+      this.emitText(this.player.x, this.player.y, 160, `🔥 ${meta.label}${lvTag}!`, meta.color, true);
+      this.callbacks.onToast(`🔥 装备强化武器：${meta.label}${lvTag}！`, 'epic');
+    }
+    this.emitVfx({
+      kind: 'cast_ring',
+      x: this.player.x,
+      y: this.player.y,
+      z: 4,
+      radius: 86,
+      color: meta.color,
+      duration: 0.4,
+    });
+    this.emitParticles(this.player.x, this.player.y, 60, meta.color, 12, 220, true);
+    this.audio?.playSfx('coin_pickup');
+  }
+
+  private fireContraWeapon(actor: Actor, weaponId: ContraWeaponId): void {
+    const def = CONTRA_WEAPON_DEFS[weaponId];
+    const lvlMult = this.contraWeaponLevel >= 2 ? 1.25 : 1;
+    this.contraFireCooldown = Math.max(0.08, def.fireInterval * 0.72);
+    const element: ElementTag =
+      weaponId === 'laser' ? 'thunder' : weaponId === 'fire' || weaponId === 'spread' ? 'blood' : 'thunder';
+
+    for (let i = 0; i < def.anglesDeg.length; i++) {
+      const rad = (def.anglesDeg[i] * Math.PI) / 180;
+      const speedX = Math.cos(rad) * def.speed;
+      const speedY = Math.sin(rad) * def.speed * 0.65;
+      this.spawnProjectile(actor, {
+        speed: speedX,
+        vy: speedY,
+        radius: def.projectileRadius,
+        color: def.color,
+        life: def.projectileLife,
+        pierce: def.pierce > 0,
+        dmgMult: def.damageMult * lvlMult,
+        element,
+        sourceMoveId: `contra_${weaponId}`,
+        sourceMoveKind: 'normal',
+        knockbackX: weaponId === 'fire' ? 140 : 65,
+        launchZ: weaponId === 'fire' ? 90 : 0,
+        hitstun: 0.2,
+        hitstop: weaponId === 'laser' ? 0.018 : 0.01,
+        contraSplashRadius: def.splashRadius,
+        contraVfx: def.vfx,
+      });
+    }
+
+    if (weaponId === 'laser') {
+      this.emitVfx({
+        kind: 'laser_beam',
+        x: actor.x + actor.facing * 48,
+        y: actor.y,
+        z: actor.z + actor.height * 0.48,
+        facing: actor.facing,
+        radius: 360,
+        color: def.color,
+        duration: 0.24,
+      });
+      this.audio?.playSfx('lightning');
+    } else if (weaponId === 'fire') {
+      this.audio?.playSfx('magic_cast');
+    } else {
+      this.audio?.playSfx('slash_light');
+    }
+  }
+
+  private updateContraAndFortressAi(_dt: number): void {
+    const player = this.player;
+    if (player.state === 'dead' || player.hp <= 0) return;
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const enemy = this.enemies[i];
+      if (enemy.state === 'dead' || enemy.hp <= 0) continue;
+      if (enemy.freezeTimer > 0 || enemy.state === 'hitstun' || enemy.state === 'knockdown') {
+        continue;
+      }
+
+      if (enemy.enemyId === 'turret_bunker') {
+        enemy.vx = 0;
+        enemy.vy = 0;
+        if (enemy.state === 'walk') enemy.state = 'idle';
+        const dx = player.x - enemy.x;
+        const dy = player.y - enemy.y;
+        enemy.facing = dx >= 0 ? 1 : -1;
+        if (
+          enemy.state !== 'attack' &&
+          enemy.state !== 'skill' &&
+          (enemy.aiCooldown ?? 0) <= 0 &&
+          Math.abs(dx) <= 760 &&
+          Math.abs(dy) <= 165
+        ) {
+          const moveId = this.rng() < 0.65 ? 'e_turret_burst' : 'e_turret_salvo';
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = 1.65 + this.rng() * 0.65;
+          }
+        }
+        continue;
+      }
+
+      if (enemy.enemyId === 'assault_trooper') {
+        const dx = player.x - enemy.x;
+        const dy = player.y - enemy.y;
+        if (
+          enemy.state !== 'attack' &&
+          enemy.state !== 'skill' &&
+          enemy.hasToken &&
+          (enemy.aiCooldown ?? 0) <= 0 &&
+          Math.abs(dx) <= 540 &&
+          Math.abs(dy) <= 76
+        ) {
+          enemy.facing = dx >= 0 ? 1 : -1;
+          const moveId = Math.abs(dx) < 230 && this.rng() < 0.45 ? 'e_trooper_dash_shot' : 'e_trooper_rifle';
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = 1.25 + this.rng() * 0.55;
+            enemy.hasToken = false;
+          }
+        }
+        continue;
+      }
+
+      if (enemy.enemyId === 'boss_iron_fortress') {
+        const hpRatio = enemy.hp / Math.max(1, enemy.maxHp);
+        const prevPhase = enemy.bossPhase ?? 1;
+        const nextPhase: 1 | 2 | 3 = hpRatio <= 0.32 ? 3 : hpRatio <= 0.65 ? 2 : 1;
+        if (nextPhase > prevPhase) {
+          enemy.bossPhase = nextPhase;
+          this.announceWave(
+            nextPhase === 2
+              ? `PHASE 2 · ${enemy.name} 核心超载 · 磁轨炮启动!`
+              : `PHASE 3 · ${enemy.name} 终极饱和轰炸模式!`,
+            2.3,
+          );
+          this.shakeTimer = Math.max(this.shakeTimer, 0.34);
+          this.emitVfx({
+            kind: 'missile_blast',
+            x: enemy.x,
+            y: enemy.y,
+            z: 60,
+            radius: 170,
+            color: '#ff6b3d',
+            duration: 0.46,
+          });
+        }
+
+        if (enemy.state === 'attack' || enemy.state === 'skill') continue;
+
+        const dx = player.x - enemy.x;
+        const dy = player.y - enemy.y;
+        enemy.facing = dx >= 0 ? 1 : -1;
+
+        // Iron Fortress repositions slowly along its defense line
+        const idealDist = 360;
+        const absDx = Math.abs(dx);
+        if (absDx > idealDist + 90) {
+          enemy.vx = Math.sign(dx) * 72;
+          enemy.state = 'walk';
+        } else if (absDx < 190) {
+          enemy.vx = -Math.sign(dx || -1) * 48;
+          enemy.state = 'walk';
+        } else {
+          enemy.vx = 0;
+          enemy.state = 'idle';
+        }
+        enemy.vy = Math.abs(dy) > 28 ? Math.sign(dy) * 58 : 0;
+
+        if ((enemy.aiCooldown ?? 0) <= 0 && absDx <= 860) {
+          const roll = this.rng();
+          let moveId = 'boss_fortress_vulcan';
+          if (absDx < 225 && Math.abs(dy) < 96 && roll < 0.45) {
+            moveId = 'boss_fortress_stomp';
+          } else if (nextPhase >= 2 && roll < 0.36) {
+            moveId = 'boss_fortress_laser';
+          } else if (roll < 0.68) {
+            moveId = 'boss_fortress_mortar';
+            // Spawn 1..2 telegraphed mortar impact circles near player
+            const strikes = nextPhase >= 3 ? 2 : 1;
+            for (let s = 0; s < strikes; s++) {
+              this.telegraphs.push({
+                id: this.allocId(),
+                kind: 'circle',
+                x: clamp(player.x + (s === 0 ? 0 : (this.rng() - 0.5) * 210), ROOM_LEFT_PAD + 60, this.roomWidth - ROOM_RIGHT_PAD - 60),
+                y: clamp(player.y + (s === 0 ? 0 : (this.rng() - 0.5) * 90), FLOOR_MIN_Y + 20, FLOOR_MAX_Y - 20),
+                radius: 86,
+                width: 172,
+                height: 172,
+                timer: 0.95 + s * 0.25,
+                duration: 0.95 + s * 0.25,
+                color: '#ff523b',
+                dmgMult: 1.2,
+                sourceId: enemy.id,
+                triggered: false,
+              });
+            }
+          }
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = nextPhase === 3 ? 1.15 : nextPhase === 2 ? 1.45 : 1.75;
+          }
+        }
+      }
+    }
   }
 }

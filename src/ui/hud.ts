@@ -12,6 +12,7 @@ import {
   RARITY_META,
 } from '../data/constants.ts';
 import { getAspectDef } from '../data/aspects.ts';
+import { CONTRA_WEAPON_DEFS } from '../systems/contra.ts';
 import { assets } from '../render/assets.ts';
 import { renderElementalBondBar } from './boon-ui.ts';
 import { getSkillIconSvg } from './skill-icons.ts';
@@ -181,6 +182,13 @@ export class CombatHudView {
   private elCutinTitle: HTMLElement | null = null;
   private elPerfBadge: HTMLElement | null = null;
   private elSkillDock: HTMLElement | null = null;
+  private elContraBar: HTMLElement | null = null;
+  private elContraLives: HTMLElement | null = null;
+  private elContraWeapon: HTMLElement | null = null;
+  private elContraBarrier: HTMLElement | null = null;
+  private elContraProgFill: HTMLElement | null = null;
+  private elContraCheckpoint: HTMLElement | null = null;
+  private elContraScore: HTMLElement | null = null;
   private skillSlots: CachedSkillSlot[] = [];
 
   // Persistent Boss/Pillar DOM skeleton cache (never rebuilds innerHTML per frame!)
@@ -239,6 +247,16 @@ export class CombatHudView {
   private lastPerfVisible = false;
   private lastPerfText = '';
   private lastInComboChain = false;
+  private lastContraVisible = false;
+  private lastContraLives = '';
+  private lastContraWeapon = '';
+  private lastContraWeaponColor = '';
+  private lastContraBarrierVisible = false;
+  private lastContraBarrierText = '';
+  private lastContraProgPct = -1;
+  private lastContraCheckpoint = '';
+  private lastContraScore = -1;
+  private contraModeActive = false;
 
   constructor(
     root: HTMLElement,
@@ -429,6 +447,16 @@ export class CombatHudView {
     this.lastPerfVisible = false;
     this.lastPerfText = '';
     this.lastInComboChain = false;
+    this.lastContraVisible = false;
+    this.lastContraLives = '';
+    this.lastContraWeapon = '';
+    this.lastContraWeaponColor = '';
+    this.lastContraBarrierVisible = false;
+    this.lastContraBarrierText = '';
+    this.lastContraProgPct = -1;
+    this.lastContraCheckpoint = '';
+    this.lastContraScore = -1;
+    this.contraModeActive = false;
   }
 
   private renderShell(): void {
@@ -505,7 +533,21 @@ export class CombatHudView {
               <div class="hud-bond-mobile" id="hud-bond-mobile"></div>
             </div>
 
-            <div class="hud-boss-wrap" id="hud-boss-wrap"></div>
+            <div class="hud-top-center">
+              <div class="hud-contra-bar is-hidden" id="hud-contra-bar" aria-live="off">
+                <span class="hud-contra-lives" id="hud-contra-lives">❤️ ×3</span>
+                <span class="hud-contra-weapon" id="hud-contra-weapon">基础武器</span>
+                <span class="hud-contra-barrier is-hidden" id="hud-contra-barrier">🛡️ 0.0s</span>
+                <div class="hud-contra-progress">
+                  <div class="hud-contra-progress-track">
+                    <div class="hud-contra-progress-fill" id="hud-contra-prog-fill"></div>
+                  </div>
+                  <span class="hud-contra-checkpoint" id="hud-contra-checkpoint">💀 0%</span>
+                </div>
+                <span class="hud-contra-score" id="hud-contra-score">SCORE 0</span>
+              </div>
+              <div class="hud-boss-wrap" id="hud-boss-wrap"></div>
+            </div>
 
             <div class="hud-right-col">
               <div class="hud-minimap-bar">
@@ -632,6 +674,13 @@ export class CombatHudView {
     this.elCutinTitle = q('#hud-cutin-title');
     this.elPerfBadge = q('#hud-perf-badge');
     this.elSkillDock = q('#hud-skill-dock');
+    this.elContraBar = q('#hud-contra-bar');
+    this.elContraLives = q('#hud-contra-lives');
+    this.elContraWeapon = q('#hud-contra-weapon');
+    this.elContraBarrier = q('#hud-contra-barrier');
+    this.elContraProgFill = q('#hud-contra-prog-fill');
+    this.elContraCheckpoint = q('#hud-contra-checkpoint');
+    this.elContraScore = q('#hud-contra-score');
 
     this.skillSlots = this.classDef.skills.map((sk) => {
       const btn = q<HTMLButtonElement>(`[data-skill-key="${sk.key}"]`);
@@ -711,21 +760,22 @@ export class CombatHudView {
     }
   }
 
-  /** First-run guidance card; null hides it. */
+  /** First-run guidance card; null hides it (also suppressed during Contra Assault mode). */
   setTutorial(step: { index: number; total: number; text: string } | null): void {
-    this.tutorialActive = Boolean(step);
+    const effective = this.contraModeActive ? null : step;
+    this.tutorialActive = Boolean(effective);
     const box = this.elTutorialBox;
     if (!box) return;
-    if (!step) {
+    if (!effective) {
       if (!box.classList.contains('ui-hidden')) box.classList.add('ui-hidden');
       return;
     }
-    const label = `新手引导 ${step.index + 1}/${step.total}`;
+    const label = `新手引导 ${effective.index + 1}/${effective.total}`;
     if (this.elTutorialStep && this.elTutorialStep.textContent !== label) {
       this.elTutorialStep.textContent = label;
     }
-    if (this.elTutorialText && this.elTutorialText.textContent !== step.text) {
-      this.elTutorialText.textContent = step.text;
+    if (this.elTutorialText && this.elTutorialText.textContent !== effective.text) {
+      this.elTutorialText.textContent = effective.text;
     }
     if (box.classList.contains('ui-hidden')) box.classList.remove('ui-hidden');
   }
@@ -894,19 +944,93 @@ export class CombatHudView {
     const loc = getLocale();
     const isEn = loc === 'en-US';
     if (this.elRoomBadge) {
-      const base =
-        snap.endlessDepth > 0
+      const base = snap.contra
+        ? isEn
+          ? `Contra S${snap.contra.stageIndex}`
+          : `魂斗罗第 ${snap.contra.stageIndex} 关`
+        : snap.endlessDepth > 0
           ? isEn
             ? t('hud.endlessDepth', { depth: snap.endlessDepth })
             : `无尽深潜 第${snap.endlessDepth}层`
           : isEn
             ? t('hud.actRoom', { act: snap.act, layer: snap.layer + 1 })
             : `第 ${snap.act} 幕 · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
-      const themeSuffix = snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
+      const themeSuffix = !snap.contra && snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
       const want = `${base}${themeSuffix}`;
       if (want !== this.lastRoomBadge) {
         this.lastRoomBadge = want;
         this.elRoomBadge.textContent = want;
+      }
+    }
+
+    // Contra Assault Arcade HUD Strip (strictly cached & dirty-checked; top center row)
+    const isContra = Boolean(snap.contra);
+    if (isContra !== this.contraModeActive) {
+      this.contraModeActive = isContra;
+      if (isContra && this.elTutorialBox && !this.elTutorialBox.classList.contains('ui-hidden')) {
+        this.tutorialActive = false;
+        this.elTutorialBox.classList.add('ui-hidden');
+      }
+    }
+    if (this.elContraBar) {
+      const c = snap.contra ?? null;
+      const showContra = Boolean(c);
+      if (showContra !== this.lastContraVisible) {
+        this.lastContraVisible = showContra;
+        this.elContraBar.classList.toggle('is-hidden', !showContra);
+      }
+      if (c) {
+        const livesText = `❤️ ×${c.lives}`;
+        if (this.elContraLives && livesText !== this.lastContraLives) {
+          this.lastContraLives = livesText;
+          this.elContraLives.textContent = livesText;
+        }
+        const wDef = c.weapon ? CONTRA_WEAPON_DEFS[c.weapon] : null;
+        const wText = wDef
+          ? `${wDef.label}${c.weaponLevel >= 2 ? ' Lv.2' : ''}`
+          : isEn
+            ? 'Base'
+            : '基础武器';
+        const wColor = wDef ? wDef.color : '#ffd966';
+        if (this.elContraWeapon) {
+          if (wText !== this.lastContraWeapon) {
+            this.lastContraWeapon = wText;
+            this.elContraWeapon.textContent = wText;
+          }
+          if (wColor !== this.lastContraWeaponColor) {
+            this.lastContraWeaponColor = wColor;
+            this.elContraWeapon.style.borderColor = wColor;
+            this.elContraWeapon.style.color = wColor;
+          }
+        }
+        if (this.elContraBarrier) {
+          const hasBarrier = c.barrierTimer > 0.05;
+          if (hasBarrier !== this.lastContraBarrierVisible) {
+            this.lastContraBarrierVisible = hasBarrier;
+            this.elContraBarrier.classList.toggle('is-hidden', !hasBarrier);
+          }
+          if (hasBarrier) {
+            const bText = `🛡️ ${c.barrierTimer.toFixed(1)}s`;
+            if (bText !== this.lastContraBarrierText) {
+              this.lastContraBarrierText = bText;
+              this.elContraBarrier.textContent = bText;
+            }
+          }
+        }
+        const quantPct = Math.min(100, Math.max(0, Math.round(c.progressPct / 2) * 2));
+        if (this.elContraProgFill && quantPct !== this.lastContraProgPct) {
+          this.lastContraProgPct = quantPct;
+          this.elContraProgFill.style.width = `${quantPct}%`;
+        }
+        const cpText = c.bossActive ? '🚨 BOSS' : `💀 ${c.progressPct}%`;
+        if (this.elContraCheckpoint && cpText !== this.lastContraCheckpoint) {
+          this.lastContraCheckpoint = cpText;
+          this.elContraCheckpoint.textContent = cpText;
+        }
+        if (this.elContraScore && c.score !== this.lastContraScore) {
+          this.lastContraScore = c.score;
+          this.elContraScore.textContent = `SCORE ${c.score.toLocaleString()}`;
+        }
       }
     }
     if (this.elWaveBadge) {

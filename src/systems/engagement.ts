@@ -427,6 +427,12 @@ export function createDefaultEngagementState(): EngagementState {
       blademaster: 0,
       elementalist: 0,
       warden: 0,
+      gunner: 0,
+      assassin: 0,
+      paladin: 0,
+      brawler: 0,
+      archer: 0,
+      mecha: 0,
     },
     activeBounties: [
       { id: BOUNTY_POOL[0].id, progress: 0 },
@@ -472,6 +478,12 @@ export function loadEngagementState(): EngagementState {
         blademaster: Math.max(0, Math.floor(parsed.masteryXp?.blademaster ?? 0)),
         elementalist: Math.max(0, Math.floor(parsed.masteryXp?.elementalist ?? 0)),
         warden: Math.max(0, Math.floor(parsed.masteryXp?.warden ?? 0)),
+        gunner: Math.max(0, Math.floor(parsed.masteryXp?.gunner ?? 0)),
+        assassin: Math.max(0, Math.floor(parsed.masteryXp?.assassin ?? 0)),
+        paladin: Math.max(0, Math.floor(parsed.masteryXp?.paladin ?? 0)),
+        brawler: Math.max(0, Math.floor(parsed.masteryXp?.brawler ?? 0)),
+        archer: Math.max(0, Math.floor(parsed.masteryXp?.archer ?? 0)),
+        mecha: Math.max(0, Math.floor(parsed.masteryXp?.mecha ?? 0)),
       },
       activeBounties: Array.isArray(parsed.activeBounties)
         ? parsed.activeBounties

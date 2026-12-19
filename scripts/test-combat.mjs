@@ -365,14 +365,38 @@ function testBossPhasesAndEndless() {
   tauWorld.step(FIXED_DT, neutralInput());
   assert.equal(tau.bossPhase, 3, 'Tau King enters Phase 3 below 30% HP');
 
-  // 2. Abyss Lord Phases 2 & 3
+  // 2a. Act 3 Iron Fortress Boss Phases 2 & 3
+  const fortWorld = new CombatWorld({
+    classId: 'gunner',
+    difficultyId: 'normal',
+    roomMode: 'boss',
+    act: 3,
+    layer: 5,
+    seed: 504,
+    callbacks: {
+      onRoomCleared: () => {},
+      onBossCleared: () => {},
+      onGameOver: () => {},
+      onToast: () => {},
+    },
+  });
+  const fortressBoss = fortWorld.enemies.find((e) => e.enemyId === 'boss_iron_fortress');
+  assert.ok(fortressBoss, 'Act 3 spawns boss_iron_fortress');
+  fortressBoss.hp = Math.round(fortressBoss.maxHp * 0.6);
+  fortWorld.step(FIXED_DT, neutralInput());
+  assert.equal(fortressBoss.bossPhase, 2, 'Iron Fortress enters Phase 2 below 65% HP');
+  fortressBoss.hp = Math.round(fortressBoss.maxHp * 0.25);
+  fortWorld.step(FIXED_DT, neutralInput());
+  assert.equal(fortressBoss.bossPhase, 3, 'Iron Fortress enters Phase 3 below 32% HP');
+
+  // 2b. Act 5 Abyss Lord Finale Phases 2 & 3
   let lordCleared = false;
   const lordWorld = new CombatWorld({
     classId: 'elementalist',
     difficultyId: 'master',
     roomMode: 'boss',
-    act: 3,
-    layer: 4,
+    act: 5,
+    layer: 5,
     seed: 505,
     callbacks: {
       onRoomCleared: () => {},
@@ -385,7 +409,7 @@ function testBossPhasesAndEndless() {
   });
 
   const lord = lordWorld.enemies.find((e) => e.enemyId === 'boss_abyss_lord');
-  assert.ok(lord, 'Act 3 spawns boss_abyss_lord');
+  assert.ok(lord, 'Act 5 spawns boss_abyss_lord');
   assert.equal(lord.hpBars, 10, 'Abyss Lord has 10 HP bars');
 
   lord.hp = Math.round(lord.maxHp * 0.6);
@@ -844,6 +868,170 @@ function testAddictiveCombatLoops() {
   assert.ok(nearDrop.x < nearStartX - 5, 'Nearby landed coin smoothly pulls toward player');
 }
 
+function testContraAssaultModeAndTenHeroes() {
+  // 1. All 10 heroes have valid moves, archetype, and stable combat instantiation
+  const allIds = Object.keys(CLASSES);
+  assert.equal(allIds.length, 10, '10 playable hero classes registered');
+  for (const id of allIds) {
+    const def = CLASSES[id];
+    assert.ok(def.archetype === 'melee' || def.archetype === 'ranged', `${id}: has melee/ranged archetype`);
+    assert.equal(def.comboMoves.length, 4, `${id}: 4 combo moves`);
+    assert.equal(def.skills.length, 5, `${id}: 5 skill slots`);
+    for (const mId of [...def.comboMoves, def.dashMove, def.airMove, def.airSlamMove, def.evadeMove, ...def.skills.map((s) => s.moveId)]) {
+      assert.ok(MOVES[mId], `${id}: move ${mId} exists`);
+    }
+  }
+
+  // 2. Contra Assault Mode: 5400px scrolling, capsules, [S]/[L]/[B] powerups, 3-life respawn & Fortress Boss clear
+  let clearPayload = null;
+  let gameOverCount = 0;
+  const cw = new CombatWorld({
+    classId: 'gunner',
+    difficultyId: 'normal',
+    roomMode: 'contra_assault',
+    act: 1,
+    layer: 0,
+    contraStageIndex: 1,
+    seed: 20201,
+    callbacks: {
+      onRoomCleared: (p) => { clearPayload = p; },
+      onBossCleared: (p) => { clearPayload = p; },
+      onGameOver: () => { gameOverCount += 1; },
+      onToast: () => {},
+    },
+  });
+
+  assert.equal(cw.roomWidth, 5400, 'Contra Stage 1 roomWidth is 5400px');
+  assert.ok(cw.props.some((p) => p.kind === 'barricade'), 'Contra stage spawns steel barricades');
+  assert.ok(cw.enemies.some((e) => e.enemyId === 'turret_bunker'), 'Contra stage spawns turret bunkers');
+  const initSnap = cw.getSnapshot('combat');
+  assert.ok(initSnap.contra, 'Snapshot includes contra block');
+  assert.equal(initSnap.contra.lives, 3, 'Contra starts with 3 lives');
+  assert.equal(initSnap.contra.stageWidth, 5400, 'Contra snapshot stageWidth=5400');
+
+  // Scroll past x > 2000 (clearing ambush locks along the way)
+  cw.player.x = 600;
+  cw.step(FIXED_DT, neutralInput());
+  assert.ok(cw.contraCapsules.length >= 1, 'Crossing capsule triggerX spawns flying red weapon capsule');
+
+  // Pop capsule by shooting / attacking near it -> emits capsule_burst & drops bouncing ContraPowerupDrop
+  const cap = cw.contraCapsules[0];
+  cw.player.x = cap.x - 40;
+  cw.player.y = cap.y;
+  cw.player.facing = 1;
+  cw.step(FIXED_DT, neutralInput({ attack: true }));
+  for (let i = 0; i < 8; i++) cw.step(FIXED_DT, neutralInput());
+  assert.ok(
+    cw.contraDrops.length >= 1 || cw.contraWeapon !== null,
+    'Hitting flying red capsule pops it into a powerup drop (or immediate pickup)',
+  );
+
+  // Explicit [S] Spread pickup & 5-way fire check
+  cw.contraDrops.push({
+    id: 9991,
+    x: cw.player.x,
+    y: cw.player.y,
+    z: 0,
+    vz: 0,
+    vx: 0,
+    kind: 'spread',
+    age: 0.2,
+    pickedUp: false,
+  });
+  cw.step(FIXED_DT, neutralInput());
+  assert.equal(cw.contraWeapon, 'spread', 'Picking up [S] equips spread weapon');
+  cw.player.moveId = null;
+  cw.player.state = 'idle';
+  cw.projectiles.length = 0;
+  cw.step(FIXED_DT, neutralInput({ attack: true }));
+  for (let i = 0; i < 12 && cw.projectiles.length === 0; i++) cw.step(FIXED_DT, neutralInput());
+  assert.ok(cw.projectiles.length >= 5, `[S] spread fires 5-way fan (got ${cw.projectiles.length})`);
+
+  // Explicit [L] Laser pickup & piercing beam VFX check
+  cw.player.invulnTimer = 3;
+  cw.player.hitstunTimer = 0;
+  cw.contraDrops.length = 0;
+  cw.contraDrops.push({
+    id: 9992,
+    x: cw.player.x,
+    y: cw.player.y,
+    z: 0,
+    vz: 0,
+    vx: 0,
+    kind: 'laser',
+    age: 0.2,
+    pickedUp: false,
+  });
+  cw.step(FIXED_DT, neutralInput());
+  assert.equal(cw.contraWeapon, 'laser', 'Picking up [L] equips piercing laser weapon');
+  cw.player.moveId = null;
+  cw.player.state = 'idle';
+  cw.projectiles.length = 0;
+  for (let i = 0; i < 20; i++) cw.step(FIXED_DT, neutralInput());
+  let sawLaserVfx = false;
+  let sawPiercingLaser = false;
+  cw.step(FIXED_DT, neutralInput({ attack: true }));
+  for (let i = 0; i < 15; i++) {
+    cw.step(FIXED_DT, neutralInput());
+    if (cw.vfxEvents.some((v) => v.kind === 'laser_beam')) sawLaserVfx = true;
+    if (cw.projectiles.some((p) => p.sourceMoveId === 'contra_laser' && p.pierce)) sawPiercingLaser = true;
+  }
+  assert.ok(sawLaserVfx, '[L] laser emits laser_beam VFX');
+  assert.ok(sawPiercingLaser, '[L] laser spawns piercing laser projectile');
+
+  // Explicit [B] Barrier pickup
+  cw.contraDrops.push({
+    id: 9993,
+    x: cw.player.x,
+    y: cw.player.y,
+    z: 0,
+    vz: 0,
+    vx: 0,
+    kind: 'barrier',
+    age: 0.2,
+    pickedUp: false,
+  });
+  cw.step(FIXED_DT, neutralInput());
+  assert.ok(cw.contraBarrierTimer > 7, '[B] barrier grants ~8s invulnerability');
+
+  // Advance across corridor past x > 2200 -> verify camera scrolls smoothly > 800
+  cw.player.x = 2400;
+  for (let i = 0; i < 40; i++) cw.step(FIXED_DT, neutralInput());
+  assert.ok(cw.cameraX > 800, `Contra camera scrolls past 800px (camX=${cw.cameraX.toFixed(1)})`);
+
+  // Classic 3-Lives Respawn: lethal damage decrements lives 3 -> 2, respawns from z=240 with invuln, NO GameOver
+  cw.hitstopTimer = 0;
+  cw.projectiles.length = 0;
+  cw.player.hp = 0;
+  cw.step(FIXED_DT, neutralInput());
+  assert.equal(gameOverCount, 0, 'First death in Contra uses 1 life without Game Over');
+  assert.equal(cw.contraLives, 2, 'Contra lives decremented from 3 to 2');
+  assert.equal(cw.player.hp, cw.player.maxHp, 'Respawn restores full HP');
+  assert.ok(cw.player.z > 200, `Respawn drops in from upper sky (z=${cw.player.z.toFixed(1)})`);
+  assert.ok(cw.player.invulnTimer > 2.0, 'Respawn grants 2.6s invulnerability');
+  assert.equal(cw.contraWeapon, null, 'Respawn resets special weapon cleanly');
+
+  // Advance to Boss trigger (x >= 4450) -> spawns Iron Fortress Boss, defeating it clears stage with score & lives
+  cw.player.x = 4520;
+  cw.player.z = 0;
+  cw.player.vz = 0;
+  cw.step(FIXED_DT, neutralInput());
+  const fortress = cw.enemies.find((e) => e.enemyId === 'boss_iron_fortress' && e.hp > 0);
+  assert.ok(fortress, 'Crossing boss triggerX spawns boss_iron_fortress');
+  assert.ok(cw.getSnapshot('combat').contra?.bossActive, 'Contra snapshot marks bossActive=true');
+
+  // Defeat Fortress Boss & step through clear delay
+  fortress.hp = 0;
+  fortress.state = 'dead';
+  for (let i = 0; i < 65 && !clearPayload; i++) cw.step(FIXED_DT, neutralInput());
+  assert.ok(clearPayload, 'Defeating Iron Fortress invokes onRoomCleared');
+  assert.equal(clearPayload.roomMode, 'contra_assault');
+  assert.equal(clearPayload.contraStageIndex, 1);
+  assert.equal(clearPayload.contraLivesLeft, 2);
+  assert.ok(clearPayload.contraScore >= 2000, `Contra clear includes remaining-lives score bonus (${clearPayload.contraScore})`);
+  assertFiniteSnapshot(cw.getSnapshot('combat'), 'Contra clear snapshot');
+}
+
 function runAll() {
   testClassesAndCadence();
   testComboBufferAirSlamAndCancels();
@@ -854,8 +1042,9 @@ function runAll() {
   test600TickZeroNanStability();
   testMultiWaveAndBossPhases();
   testAddictiveCombatLoops();
+  testContraAssaultModeAndTenHeroes();
   console.log(
-    '[test-combat] ALL PASS: 3 classes + walk cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/AbyssLord 3-phase Bosses, 3-wave Combat, Endless scaling, Stagger Execute / Mystery Chest / Magnet Loot, and 600-tick zero-NaN stability verified.',
+    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Contra Assault 5400px mode (capsules, S/L/B, 3-lives), Stagger Execute / Mystery Chest / Magnet Loot, and 600-tick zero-NaN stability verified.',
   );
 }
 
