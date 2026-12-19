@@ -8,7 +8,7 @@ const pkg = JSON.parse(
 export default defineConfig({
   base: './',
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version ?? '1.2.0'),
+    __APP_VERSION__: JSON.stringify(pkg.version ?? '1.4.0'),
   },
   server: {
     port: 4174,
@@ -27,11 +27,32 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
+        // Acyclic, cache-friendly chunk DAG (max JS chunk ~155 kB, zero circular warnings):
+        // index -> game-ui-hub -> game-ui-combat -> game-render -> game-engine -> game-systems -> game-data
+        // plus lazy `vendor-capacitor` (only downloaded on native Android/iOS).
         manualChunks(id) {
-          if (id.includes('/src/data/')) return 'game-data';
-          if (id.includes('/src/engine/') || id.includes('/src/render/')) return 'game-engine';
-          if (id.includes('/src/ui/')) return 'game-ui';
-          if (id.includes('/src/systems/') || id.includes('/src/platform/') || id.includes('/src/services/') || id.includes('/src/monetization/')) {
+          const p = id.replace(/\\/g, '/');
+          if (p.includes('/node_modules/@capacitor/')) return 'vendor-capacitor';
+          if (p.includes('/src/data/')) return 'game-data';
+          if (p.includes('/src/engine/')) return 'game-engine';
+          if (p.includes('/src/render/')) return 'game-render';
+          if (
+            p.includes('/src/ui/hub-ui.') ||
+            p.includes('/src/ui/abyss-ui.') ||
+            p.includes('/src/ui/store-ui.') ||
+            p.includes('/src/ui/battlepass-ui.') ||
+            p.includes('/src/ui/settings-ui.') ||
+            p.includes('/src/ui/demo-ui.')
+          ) {
+            return 'game-ui-hub';
+          }
+          if (p.includes('/src/ui/')) return 'game-ui-combat';
+          if (
+            p.includes('/src/systems/') ||
+            p.includes('/src/platform/') ||
+            p.includes('/src/services/') ||
+            p.includes('/src/monetization/')
+          ) {
             return 'game-systems';
           }
           return undefined;

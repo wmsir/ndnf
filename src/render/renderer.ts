@@ -14,7 +14,7 @@ import { getAnyMoveDef, isExecuteWindow } from '../engine/combat.ts';
 import { getComboFeverBonus } from '../systems/engagement.ts';
 import { getWeaponAuraTier } from '../systems/loot-forge.ts';
 import { assets } from './assets.ts';
-import { glow, renderQuality } from './quality.ts';
+import { renderQuality } from './quality.ts';
 import { composeClassSkin, getTintedSprite, hslHex } from './skins.ts';
 import { getClassDef } from '../data/classes.ts';
 import type { SkinDef } from '../monetization/catalog.ts';
@@ -252,11 +252,66 @@ import {
   renderVoidRifts,
 } from './vfx.ts';
 
-type RenderableEntry =
-  | { kind: 'actor'; y: number; actor: Actor }
-  | { kind: 'prop'; y: number; prop: DestructibleProp }
-  | { kind: 'loot'; y: number; loot: LootDrop }
-  | { kind: 'proj'; y: number; proj: ProjectileEntity };
+interface RenderableSlot {
+  kind: 'actor' | 'prop' | 'loot' | 'proj';
+  y: number;
+  actor?: Actor;
+  prop?: DestructibleProp;
+  loot?: LootDrop;
+  proj?: ProjectileEntity;
+}
+
+const renderList: RenderableSlot[] = [];
+const bossAnchorScratch = { x: 0, y: 0, z: 0 };
+const enemyTagScratch: string[] = [];
+
+interface DrawSpriteOpts {
+  tiltRad?: number;
+  skewX?: number;
+  offsetX?: number;
+  bobY?: number;
+  scaleX?: number;
+  scaleY?: number;
+  smearOffsetX?: number;
+  smearAlpha?: number;
+  smearTint?: string;
+  rimColor?: string;
+  flash?: boolean;
+  auraColor?: string;
+  auraTier?: 0 | 7 | 10 | 12;
+  superArmor?: boolean;
+  staggerBroken?: boolean;
+  reduceFlash?: boolean;
+  frozen?: boolean;
+  simTime?: number;
+  skin?: SkinDef | null;
+}
+
+const actorSpriteOpts: DrawSpriteOpts = {};
+
+function pushRenderSlot(
+  len: number,
+  kind: RenderableSlot['kind'],
+  y: number,
+  actor?: Actor,
+  prop?: DestructibleProp,
+  loot?: LootDrop,
+  proj?: ProjectileEntity,
+): number {
+  let slot = renderList[len];
+  if (!slot) {
+    slot = { kind, y, actor, prop, loot, proj };
+    renderList[len] = slot;
+  } else {
+    slot.kind = kind;
+    slot.y = y;
+    slot.actor = actor;
+    slot.prop = prop;
+    slot.loot = loot;
+    slot.proj = proj;
+  }
+  return len + 1;
+}
 
 /** Optional accessibility controls exposed on CombatWorld (read safely even before engine patch). */
 interface WorldAccessibilityFields {
@@ -298,7 +353,16 @@ const ABYSS_CALLER_SKIN: SkinDef = {
   swatch: '#c27dff',
 };
 
+const MAX_PANORAMA_CACHE = 4;
 const panoramaCache = new Map<string, HTMLCanvasElement>();
+
+export function clearPanoramaCache(): void {
+  for (const pano of panoramaCache.values()) {
+    pano.width = 0;
+    pano.height = 0;
+  }
+  panoramaCache.clear();
+}
 
 function getRoomPanorama(
   bgKey: string,
@@ -309,7 +373,12 @@ function getRoomPanorama(
   }
   const cacheKey = `${bgKey}:${img.currentSrc || img.src}`;
   const cached = panoramaCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU recency
+    panoramaCache.delete(cacheKey);
+    panoramaCache.set(cacheKey, cached);
+    return cached;
+  }
 
   const pano = document.createElement('canvas');
   pano.width = WORLD_ROOM_W;
@@ -340,7 +409,21 @@ function getRoomPanorama(
   } else {
     pCtx.drawImage(img, extStart, 0, STAGE_W, STAGE_H);
   }
+  // Free temporary scratch canvas backing texture immediately
+  extCanvas.width = 0;
+  extCanvas.height = 0;
 
+  if (panoramaCache.size >= MAX_PANORAMA_CACHE) {
+    const oldestKey = panoramaCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const old = panoramaCache.get(oldestKey);
+      if (old) {
+        old.width = 0;
+        old.height = 0;
+      }
+      panoramaCache.delete(oldestKey);
+    }
+  }
   panoramaCache.set(cacheKey, pano);
   return pano;
 }
@@ -354,27 +437,7 @@ function drawSpriteCentered(
   fallbackW: number,
   fallbackH: number,
   fallbackColor: string,
-  opts?: {
-    tiltRad?: number;
-    skewX?: number;
-    offsetX?: number;
-    bobY?: number;
-    scaleX?: number;
-    scaleY?: number;
-    smearOffsetX?: number;
-    smearAlpha?: number;
-    smearTint?: string;
-    rimColor?: string;
-    flash?: boolean;
-    auraColor?: string;
-    auraTier?: 0 | 7 | 10 | 12;
-    superArmor?: boolean;
-    staggerBroken?: boolean;
-    reduceFlash?: boolean;
-    frozen?: boolean;
-    simTime?: number;
-    skin?: SkinDef | null;
-  },
+  opts?: DrawSpriteOpts,
 ): void {
   const asset = assets.get(spriteKey);
   const simTime = opts?.simTime ?? 0;
@@ -405,7 +468,7 @@ function drawSpriteCentered(
     ctx.restore();
   }
 
-  // Trailing phantom motion-smear behind fast strikes / skills / sprints
+  // Trailing phantom motion-smear behind fast strikes / skills / sprints (zero shadowBlur)
   if (asset && opts?.smearOffsetX && (opts.smearAlpha ?? 0) > 0.02 && !renderQuality.low) {
     const targetH = asset.meta.targetHeight ?? fallbackH;
     const scale = targetH / Math.max(1, asset.img.naturalHeight);
@@ -422,11 +485,21 @@ function drawSpriteCentered(
     ctx.scale(flipFactor * (opts.scaleX ?? 1), opts.scaleY ?? 1);
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = opts.smearAlpha ?? 0.32;
-    if (opts.smearTint) {
-      ctx.shadowColor = opts.smearTint;
-      ctx.shadowBlur = glow(14);
-    }
     ctx.drawImage(source, -drawW * ax, -drawH * ay, drawW, drawH);
+    ctx.restore();
+  }
+
+  // Zero-blur additive silhouette halo for Super Armor (replaces costly per-sprite shadowBlur)
+  if (!renderQuality.low && opts?.superArmor && !opts.staggerBroken) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const rX = Math.max(36, fallbackW * 0.65);
+    const rY = Math.max(48, fallbackH * 0.48);
+    ctx.strokeStyle = 'rgba(255, 184, 64, 0.72)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(drawX, screenY - fallbackH * 0.46 + (opts.bobY ?? 0), rX, rY, 0, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -445,17 +518,6 @@ function drawSpriteCentered(
 
     const flipFactor = asset.meta.flipDefault ? -facing : facing;
     ctx.scale(flipFactor * (opts?.scaleX ?? 1), opts?.scaleY ?? 1);
-
-    if (opts?.staggerBroken) {
-      ctx.shadowColor = '#ffd84c';
-      ctx.shadowBlur = glow(20);
-    } else if (opts?.superArmor) {
-      ctx.shadowColor = '#ffb038';
-      ctx.shadowBlur = glow(16);
-    } else if (opts?.rimColor) {
-      ctx.shadowColor = opts.rimColor;
-      ctx.shadowBlur = glow(14);
-    }
 
     const source = opts?.skin ? getTintedSprite(asset.img, opts.skin) : asset.img;
     ctx.drawImage(source, -drawW * ax, -drawH * ay, drawW, drawH);
@@ -573,6 +635,7 @@ function renderActor(
   if (actor.state === 'dead' && actor.hp <= 0) return;
 
   const sx = actor.x - camX;
+  if (!actor.isPlayer && (sx < -220 || sx > STAGE_W + 220)) return;
   const groundY = actor.y;
   const sy = actor.y - actor.z;
   const clsAccent = actor.isPlayer ? getClassDef(actor.classId ?? 'berserker').accent : '#ff5c40';
@@ -1245,6 +1308,35 @@ function renderActor(
     renderPlayerCosmeticTrail(ctx, camX, simTime, reduceFlash);
   }
 
+  actorSpriteOpts.offsetX = offsetX;
+  actorSpriteOpts.bobY = bobY;
+  actorSpriteOpts.tiltRad = tiltRad;
+  actorSpriteOpts.skewX = skewX;
+  actorSpriteOpts.scaleX = scaleX;
+  actorSpriteOpts.scaleY = scaleY;
+  actorSpriteOpts.smearOffsetX = smearOffsetX;
+  actorSpriteOpts.smearAlpha = smearAlpha;
+  actorSpriteOpts.smearTint = smearTint;
+  actorSpriteOpts.rimColor = rimColor;
+  actorSpriteOpts.flash = actor.flashTimer > 0;
+  actorSpriteOpts.auraTier = auraTier;
+  actorSpriteOpts.auraColor = auraColor;
+  actorSpriteOpts.superArmor = !isStaggerBroken && (actor.superArmor || actor.superArmorTimer > 0);
+  actorSpriteOpts.staggerBroken = isStaggerBroken;
+  actorSpriteOpts.reduceFlash = reduceFlash;
+  actorSpriteOpts.frozen = actor.freezeTimer > 0;
+  actorSpriteOpts.simTime = simTime;
+  actorSpriteOpts.skin =
+    actor.isPlayer && actor.classId
+      ? composeClassSkin(getClassDef(actor.classId), playerLook.skin)
+      : isProjectionBoss
+        ? PROJECTION_BOSS_SKIN
+        : isShieldWarden
+          ? SHIELD_WARDEN_SKIN
+          : isAbyssCaller
+            ? ABYSS_CALLER_SKIN
+            : null;
+
   drawSpriteCentered(
     ctx,
     actor.spriteKey,
@@ -1254,36 +1346,7 @@ function renderActor(
     actor.width,
     actor.height,
     actor.isPlayer ? '#4fd2ff' : actor.isBoss ? '#ff3b56' : '#85c46c',
-    {
-      offsetX,
-      bobY,
-      tiltRad,
-      skewX,
-      scaleX,
-      scaleY,
-      smearOffsetX,
-      smearAlpha,
-      smearTint,
-      rimColor,
-      flash: actor.flashTimer > 0,
-      auraTier,
-      auraColor,
-      superArmor: !isStaggerBroken && (actor.superArmor || actor.superArmorTimer > 0),
-      staggerBroken: isStaggerBroken,
-      reduceFlash,
-      frozen: actor.freezeTimer > 0,
-      simTime,
-      skin:
-        actor.isPlayer && actor.classId
-          ? composeClassSkin(getClassDef(actor.classId), playerLook.skin)
-          : isProjectionBoss
-            ? PROJECTION_BOSS_SKIN
-            : isShieldWarden
-              ? SHIELD_WARDEN_SKIN
-              : isAbyssCaller
-                ? ABYSS_CALLER_SKIN
-                : null,
-    },
+    actorSpriteOpts,
   );
 
   // Directional golden-cyan tower energy shield in front of Shield Warden (bypassed when stagger-broken!)
@@ -1451,18 +1514,18 @@ function renderActor(
       }
     }
 
-    // Status pills
-    const tags: string[] = [];
-    if ((actor.staggerBreakTimer ?? 0) > 0) tags.push('⚡破防');
-    else if (isShieldWarden) tags.push('🛡正面减伤');
-    if (isCallerCasting) tags.push('⚡蓄力打断!');
-    if (actor.freezeTimer > 0) tags.push('❄冻');
-    else if (actor.chillStacks > 0) tags.push(`寒${actor.chillStacks}`);
-    if (actor.bleedTimer > 0) tags.push('●血');
-    if (actor.shockTimer > 0) tags.push('⚡电');
-    if (actor.voidMarkTimer > 0) tags.push('❖虚');
+    // Status pills (zero-alloc scratch buffer)
+    enemyTagScratch.length = 0;
+    if ((actor.staggerBreakTimer ?? 0) > 0) enemyTagScratch.push('⚡破防');
+    else if (isShieldWarden) enemyTagScratch.push('🛡正面减伤');
+    if (isCallerCasting) enemyTagScratch.push('⚡蓄力打断!');
+    if (actor.freezeTimer > 0) enemyTagScratch.push('❄冻');
+    else if (actor.chillStacks > 0) enemyTagScratch.push(`寒${actor.chillStacks}`);
+    if (actor.bleedTimer > 0) enemyTagScratch.push('●血');
+    if (actor.shockTimer > 0) enemyTagScratch.push('⚡电');
+    if (actor.voidMarkTimer > 0) enemyTagScratch.push('❖虚');
 
-    if (tags.length > 0 || actor.isTreasure || actor.isElite) {
+    if (enemyTagScratch.length > 0 || actor.isTreasure || actor.isElite) {
       ctx.font = '700 11px Inter, "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle =
@@ -1471,7 +1534,13 @@ function renderActor(
           : actor.isTreasure
             ? '#ffe484'
             : '#f5efe6';
-      const affixTags = (actor.eliteAffixes ?? []).map((a) => ELITE_AFFIXES[a].tag).join('');
+      let affixTags = '';
+      const affixes = actor.eliteAffixes;
+      if (affixes && affixes.length > 0) {
+        for (let a = 0; a < affixes.length; a++) {
+          affixTags += ELITE_AFFIXES[affixes[a]].tag;
+        }
+      }
       const prefix = actor.isTreasure
         ? '★宝藏哥布林 '
         : actor.isElite
@@ -1479,7 +1548,7 @@ function renderActor(
             ? `★精英【${affixTags}】 `
             : '★精英 '
           : '';
-      ctx.fillText(`${prefix}${tags.join(' ')}`, sx, by - 5);
+      ctx.fillText(`${prefix}${enemyTagScratch.join(' ')}`, sx, by - 5);
     }
     ctx.restore();
   }
@@ -1496,6 +1565,7 @@ function renderProp(
   if (prop.kind === 'abyss_pillar' && prop.cleared) return;
 
   const sx = prop.x - camX;
+  if (prop.kind !== 'boss_pylon' && (sx < -180 || sx > STAGE_W + 180)) return;
   const sy = prop.y;
   const isTall = prop.kind === 'abyss_pillar' || prop.kind === 'boss_pylon';
   drawGroundShadow(ctx, sx, sy, 0, isTall ? 46 : 30);
@@ -1542,8 +1612,6 @@ function renderProp(
       ctx.save();
       ctx.translate(sx, sy);
       ctx.scale(breath, 1 / breath);
-      ctx.shadowColor = '#ffd24c';
-      ctx.shadowBlur = glow(16);
       ctx.drawImage(chestAsset.img, -drawW * 0.5, -drawH * 0.94, drawW, drawH);
       if (prop.flashTimer > 0) {
         ctx.globalCompositeOperation = 'lighter';
@@ -1847,8 +1915,6 @@ function renderProp(
       const ay = pillarAsset.meta.anchorY ?? 0.96;
       ctx.save();
       ctx.translate(sx, sy);
-      ctx.shadowColor = '#c47dff';
-      ctx.shadowBlur = glow(18);
       ctx.drawImage(pillarAsset.img, -drawW * ax, -drawH * ay, drawW, drawH);
       if (prop.flashTimer > 0) {
         ctx.globalCompositeOperation = 'lighter';
@@ -1945,6 +2011,7 @@ function renderLoot(
 ): void {
   if (loot.pickedUp) return;
   const sx = loot.x - camX;
+  if (sx < -100 || sx > STAGE_W + 100) return;
   const groundY = loot.y;
   const bob =
     loot.kind === 'equipment' && loot.z <= 0
@@ -2012,6 +2079,7 @@ function renderProjectile(
   simTime: number,
 ): void {
   const sx = proj.x - camX;
+  if (sx < -160 || sx > STAGE_W + 160) return;
   const sy = proj.y - proj.z - 42;
   const speed = Math.hypot(proj.vx, proj.vy);
   const dirX = speed > 1 ? proj.vx / speed : proj.vx >= 0 ? 1 : -1;
@@ -2184,29 +2252,59 @@ export function renderCombatWorld(
   renderTelegraphs(ctx, world.telegraphs, camX, world.colorblindMode);
   renderVoidRifts(ctx, world.voidRifts, camX, world.simTime);
 
-  const activeBoss = world.enemies.find((e) => e.isBoss && e.hp > 0 && e.state !== 'dead') ?? null;
-  const bossAnchor = activeBoss ? { x: activeBoss.x, y: activeBoss.y, z: activeBoss.z } : null;
+  let bossAnchor: { x: number; y: number; z: number } | null = null;
+  for (let i = 0; i < world.enemies.length; i++) {
+    const e = world.enemies[i];
+    if (e.isBoss && e.hp > 0 && e.state !== 'dead') {
+      bossAnchorScratch.x = e.x;
+      bossAnchorScratch.y = e.y;
+      bossAnchorScratch.z = e.z;
+      bossAnchor = bossAnchorScratch;
+      break;
+    }
+  }
 
-  // Depth-sorted entities
-  const list: RenderableEntry[] = [];
-  for (const p of world.props) list.push({ kind: 'prop', y: p.y, prop: p });
-  for (const l of world.loots) list.push({ kind: 'loot', y: l.y, loot: l });
-  for (const e of world.enemies) list.push({ kind: 'actor', y: e.y, actor: e });
-  list.push({ kind: 'actor', y: world.player.y, actor: world.player });
-  for (const pr of world.projectiles) list.push({ kind: 'proj', y: pr.y, proj: pr });
+  // Depth-sorted entities using pooled zero-alloc scratch array + in-place insertion sort
+  let listLen = 0;
+  for (let i = 0; i < world.props.length; i++) {
+    const p = world.props[i];
+    listLen = pushRenderSlot(listLen, 'prop', p.y, undefined, p);
+  }
+  for (let i = 0; i < world.loots.length; i++) {
+    const l = world.loots[i];
+    listLen = pushRenderSlot(listLen, 'loot', l.y, undefined, undefined, l);
+  }
+  for (let i = 0; i < world.enemies.length; i++) {
+    const e = world.enemies[i];
+    listLen = pushRenderSlot(listLen, 'actor', e.y, e);
+  }
+  listLen = pushRenderSlot(listLen, 'actor', world.player.y, world.player);
+  for (let i = 0; i < world.projectiles.length; i++) {
+    const pr = world.projectiles[i];
+    listLen = pushRenderSlot(listLen, 'proj', pr.y, undefined, undefined, undefined, pr);
+  }
 
-  list.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < listLen; i++) {
+    const cur = renderList[i];
+    const curY = cur.y;
+    let j = i - 1;
+    while (j >= 0 && renderList[j].y > curY) {
+      renderList[j + 1] = renderList[j];
+      j -= 1;
+    }
+    renderList[j + 1] = cur;
+  }
 
   const fever = getComboFeverBonus(world.comboRank);
   updatePlayerTrailSamples(world.player, world.simTime, world.comboCount, fever.tier);
-  for (let i = 0; i < list.length; i++) {
-    const entry = list[i];
-    if (entry.kind === 'prop') renderProp(ctx, entry.prop, camX, world.simTime, bossAnchor);
-    else if (entry.kind === 'loot') renderLoot(ctx, entry.loot, camX, world.simTime);
+  for (let i = 0; i < listLen; i++) {
+    const entry = renderList[i];
+    if (entry.kind === 'prop') renderProp(ctx, entry.prop!, camX, world.simTime, bossAnchor);
+    else if (entry.kind === 'loot') renderLoot(ctx, entry.loot!, camX, world.simTime);
     else if (entry.kind === 'actor')
       renderActor(
         ctx,
-        entry.actor,
+        entry.actor!,
         camX,
         world.simTime,
         world.hitstopTimer > 0,
@@ -2214,7 +2312,12 @@ export function renderCombatWorld(
         fever.tier,
         fever.color,
       );
-    else renderProjectile(ctx, entry.proj, camX, world.simTime);
+    else renderProjectile(ctx, entry.proj!, camX, world.simTime);
+    // Clear references immediately so completed rooms are never retained by the module pool
+    entry.actor = undefined;
+    entry.prop = undefined;
+    entry.loot = undefined;
+    entry.proj = undefined;
   }
 
   renderAfterimages(ctx, world.afterimages, camX);

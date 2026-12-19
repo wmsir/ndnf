@@ -1,5 +1,55 @@
 import type { AudioManifest, AudioMode, BgmTrackId } from '../types.ts';
 
+const BGM_TRACK_KEYS: readonly BgmTrackId[] = ['title', 'dungeon', 'boss'];
+const SYNTH_SCALE_BOSS = [110, 130.81, 146.83, 155.56, 174.61, 196] as const;
+const SYNTH_SCALE_DUNGEON = [130.81, 155.56, 174.61, 196, 233.08] as const;
+const SYNTH_SCALE_TITLE = [164.81, 196, 220, 246.94, 293.66] as const;
+const PENTATONIC_COIN_NOTES = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51] as const;
+
+const MAX_ACTIVE_VOICES = 28;
+const PRIORITY_VOICE_HEADROOM = 4;
+
+type SfxFamily = 'hit' | 'slash' | 'proc' | 'step' | 'coin' | 'priority';
+
+const SFX_FAMILY_MIN_GAP_SEC: Record<SfxFamily, number> = {
+  hit: 0.032,
+  slash: 0.04,
+  proc: 0.045,
+  step: 0.05,
+  coin: 0.035,
+  priority: 0.015,
+};
+
+function classifySfxFamily(name: string): SfxFamily {
+  switch (name) {
+    case 'hit_light':
+    case 'hit_heavy':
+    case 'hit_crit':
+    case 'shield_block':
+      return 'hit';
+    case 'slash_light':
+    case 'slash_heavy':
+      return 'slash';
+    case 'lightning':
+    case 'frost_shatter':
+    case 'blood_burst':
+    case 'void_pull':
+    case 'magic_cast':
+    case 'impact_heavy':
+    case 'barrel_explode':
+      return 'proc';
+    case 'footstep':
+    case 'jump':
+    case 'land':
+    case 'dash':
+      return 'step';
+    case 'coin_pickup':
+      return 'coin';
+    default:
+      return 'priority';
+  }
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private manifest: AudioManifest | null = null;
@@ -25,6 +75,24 @@ export class AudioEngine {
    *  AudioContext exists the music is routed through these nodes for fades and the slider. */
   private layerNodes: Partial<Record<BgmTrackId, GainNode>> = {};
   private suspendedByVisibility = false;
+  /** Reusable 1.0s pre-baked white noise buffer keyed to current AudioContext. */
+  private noiseBuffer: AudioBuffer | null = null;
+  private noiseBufferCtx: AudioContext | null = null;
+  private noiseOffsetCursor = 0;
+  /** Shared SFX limiter bus (DynamicsCompressorNode) to prevent clipping during multi-enemy bursts. */
+  private sfxOutputNode: AudioNode | null = null;
+  private sfxOutputCtx: AudioContext | null = null;
+  /** Zero-alloc active voice end-time tracker & per-family throttle timestamps. */
+  private readonly voiceEndTimes = new Float64Array(MAX_ACTIVE_VOICES + PRIORITY_VOICE_HEADROOM);
+  private readonly lastFamilyPlayTime: Record<SfxFamily, number> = {
+    hit: -1,
+    slash: -1,
+    proc: -1,
+    step: -1,
+    coin: -1,
+    priority: -1,
+  };
+  private lastPriorityName = '';
 
   async init(manifestUrl = './assets/audio/manifest.json'): Promise<void> {
     if (typeof window === 'undefined') return;
@@ -44,8 +112,8 @@ export class AudioEngine {
 
   private preloadTracks(): void {
     if (!this.manifest || typeof Audio === 'undefined') return;
-    const keys: BgmTrackId[] = ['title', 'dungeon', 'boss'];
-    for (const key of keys) {
+    for (let i = 0; i < BGM_TRACK_KEYS.length; i++) {
+      const key = BGM_TRACK_KEYS[i];
       const entry = this.manifest.tracks[key];
       if (!entry?.path || this.layers[key]) continue;
       const el = new Audio(`./${entry.path.replace(/^\.\//, '')}`);
@@ -196,11 +264,11 @@ export class AudioEngine {
       if (this.duckTimer === 0) this.duckFactor = 1;
     }
 
-    const keys: BgmTrackId[] = ['title', 'dungeon', 'boss'];
     const crossfadeSpeed = dt * 1.4;
 
     if (this.mode === 'flow') {
-      for (const key of keys) {
+      for (let i = 0; i < BGM_TRACK_KEYS.length; i++) {
+        const key = BGM_TRACK_KEYS[i];
         const target = !this.muted && this.activeTrack === key ? 1 : 0;
         const curr = this.layerGains[key];
         const next =
@@ -236,10 +304,10 @@ export class AudioEngine {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const scale =
       track === 'boss'
-        ? [110, 130.81, 146.83, 155.56, 174.61, 196]
+        ? SYNTH_SCALE_BOSS
         : track === 'dungeon'
-          ? [130.81, 155.56, 174.61, 196, 233.08]
-          : [164.81, 196, 220, 246.94, 293.66];
+          ? SYNTH_SCALE_DUNGEON
+          : SYNTH_SCALE_TITLE;
     const freq = scale[this.synthStep % scale.length] ?? 146.83;
     this.synthStep++;
 
@@ -260,6 +328,82 @@ export class AudioEngine {
     osc.stop(now + 0.34);
   }
 
+  private getSfxDestination(ctx: AudioContext): AudioNode {
+    if (this.sfxOutputNode && this.sfxOutputCtx === ctx) {
+      return this.sfxOutputNode;
+    }
+    if (typeof ctx.createDynamicsCompressor === 'function') {
+      try {
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.setValueAtTime(-10, ctx.currentTime);
+        comp.knee.setValueAtTime(12, ctx.currentTime);
+        comp.ratio.setValueAtTime(6, ctx.currentTime);
+        comp.attack.setValueAtTime(0.003, ctx.currentTime);
+        comp.release.setValueAtTime(0.12, ctx.currentTime);
+        comp.connect(ctx.destination);
+        this.sfxOutputNode = comp;
+        this.sfxOutputCtx = ctx;
+        return comp;
+      } catch {
+        // Fallback to raw destination
+      }
+    }
+    this.sfxOutputNode = ctx.destination;
+    this.sfxOutputCtx = ctx;
+    return ctx.destination;
+  }
+
+  private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.noiseBuffer && this.noiseBufferCtx === ctx) {
+      return this.noiseBuffer;
+    }
+    // Pre-bake a single 1.0s reusable white noise buffer per AudioContext (zero per-hit buffer allocs)
+    const sampleRate = Math.max(8000, ctx.sampleRate || 44100);
+    const buf = ctx.createBuffer(1, sampleRate, sampleRate);
+    const data = buf.getChannelData(0);
+    // Fast deterministic LCG noise for uniform spectral density without repeated Math.random calls
+    let seed = 0x517cc1b7;
+    for (let i = 0; i < sampleRate; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      data[i] = (seed / 2147483648) - 1;
+    }
+    this.noiseBuffer = buf;
+    this.noiseBufferCtx = ctx;
+    return buf;
+  }
+
+  /** Claims one voice slot in the bounded active-SFX voice pool; returns false when saturated. */
+  private claimVoiceSlot(now: number, endTime: number, highPriority: boolean): boolean {
+    const limit = highPriority ? this.voiceEndTimes.length : MAX_ACTIVE_VOICES;
+    for (let i = 0; i < limit; i++) {
+      if (this.voiceEndTimes[i] <= now) {
+        this.voiceEndTimes[i] = endTime;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Per-family micro-throttle so chaotic 10-enemy explosions stay punchy and clip-free. */
+  private allowFamilyTrigger(family: SfxFamily, now: number, name: string): boolean {
+    const minGap = SFX_FAMILY_MIN_GAP_SEC[family];
+    const last = this.lastFamilyPlayTime[family];
+    if (family === 'priority') {
+      // Only dedupe exact duplicate priority SFX within 15ms; never drop distinct fanfares
+      if (this.lastPriorityName === name && last >= 0 && now - last < minGap) {
+        return false;
+      }
+      this.lastPriorityName = name;
+      this.lastFamilyPlayTime.priority = now;
+      return true;
+    }
+    if (last >= 0 && now - last < minGap) {
+      return false;
+    }
+    this.lastFamilyPlayTime[family] = now;
+    return true;
+  }
+
   playSfx(name: string): void {
     if (this.muted || this.sfxVolume <= 0.01) return;
     if (typeof window === 'undefined') return;
@@ -268,6 +412,9 @@ export class AudioEngine {
     if (!ctx || ctx.state !== 'running') return;
 
     const now = ctx.currentTime;
+    const family = classifySfxFamily(name);
+    if (!this.allowFamilyTrigger(family, now, name)) return;
+    const highPriority = family === 'priority';
     const v = this.sfxVolume;
 
     switch (name) {
@@ -375,17 +522,19 @@ export class AudioEngine {
       case 'awakening': {
         this.duck(0.95, 0.3);
         const notes = name === 'epic_fanfare' ? [440, 554.37, 659.25, 880] : [220, 329.63, 440, 659.25];
-        notes.forEach((freq, idx) => {
-          this.sweepTone(now + idx * 0.075, 'triangle', freq, freq * 1.01, 0.28, 0.16 * v);
-        });
+        for (let idx = 0; idx < notes.length; idx++) {
+          const freq = notes[idx];
+          this.sweepTone(now + idx * 0.075, 'triangle', freq, freq * 1.01, 0.28, 0.16 * v, highPriority);
+        }
         break;
       }
       case 'boon_pick': {
         const chord = [523.25, 659.25, 783.99, 1046.5];
-        chord.forEach((freq, idx) => {
-          this.sweepTone(now + idx * 0.045, 'triangle', freq, freq * 1.015, 0.24, 0.15 * v);
-          this.sweepTone(now + idx * 0.045, 'sine', freq * 2, freq * 2.01, 0.18, 0.06 * v);
-        });
+        for (let idx = 0; idx < chord.length; idx++) {
+          const freq = chord[idx];
+          this.sweepTone(now + idx * 0.045, 'triangle', freq, freq * 1.015, 0.24, 0.15 * v, highPriority);
+          this.sweepTone(now + idx * 0.045, 'sine', freq * 2, freq * 2.01, 0.18, 0.06 * v, highPriority);
+        }
         break;
       }
       case 'perfect_dodge': {
@@ -463,11 +612,14 @@ export class AudioEngine {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
     const now = ctx.currentTime;
+    if (!this.allowFamilyTrigger('coin', now, 'coin_pickup')) return;
     const v = this.sfxVolume;
-    const pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
-    const base = pentatonic[Math.max(0, Math.min(pentatonic.length - 1, chainIndex))];
-    this.sweepTone(now, 'sine', base, base * 1.5, 0.11, 0.13 * v);
-    this.sweepTone(now + 0.025, 'triangle', base * 2, base * 2.02, 0.09, 0.06 * v);
+    const base =
+      PENTATONIC_COIN_NOTES[
+        Math.max(0, Math.min(PENTATONIC_COIN_NOTES.length - 1, chainIndex))
+      ];
+    this.sweepTone(now, 'sine', base, base * 1.5, 0.11, 0.13 * v, false);
+    this.sweepTone(now + 0.025, 'triangle', base * 2, base * 2.02, 0.09, 0.06 * v, false);
   }
 
   private sweepTone(
@@ -477,9 +629,13 @@ export class AudioEngine {
     f1: number,
     dur: number,
     peakGain: number,
+    highPriority = false,
   ): void {
     const ctx = this.ctx;
     if (!ctx) return;
+    const stopTime = startTime + dur + 0.02;
+    if (!this.claimVoiceSlot(ctx.currentTime, stopTime, highPriority)) return;
+
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
@@ -491,9 +647,9 @@ export class AudioEngine {
     gain.gain.exponentialRampToValueAtTime(0.0005, startTime + dur);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getSfxDestination(ctx));
     osc.start(startTime);
-    osc.stop(startTime + dur + 0.02);
+    osc.stop(stopTime);
   }
 
   private noiseBurst(
@@ -501,17 +657,21 @@ export class AudioEngine {
     dur: number,
     cutoffHz: number,
     peakGain: number,
+    highPriority = false,
   ): void {
     const ctx = this.ctx;
     if (!ctx) return;
-    const len = Math.max(256, Math.floor(ctx.sampleRate * dur));
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    }
+    const safeDur = Math.min(0.45, Math.max(0.02, dur));
+    const stopTime = startTime + safeDur + 0.01;
+    if (!this.claimVoiceSlot(ctx.currentTime, stopTime, highPriority)) return;
+
+    const buf = this.getNoiseBuffer(ctx);
     const src = ctx.createBufferSource();
     src.buffer = buf;
+
+    const maxOffset = Math.max(0, buf.duration - safeDur - 0.02);
+    const offset = maxOffset > 0 ? this.noiseOffsetCursor % maxOffset : 0;
+    this.noiseOffsetCursor = (this.noiseOffsetCursor + 0.137) % 10;
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
@@ -519,12 +679,12 @@ export class AudioEngine {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(Math.max(0.002, peakGain), startTime);
-    gain.gain.exponentialRampToValueAtTime(0.0005, startTime + dur);
+    gain.gain.exponentialRampToValueAtTime(0.0005, startTime + safeDur);
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
-    src.start(startTime);
-    src.stop(startTime + dur + 0.01);
+    gain.connect(this.getSfxDestination(ctx));
+    src.start(startTime, offset, safeDur + 0.01);
+    src.stop(stopTime);
   }
 }

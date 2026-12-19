@@ -7,15 +7,33 @@ import type {
   VfxEvent,
   VoidRiftZone,
 } from '../types.ts';
+import { STAGE_W } from '../data/constants.ts';
 import { assets } from './assets.ts';
-import { glow, renderQuality } from './quality.ts';
+import { renderQuality } from './quality.ts';
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
+const ARC_STEPS = 16;
+const arcOuterX = new Float32Array(ARC_STEPS + 1);
+const arcOuterY = new Float32Array(ARC_STEPS + 1);
+const arcInnerX = new Float32Array(ARC_STEPS + 1);
+const arcInnerY = new Float32Array(ARC_STEPS + 1);
+const lightningFallbackPts: [
+  { x: number; y: number; z: number },
+  { x: number; y: number; z: number },
+] = [
+  { x: 0, y: 0, z: 0 },
+  { x: 0, y: 0, z: 0 },
+];
+const MAX_PLACED_TEXTS = 64;
+const floatingPlacedX = new Float32Array(MAX_PLACED_TEXTS);
+const floatingPlacedY = new Float32Array(MAX_PLACED_TEXTS);
+
 /**
- * Draws a tapered crescent ribbon (thick mid-sweep, razor-sharp entry and tip).
+ * Draws a tapered crescent ribbon (thick mid-sweep, razor-sharp entry and tip)
+ * using pre-allocated Float32Array scratch buffers (zero per-frame GC allocations).
  */
 function drawTaperedArcRibbon(
   ctx: CanvasRenderingContext2D,
@@ -27,9 +45,7 @@ function drawTaperedArcRibbon(
   coreColor: string,
   reverse = false,
 ): void {
-  const steps = 16;
-  const outerPts: Array<[number, number]> = [];
-  const innerPts: Array<[number, number]> = [];
+  const steps = ARC_STEPS;
   const span = endAng - startAng;
 
   for (let i = 0; i <= steps; i++) {
@@ -40,15 +56,19 @@ function drawTaperedArcRibbon(
     const halfW = maxThickness * (0.12 + 0.88 * Math.pow(profile, 0.72));
     const rOut = radius + halfW * 0.55;
     const rIn = Math.max(4, radius - halfW * 0.55);
-    outerPts.push([Math.cos(ang) * rOut, Math.sin(ang) * rOut]);
-    innerPts.push([Math.cos(ang) * rIn, Math.sin(ang) * rIn]);
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    arcOuterX[i] = ca * rOut;
+    arcOuterY[i] = sa * rOut;
+    arcInnerX[i] = ca * rIn;
+    arcInnerY[i] = sa * rIn;
   }
 
   ctx.fillStyle = outerColor;
   ctx.beginPath();
-  ctx.moveTo(outerPts[0][0], outerPts[0][1]);
-  for (let i = 1; i < outerPts.length; i++) ctx.lineTo(outerPts[i][0], outerPts[i][1]);
-  for (let i = innerPts.length - 1; i >= 0; i--) ctx.lineTo(innerPts[i][0], innerPts[i][1]);
+  ctx.moveTo(arcOuterX[0], arcOuterY[0]);
+  for (let i = 1; i <= steps; i++) ctx.lineTo(arcOuterX[i], arcOuterY[i]);
+  for (let i = steps; i >= 0; i--) ctx.lineTo(arcInnerX[i], arcInnerY[i]);
   ctx.closePath();
   ctx.fill();
 
@@ -76,8 +96,9 @@ export function renderFloorDecals(
 ): void {
   for (let i = 0; i < decals.length; i++) {
     const d = decals[i];
-    const lifeRatio = 1 - clamp01(d.age / Math.max(0.01, d.maxAge));
     const sx = d.x - camX;
+    if (sx < -d.radius - 16 || sx > STAGE_W + d.radius + 16) continue;
+    const lifeRatio = 1 - clamp01(d.age / Math.max(0.01, d.maxAge));
     const sy = d.y;
 
     ctx.save();
@@ -274,6 +295,8 @@ export function renderAfterimages(
   const step = renderQuality.low ? 2 : 1;
   for (let i = 0; i < ghosts.length; i += step) {
     const g = ghosts[i];
+    const sx = g.x - camX;
+    if (sx < -180 || sx > STAGE_W + 180) continue;
     const asset = assets.get(g.spriteKey);
     if (!asset) continue;
     const t = clamp01(g.age / Math.max(0.01, g.maxAge));
@@ -288,19 +311,17 @@ export function renderAfterimages(
     const ay = asset.meta.anchorY ?? 0.96;
 
     ctx.save();
-    ctx.translate(g.x - camX, g.y - g.z + (g.bobY ?? 0));
+    ctx.translate(sx, g.y - g.z + (g.bobY ?? 0));
     if (g.tiltRad) ctx.rotate(g.tiltRad);
     if (g.skewX) ctx.transform(1, 0, g.skewX, 1, 0, 0);
     ctx.scale(g.facing * (g.scaleX ?? 1), g.scaleY ?? 1);
     ctx.globalCompositeOperation = 'lighter';
+    // Fast additive afterimage pass (avoids costly per-sprite software shadowBlur buffer)
     if (!renderQuality.low) {
-      ctx.globalAlpha = alpha * 0.42;
-      ctx.shadowColor = g.tint || '#4fd2ff';
-      ctx.shadowBlur = glow(14);
-      ctx.drawImage(asset.img, -drawW * ax, -drawH * ay, drawW, drawH);
-      ctx.shadowBlur = 0;
+      ctx.globalAlpha = alpha * 0.24;
+      ctx.drawImage(asset.img, -drawW * ax - 3, -drawH * ay, drawW, drawH);
     }
-    ctx.globalAlpha = alpha * 0.62;
+    ctx.globalAlpha = alpha * 0.64;
     ctx.drawImage(asset.img, -drawW * ax, -drawH * ay, drawW, drawH);
     ctx.restore();
   }
@@ -315,9 +336,17 @@ export function renderVfxEvents(
 ): void {
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
+    const sx = ev.x - camX;
+    if (
+      ev.kind !== 'chain_lightning' &&
+      ev.kind !== 'arcane_beam' &&
+      ev.kind !== 'awakening_meteor'
+    ) {
+      const margin = (ev.radius ?? 180) + 140;
+      if (sx < -margin || sx > STAGE_W + margin) continue;
+    }
     const p = clamp01(ev.age / Math.max(0.01, ev.duration));
     const fade = 1 - p;
-    const sx = ev.x - camX;
     const sy = ev.y - ev.z;
 
     ctx.save();
@@ -741,13 +770,9 @@ export function renderVfxEvents(
       }
     } else if (ev.kind === 'sky_thunder') {
       const r = (ev.radius ?? 130) * (0.35 + p * 0.8);
-      ctx.shadowColor = '#4fd2ff';
-      ctx.shadowBlur = glow(16);
       for (let b = -1; b <= 1; b++) {
         const topX = sx + b * 36;
         const botX = sx + b * 22;
-        ctx.strokeStyle = b === 0 ? '#ffffff' : '#57d8ff';
-        ctx.lineWidth = (b === 0 ? 6 : 3.5) * fade;
         ctx.beginPath();
         ctx.moveTo(topX, 0);
         for (let s = 1; s <= 6; s++) {
@@ -755,6 +780,16 @@ export function renderVfxEvents(
           const j = Math.sin(simTime * 55 + s * 13 + b * 9) * 20;
           ctx.lineTo(topX + (botX - topX) * t + j, ev.y * t);
         }
+        // Double-stroke additive electric glow (avoids costly full-canvas shadowBlur)
+        if (!renderQuality.low) {
+          ctx.strokeStyle = '#4fd2ff';
+          ctx.globalAlpha = fade * 0.34;
+          ctx.lineWidth = (b === 0 ? 15 : 9) * fade;
+          ctx.stroke();
+          ctx.globalAlpha = fade;
+        }
+        ctx.strokeStyle = b === 0 ? '#ffffff' : '#57d8ff';
+        ctx.lineWidth = (b === 0 ? 6 : 3.5) * fade;
         ctx.stroke();
       }
       ctx.strokeStyle = '#9beaff';
@@ -941,22 +976,17 @@ export function renderVfxEvents(
       ctx.lineWidth = 4 * fade;
       ctx.stroke();
     } else if (ev.kind === 'chain_lightning') {
-      const pts =
-        ev.points && ev.points.length >= 2
-          ? ev.points
-          : [
-              { x: ev.x, y: ev.y, z: ev.z },
-              {
-                x: ev.targetX ?? ev.x + 120,
-                y: ev.targetY ?? ev.y,
-                z: ev.targetZ ?? ev.z,
-              },
-            ];
+      let pts = ev.points;
+      if (!pts || pts.length < 2) {
+        lightningFallbackPts[0].x = ev.x;
+        lightningFallbackPts[0].y = ev.y;
+        lightningFallbackPts[0].z = ev.z;
+        lightningFallbackPts[1].x = ev.targetX ?? ev.x + 120;
+        lightningFallbackPts[1].y = ev.targetY ?? ev.y;
+        lightningFallbackPts[1].z = ev.targetZ ?? ev.z;
+        pts = lightningFallbackPts;
+      }
 
-      ctx.strokeStyle = ev.color || '#57d8ff';
-      ctx.lineWidth = 4.5 * fade + 1;
-      ctx.shadowColor = '#4fd2ff';
-      ctx.shadowBlur = glow(14);
       ctx.beginPath();
       for (let k = 0; k < pts.length - 1; k++) {
         const a = pts[k];
@@ -974,6 +1004,16 @@ export function renderVfxEvents(
         }
         ctx.lineTo(bx, by);
       }
+      // Double-stroke additive lightning glow (zero software shadowBlur overhead)
+      if (!renderQuality.low) {
+        ctx.strokeStyle = ev.color || '#4fd2ff';
+        ctx.globalAlpha = fade * 0.34;
+        ctx.lineWidth = 11 * fade + 2;
+        ctx.stroke();
+        ctx.globalAlpha = fade;
+      }
+      ctx.strokeStyle = ev.color || '#57d8ff';
+      ctx.lineWidth = 4.5 * fade + 1;
       ctx.stroke();
 
       ctx.strokeStyle = '#ffffff';
@@ -1379,21 +1419,24 @@ export function renderParticles(
   particles: readonly Particle[],
   camX: number
 ): void {
-  // Normal pass first
+  if (particles.length === 0) return;
+  const step = renderQuality.low ? 2 : 1;
+  // Normal pass first, additive glow pass second
   for (let pass = 0; pass < 2; pass++) {
     const wantAdditive = pass === 1;
     ctx.save();
     if (wantAdditive) ctx.globalCompositeOperation = 'lighter';
 
-    const step = renderQuality.low ? 2 : 1;
     for (let i = 0; i < particles.length; i += step) {
       const pt = particles[i];
       if (!pt.active || pt.additive !== wantAdditive) continue;
+      const sx = pt.x - camX;
+      if (sx < -24 || sx > STAGE_W + 24) continue;
       const lifeRatio = clamp01(pt.life / Math.max(0.01, pt.maxLife));
       ctx.globalAlpha = pt.alpha * lifeRatio;
       ctx.fillStyle = pt.color;
       ctx.beginPath();
-      ctx.arc(pt.x - camX, pt.y - pt.z, Math.max(1, pt.size * (0.45 + 0.55 * lifeRatio)), 0, Math.PI * 2);
+      ctx.arc(sx, pt.y - pt.z, Math.max(1, pt.size * (0.45 + 0.55 * lifeRatio)), 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -1408,7 +1451,12 @@ export function renderFloatingTexts(
   camX: number,
   showDamageNumbers = true,
 ): void {
-  const placed: Array<{ x: number; y: number }> = [];
+  if (texts.length === 0) return;
+  let placedCount = 0;
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.lineJoin = 'round';
 
   for (let i = 0; i < texts.length; i++) {
     const ft = texts[i];
@@ -1422,33 +1470,42 @@ export function renderFloatingTexts(
     const laneX = (((ft.id * 37) % 5) - 2) * 11;
     const laneY = ((ft.id * 19) % 4) * -9;
     let sx = ft.x - camX + laneX * (0.55 + t * 0.55);
+    if (sx < -120 || sx > STAGE_W + 120) continue;
     let sy = ft.y - ft.z + laneY;
 
-    for (let j = placed.length - 1; j >= Math.max(0, placed.length - 12); j--) {
-      const prev = placed[j];
-      if (Math.abs(sx - prev.x) < 38 && Math.abs(sy - prev.y) < 19) {
+    const scanStart = placedCount > 12 ? placedCount - 12 : 0;
+    for (let j = placedCount - 1; j >= scanStart; j--) {
+      if (Math.abs(sx - floatingPlacedX[j]) < 38 && Math.abs(sy - floatingPlacedY[j]) < 19) {
         sy -= 19;
         sx += (ft.id % 2 === 0 ? 1 : -1) * 14;
       }
     }
-    placed.push({ x: sx, y: sy });
+    if (placedCount < MAX_PLACED_TEXTS) {
+      floatingPlacedX[placedCount] = sx;
+      floatingPlacedY[placedCount] = sy;
+      placedCount += 1;
+    }
 
     const pop = ft.age < 0.09 ? 1.42 - (ft.age / 0.09) * 0.42 : 1;
     const px = Math.round(18 * ft.scale * pop * (ft.isCrit ? 1.24 : 1));
+    const clampedAlpha = clamp01(alpha);
 
-    ctx.save();
-    ctx.globalAlpha = clamp01(alpha);
+    ctx.globalAlpha = clampedAlpha;
     ctx.font = `900 ${px}px Inter, "PingFang SC", sans-serif`;
-    ctx.textAlign = 'center';
+
+    // Crisp zero-blur crit outer halo stroke instead of costly software shadowBlur
+    if (ft.isCrit && !renderQuality.low) {
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = 'rgba(255, 210, 76, 0.38)';
+      ctx.strokeText(ft.text, sx, sy);
+    }
+
     ctx.lineWidth = ft.isCrit ? 5 : 4;
     ctx.strokeStyle = 'rgba(8, 6, 14, 0.94)';
-    if (ft.isCrit && !renderQuality.low) {
-      ctx.shadowColor = 'rgba(255, 210, 76, 0.7)';
-      ctx.shadowBlur = glow(8);
-    }
     ctx.strokeText(ft.text, sx, sy);
     ctx.fillStyle = ft.color;
     ctx.fillText(ft.text, sx, sy);
-    ctx.restore();
   }
+
+  ctx.restore();
 }

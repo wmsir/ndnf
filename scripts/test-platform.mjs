@@ -45,16 +45,25 @@ import {
   t,
 } from '../src/platform/i18n.ts';
 import {
+  TELEMETRY_FLUSH_DEBOUNCE_MS,
   TELEMETRY_MAX_EVENTS,
   TELEMETRY_STORAGE_KEY,
   clearTelemetry,
   configureTelemetry,
   exportTelemetryJson,
+  flushTelemetry,
   getTelemetryEvents,
   getTelemetrySummary,
+  setTelemetryStorage,
   telemetry,
   trackTelemetry,
 } from '../src/platform/telemetry.ts';
+import {
+  ACCESSIBILITY_STORAGE_KEY,
+  AccessibilityStore,
+  DEFAULT_ACCESSIBILITY,
+  normalizeAccessibilityConfig,
+} from '../src/platform/accessibility.ts';
 import {
   BATTLEPASS_SLOT_BASE_KEY,
   SlotAwareStorage,
@@ -549,6 +558,114 @@ function testCommercialPersistentKeysAndSlots() {
   console.log('ok commercial persistent keys, per-slot battlepass & demo URL validation');
 }
 
+async function testTelemetryDebouncedPersistence() {
+  class CountingStorage extends MemoryStorage {
+    writes = 0;
+    setItem(key, value) {
+      this.writes += 1;
+      super.setItem(key, value);
+    }
+  }
+
+  const storage = new CountingStorage();
+  let fakeNow = Date.UTC(2026, 11, 19, 13, 0, 0);
+  assert.equal(TELEMETRY_FLUSH_DEBOUNCE_MS, 1500);
+  configureTelemetry({
+    storage,
+    endpoint: null,
+    transport: null,
+    debounceMs: TELEMETRY_FLUSH_DEBOUNCE_MS,
+    now: () => (fakeNow += 100),
+  });
+
+  try {
+    // 1) Burst of 12 combat events: 0 synchronous storage writes, yet 100% synchronous memory reads
+    for (let i = 0; i < 10; i += 1) {
+      telemetry.track('room_clear', { act: 1, layer: i % 5 });
+    }
+    telemetry.track('boss_kill', { act: 1, bossId: 'boss_tau' });
+    telemetry.track('run_end', { classId: 'warden', victory: true, durationSec: 95 });
+
+    assert.equal(storage.writes, 0, 'debounced telemetry avoids synchronous storage writes on hot path');
+    const liveSummary = getTelemetrySummary(storage);
+    assert.equal(liveSummary.roomsCleared, 10);
+    assert.equal(liveSummary.bossKills, 1);
+    assert.equal(liveSummary.runsCleared, 1);
+    assert.equal(liveSummary.favoriteClass, 'warden');
+    assert.equal(getTelemetryEvents(storage).length, 12);
+    const liveExport = JSON.parse(exportTelemetryJson(storage));
+    assert.equal(liveExport.events.length, 12);
+
+    // 2) Explicit flushTelemetry() coalesces all 12 events into a single JSON write
+    assert.equal(flushTelemetry(), true, 'flushTelemetry writes pending dirty batch');
+    assert.equal(storage.writes, 1, 'entire burst persisted in a single storage.setItem call');
+    assert.equal(flushTelemetry(), false, 'subsequent flush is a no-op when clean');
+
+    // 3) Reload from storage confirms flushed data survives cold restart
+    setTelemetryStorage(storage);
+    const reloaded = getTelemetrySummary(storage);
+    assert.equal(reloaded.roomsCleared, 10);
+    assert.equal(reloaded.bossKills, 1);
+    assert.equal(reloaded.totalEventsBuffered, 12);
+
+    // 4) Automatic debounced timer flushes cleanly when window elapses
+    configureTelemetry({ storage, debounceMs: 25 });
+    telemetry.track('store_view', { tab: 'wardrobe' });
+    assert.equal(storage.writes, 1, 'not yet flushed before timer fires');
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(storage.writes, 2, 'debounced timer persisted pending batch automatically');
+    assert.equal(flushTelemetry(), false, 'store is clean after timer flush');
+  } finally {
+    clearTelemetry(storage);
+    configureTelemetry({
+      storage: null,
+      endpoint: null,
+      transport: null,
+      debounceMs: TELEMETRY_FLUSH_DEBOUNCE_MS,
+    });
+  }
+  console.log('ok debounced telemetry persistence & synchronous summary');
+}
+
+function testAccessibilityPerfHudPersistence() {
+  assert.equal(DEFAULT_ACCESSIBILITY.showPerfHud, false, 'showPerfHud defaults to false');
+  assert.equal(normalizeAccessibilityConfig({}).showPerfHud, false);
+  assert.equal(normalizeAccessibilityConfig({ showPerfHud: true }).showPerfHud, true);
+  assert.equal(normalizeAccessibilityConfig({ showPerfHud: 'yes' }).showPerfHud, false);
+
+  const storage = new MemoryStorage();
+  const storeA = new AccessibilityStore();
+  const initial = storeA.load(storage);
+  assert.equal(initial.showPerfHud, false);
+
+  const updated = storeA.update({ showPerfHud: true });
+  assert.equal(updated.showPerfHud, true);
+  const raw = JSON.parse(storage.getItem(ACCESSIBILITY_STORAGE_KEY));
+  assert.equal(raw.showPerfHud, true, 'showPerfHud persists in ACCESSIBILITY_STORAGE_KEY');
+
+  const fakeDoc = {
+    documentElement: {
+      style: { setProperty() {} },
+      dataset: {},
+    },
+  };
+  storeA.applyToDocument(fakeDoc);
+  assert.equal(fakeDoc.documentElement.dataset.perfHud, '1');
+
+  const storeB = new AccessibilityStore();
+  const reloaded = storeB.load(storage);
+  assert.equal(reloaded.showPerfHud, true, 'showPerfHud reloads cleanly on next launch');
+
+  storeB.update({ showPerfHud: false });
+  storeB.applyToDocument(fakeDoc);
+  assert.equal(fakeDoc.documentElement.dataset.perfHud, '0');
+
+  // Verify bilingual i18n keys for Performance Overlay
+  assert.ok(t('settings.a11y.perfHudOn', undefined, 'zh-CN').includes('FPS'));
+  assert.ok(t('settings.a11y.perfHudOff', undefined, 'en-US').includes('FPS'));
+  console.log('ok showPerfHud accessibility persistence & i18n');
+}
+
 testEnvelope();
 await testMirrorWrites();
 await testHydrate();
@@ -560,5 +677,7 @@ await testLocalServices();
 testAndroidReleasePipelineConfig();
 testI18n();
 testTelemetry();
+await testTelemetryDebouncedPersistence();
+testAccessibilityPerfHudPersistence();
 testCommercialPersistentKeysAndSlots();
 console.log('platform tests passed');

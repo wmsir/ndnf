@@ -70,6 +70,25 @@ interface SkillDragState {
   cancelled: boolean;
 }
 
+interface CachedTouchSkill {
+  moveId: string;
+  cd: number;
+  mp: number;
+  isAwk: boolean;
+  btn: HTMLButtonElement | null;
+  cdEl: HTMLElement | null;
+  sweepEl: HTMLElement | null;
+  costEl: HTMLElement | null;
+  lastOnCd: boolean;
+  lastLowMp: boolean;
+  lastReadyAwk: boolean;
+  lastAwkPct: string;
+  lastCdPct: string;
+  lastCostText: string;
+  lastCdVisible: boolean;
+  lastCdText: string;
+}
+
 export class TouchControlsView {
   private root: HTMLElement;
   private classDef: ClassDef;
@@ -96,6 +115,29 @@ export class TouchControlsView {
   private aimBubble: HTMLElement | null = null;
   private aimArrow: HTMLElement | null = null;
   private aimLabel: HTMLElement | null = null;
+
+  // Cached per-frame touch HUD element refs (ZERO querySelector inside update())
+  private elPotHpCnt: HTMLElement | null = null;
+  private elPotMpCnt: HTMLElement | null = null;
+  private elJumpBtn: HTMLButtonElement | null = null;
+  private elJumpLabel: HTMLElement | null = null;
+  private elJumpIcon: HTMLElement | null = null;
+  private elAtkBadge: HTMLElement | null = null;
+  private elDashBtn: HTMLButtonElement | null = null;
+  private elDashLabel: HTMLElement | null = null;
+  private elComboPips: HTMLElement[] = [];
+  private touchSkills: CachedTouchSkill[] = [];
+  private lastPotHp = -1;
+  private lastPotMp = -1;
+  private lastAtkBadge = '';
+  private lastDashOnCd: boolean | null = null;
+  private lastDashPdBuff: boolean | null = null;
+  private lastDashLabel = '';
+  private lastActivePips = -1;
+  private lastJoyTransform = '';
+  private lastJoySprint: boolean | null = null;
+  private lastJoyDirOpacity = '';
+  private lastJoyDirTransform = '';
 
   constructor(
     root: HTMLElement,
@@ -196,6 +238,38 @@ export class TouchControlsView {
     this.aimBubble = this.root.querySelector<HTMLElement>('#touch-skill-aim');
     this.aimArrow = this.root.querySelector<HTMLElement>('#touch-aim-arrow');
     this.aimLabel = this.root.querySelector<HTMLElement>('#touch-aim-label');
+
+    this.elPotHpCnt = this.root.querySelector<HTMLElement>('#touch-pot-hp-cnt');
+    this.elPotMpCnt = this.root.querySelector<HTMLElement>('#touch-pot-mp-cnt');
+    this.elJumpBtn = this.root.querySelector<HTMLButtonElement>('#touch-btn-jump');
+    this.elJumpLabel = this.root.querySelector<HTMLElement>('#touch-jump-label');
+    this.elJumpIcon = this.root.querySelector<HTMLElement>('#touch-jump-icon');
+    this.elAtkBadge = this.root.querySelector<HTMLElement>('#touch-attack-badge');
+    this.elDashBtn = this.root.querySelector<HTMLButtonElement>('#touch-btn-dash');
+    this.elDashLabel = this.elDashBtn?.querySelector<HTMLElement>('.touch-round-label') ?? null;
+    this.elComboPips = Array.from(this.root.querySelectorAll<HTMLElement>('[data-combo-pip]'));
+    this.touchSkills = this.classDef.skills.map((sk, idx) => {
+      const btn = this.root.querySelector<HTMLButtonElement>(`[data-touch-skill="${idx}"]`);
+      const isAwk = idx === 4 || Boolean(sk.requiresAwakening);
+      return {
+        moveId: sk.moveId,
+        cd: sk.cd,
+        mp: sk.mp,
+        isAwk,
+        btn,
+        cdEl: this.root.querySelector<HTMLElement>(`[data-touch-cd="${idx}"]`),
+        sweepEl: this.root.querySelector<HTMLElement>(`[data-touch-sweep="${idx}"]`),
+        costEl: btn?.querySelector<HTMLElement>('.touch-skill-cost') ?? null,
+        lastOnCd: false,
+        lastLowMp: false,
+        lastReadyAwk: false,
+        lastAwkPct: '',
+        lastCdPct: '',
+        lastCostText: isAwk ? '0%' : String(sk.mp),
+        lastCdVisible: false,
+        lastCdText: '',
+      };
+    });
   }
 
   private emitInput(): void {
@@ -416,7 +490,11 @@ export class TouchControlsView {
     const clampedY = rawDy * scale;
 
     if (this.joyKnob) {
-      this.joyKnob.style.transform = `translate(calc(-50% + ${clampedX.toFixed(1)}px), calc(-50% + ${clampedY.toFixed(1)}px))`;
+      const nextTransform = `translate(calc(-50% + ${clampedX.toFixed(1)}px), calc(-50% + ${clampedY.toFixed(1)}px))`;
+      if (nextTransform !== this.lastJoyTransform) {
+        this.lastJoyTransform = nextTransform;
+        this.joyKnob.style.transform = nextTransform;
+      }
     }
 
     const active = dist >= deadzone;
@@ -425,16 +503,23 @@ export class TouchControlsView {
     const ratio = Math.min(1, dist / maxR);
     const sprint = active && ratio >= 0.82;
 
-    if (this.joyBase) {
+    if (this.joyBase && sprint !== this.lastJoySprint) {
+      this.lastJoySprint = sprint;
       this.joyBase.classList.toggle('sprinting', sprint);
     }
     if (this.joyDir) {
+      const nextOp = active ? '1' : '0';
+      if (nextOp !== this.lastJoyDirOpacity) {
+        this.lastJoyDirOpacity = nextOp;
+        this.joyDir.style.opacity = nextOp;
+      }
       if (active) {
         const deg = (Math.atan2(rawDy, rawDx) * 180) / Math.PI;
-        this.joyDir.style.opacity = '1';
-        this.joyDir.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
-      } else {
-        this.joyDir.style.opacity = '0';
+        const nextDirTransform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
+        if (nextDirTransform !== this.lastJoyDirTransform) {
+          this.lastJoyDirTransform = nextDirTransform;
+          this.joyDir.style.transform = nextDirTransform;
+        }
       }
     }
 
@@ -472,11 +557,14 @@ export class TouchControlsView {
       this.joyBase.classList.remove('active', 'sprinting');
     }
     if (this.joyDir) {
+      this.lastJoyDirOpacity = '0';
       this.joyDir.style.opacity = '0';
     }
     if (this.joyKnob) {
+      this.lastJoyTransform = 'translate(-50%, -50%)';
       this.joyKnob.style.transform = 'translate(-50%, -50%)';
     }
+    this.lastJoySprint = false;
     if (
       this.touchInput.left ||
       this.touchInput.right ||
@@ -544,102 +632,127 @@ export class TouchControlsView {
 
     this.isAirborne = p.z > 14;
 
-    const hpCnt = this.root.querySelector<HTMLElement>('#touch-pot-hp-cnt');
-    const mpCnt = this.root.querySelector<HTMLElement>('#touch-pot-mp-cnt');
-    if (hpCnt) hpCnt.textContent = `×${snap.potions.hp}`;
-    if (mpCnt) mpCnt.textContent = `×${snap.potions.mp}`;
-
-    const jumpBtn = this.root.querySelector<HTMLButtonElement>('#touch-btn-jump');
-    if (jumpBtn) {
-      jumpBtn.classList.toggle('is-air-slam', this.isAirborne);
-      const jumpLabel = this.root.querySelector<HTMLElement>('#touch-jump-label');
-      const wantText = this.isAirborne ? '下劈' : '跳跃';
-      if (jumpLabel && jumpLabel.textContent !== wantText) jumpLabel.textContent = wantText;
-      if (this.isAirborne !== this.lastJumpAirborne) {
-        this.lastJumpAirborne = this.isAirborne;
-        const jumpIcon = this.root.querySelector<HTMLElement>('#touch-jump-icon');
-        if (jumpIcon) jumpIcon.innerHTML = this.isAirborne ? ICON_TOUCH_SLAM : ICON_TOUCH_JUMP;
-      }
+    if (snap.potions.hp !== this.lastPotHp) {
+      this.lastPotHp = snap.potions.hp;
+      if (this.elPotHpCnt) this.elPotHpCnt.textContent = `×${snap.potions.hp}`;
+    }
+    if (snap.potions.mp !== this.lastPotMp) {
+      this.lastPotMp = snap.potions.mp;
+      if (this.elPotMpCnt) this.elPotMpCnt.textContent = `×${snap.potions.mp}`;
     }
 
-    const atkBadge = this.root.querySelector<HTMLElement>('#touch-attack-badge');
-    if (atkBadge) {
+    if (this.elJumpBtn && this.isAirborne !== this.lastJumpAirborne) {
+      this.lastJumpAirborne = this.isAirborne;
+      this.elJumpBtn.classList.toggle('is-air-slam', this.isAirborne);
+      if (this.elJumpLabel) this.elJumpLabel.textContent = this.isAirborne ? '下劈' : '跳跃';
+      if (this.elJumpIcon) this.elJumpIcon.innerHTML = this.isAirborne ? ICON_TOUCH_SLAM : ICON_TOUCH_JUMP;
+    }
+
+    if (this.elAtkBadge) {
       let badge = '普攻';
       if (p.z > 14) {
         badge = p.airComboCount >= 2 ? '下劈' : '空连';
       } else if (p.comboStep > 0 && p.state === 'attack') {
         badge = p.comboStep >= p.comboMax - 1 ? '终结!' : `${p.comboStep}/${p.comboMax}`;
       }
-      if (atkBadge.textContent !== badge) atkBadge.textContent = badge;
+      if (badge !== this.lastAtkBadge) {
+        this.lastAtkBadge = badge;
+        this.elAtkBadge.textContent = badge;
+      }
     }
 
-    const dashBtn = this.root.querySelector<HTMLButtonElement>('#touch-btn-dash');
-    if (dashBtn) {
+    if (this.elDashBtn) {
       const dodgeCd = p.dodgeCooldown ?? 0;
+      const dashOnCd = dodgeCd > 0.05;
       const hasPdBuff = (p.perfectDodgeBuffTimer ?? 0) > 0;
-      dashBtn.classList.toggle('on-cd', dodgeCd > 0.05);
-      dashBtn.classList.toggle('perfect-dodge-buff', hasPdBuff);
-      const dashLabel = dashBtn.querySelector<HTMLElement>('.touch-round-label');
-      const wantDashText =
-        dodgeCd > 0.05 ? `${dodgeCd.toFixed(1)}s` : hasPdBuff ? '反击!' : '闪避';
-      if (dashLabel && dashLabel.textContent !== wantDashText) {
-        dashLabel.textContent = wantDashText;
+      if (dashOnCd !== this.lastDashOnCd) {
+        this.lastDashOnCd = dashOnCd;
+        this.elDashBtn.classList.toggle('on-cd', dashOnCd);
+      }
+      if (hasPdBuff !== this.lastDashPdBuff) {
+        this.lastDashPdBuff = hasPdBuff;
+        this.elDashBtn.classList.toggle('perfect-dodge-buff', hasPdBuff);
+      }
+      const wantDashText = dashOnCd ? `${dodgeCd.toFixed(1)}s` : hasPdBuff ? '反击!' : '闪避';
+      if (this.elDashLabel && wantDashText !== this.lastDashLabel) {
+        this.lastDashLabel = wantDashText;
+        this.elDashLabel.textContent = wantDashText;
       }
     }
 
     const activePips = p.state === 'attack' ? Math.max(1, p.comboStep) : 0;
-    this.root.querySelectorAll<HTMLElement>('[data-combo-pip]').forEach((pip) => {
-      const idx = Number(pip.dataset.comboPip);
-      pip.classList.toggle('lit', !Number.isNaN(idx) && idx < activePips);
-    });
+    if (activePips !== this.lastActivePips) {
+      this.lastActivePips = activePips;
+      for (let i = 0; i < this.elComboPips.length; i++) {
+        this.elComboPips[i].classList.toggle('lit', i < activePips);
+      }
+    }
 
-    this.classDef.skills.forEach((sk, idx) => {
-      const btn = this.root.querySelector<HTMLButtonElement>(`[data-touch-skill="${idx}"]`);
-      const cdEl = this.root.querySelector<HTMLElement>(`[data-touch-cd="${idx}"]`);
-      const sweepEl = this.root.querySelector<HTMLElement>(`[data-touch-sweep="${idx}"]`);
-      const costEl = btn?.querySelector<HTMLElement>('.touch-skill-cost');
+    const awkPctStr = `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`;
+    for (let idx = 0; idx < this.touchSkills.length; idx++) {
+      const sk = this.touchSkills[idx];
       const cd = p.skillCooldowns[sk.moveId] ?? 0;
       const onCd = cd > 0.05;
-      const isAwk = idx === 4 || Boolean(sk.requiresAwakening);
-      const readyAwk = isAwk && p.awakeningCharge >= 100 && !onCd;
-      const lowMp = !isAwk && p.mp < sk.mp && !onCd;
-      const cdPct = onCd ? Math.max(0, Math.min(100, (cd / Math.max(0.5, sk.cd)) * 100)) : 0;
+      const readyAwk = sk.isAwk && p.awakeningCharge >= 100 && !onCd;
+      const lowMp = !sk.isAwk && p.mp < sk.mp && !onCd;
+      const cdPctStr = onCd
+        ? `${Math.max(0, Math.min(100, (cd / Math.max(0.5, sk.cd)) * 100)).toFixed(1)}%`
+        : '0.0%';
 
-      if (btn) {
+      if (sk.btn) {
         if (this.prevOnCd[idx] && !onCd) {
-          btn.classList.remove('just-ready');
-          void btn.offsetWidth;
-          btn.classList.add('just-ready');
-          window.setTimeout(() => btn.classList.remove('just-ready'), 500);
+          const btnRef = sk.btn;
+          btnRef.classList.remove('just-ready');
+          requestAnimationFrame(() => btnRef.classList.add('just-ready'));
+          window.setTimeout(() => btnRef.classList.remove('just-ready'), 500);
         }
         this.prevOnCd[idx] = onCd;
-        btn.classList.toggle('on-cd', onCd);
-        btn.classList.toggle('insufficient-mp', lowMp);
-        btn.classList.toggle('awakening-ready', readyAwk);
-        if (isAwk) {
-          btn.style.setProperty('--awk-pct', `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`);
+        if (onCd !== sk.lastOnCd) {
+          sk.lastOnCd = onCd;
+          sk.btn.classList.toggle('on-cd', onCd);
+        }
+        if (lowMp !== sk.lastLowMp) {
+          sk.lastLowMp = lowMp;
+          sk.btn.classList.toggle('insufficient-mp', lowMp);
+        }
+        if (readyAwk !== sk.lastReadyAwk) {
+          sk.lastReadyAwk = readyAwk;
+          sk.btn.classList.toggle('awakening-ready', readyAwk);
+        }
+        if (sk.isAwk && awkPctStr !== sk.lastAwkPct) {
+          sk.lastAwkPct = awkPctStr;
+          sk.btn.style.setProperty('--awk-pct', awkPctStr);
         }
       }
-      if (sweepEl) {
-        sweepEl.style.setProperty('--cd-pct', `${cdPct.toFixed(1)}%`);
+      if (sk.sweepEl && cdPctStr !== sk.lastCdPct) {
+        sk.lastCdPct = cdPctStr;
+        sk.sweepEl.style.setProperty('--cd-pct', cdPctStr);
       }
-      if (costEl && isAwk) {
-        costEl.textContent =
-          cd > 0.05
-            ? `${Math.ceil(cd)}s`
-            : p.awakeningCharge >= 100
-              ? 'READY'
-              : `${Math.floor(p.awakeningCharge)}%`;
-      }
-      if (cdEl) {
-        if (cd > 0.05) {
-          cdEl.classList.remove('ui-hidden');
-          cdEl.textContent = cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1);
-        } else {
-          cdEl.classList.add('ui-hidden');
+      if (sk.costEl && sk.isAwk) {
+        const wantCost = onCd
+          ? `${Math.ceil(cd)}s`
+          : p.awakeningCharge >= 100
+            ? 'READY'
+            : `${Math.floor(p.awakeningCharge)}%`;
+        if (wantCost !== sk.lastCostText) {
+          sk.lastCostText = wantCost;
+          sk.costEl.textContent = wantCost;
         }
       }
-    });
+      if (sk.cdEl) {
+        if (onCd !== sk.lastCdVisible) {
+          sk.lastCdVisible = onCd;
+          sk.cdEl.classList.toggle('ui-hidden', !onCd);
+        }
+        if (onCd) {
+          const cdText = cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1);
+          if (cdText !== sk.lastCdText) {
+            sk.lastCdText = cdText;
+            sk.cdEl.textContent = cdText;
+          }
+        }
+      }
+    }
   }
 
   destroy(): void {

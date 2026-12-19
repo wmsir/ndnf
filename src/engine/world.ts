@@ -22,7 +22,7 @@ import {
 import { getClassDef } from '../data/classes.ts';
 import { BOSS_VARIANT_META, getEnemyDef } from '../data/enemies.ts';
 import { generateEquipmentDrop } from '../data/equipment.ts';
-import { updateEnemiesAi } from './ai.ts';
+import { updateEnemiesAi, type AiContext } from './ai.ts';
 import {
   ELITE_AFFIXES,
   SHIELD_PCT,
@@ -327,6 +327,42 @@ export class CombatWorld {
     rewarded: boolean;
   } | null = null;
   private sweepingBossAdds = false;
+  /** Reusable buffers & context objects so 60Hz ticks allocate zero closures/arrays. */
+  private allActorsBuf: Actor[] = [];
+  private combatCtxCache: CombatContext | null = null;
+  private aiCtxCache: AiContext | null = null;
+  private playerOnlyTargetBuf: [Actor] | null = null;
+
+  private copyInputToPrev(input: InputState): void {
+    const p = this.prevInput;
+    p.left = input.left;
+    p.right = input.right;
+    p.up = input.up;
+    p.down = input.down;
+    p.jump = input.jump;
+    p.attack = input.attack;
+    p.dash = input.dash;
+    p.moveX = input.moveX;
+    p.moveY = input.moveY;
+    p.sprint = input.sprint;
+    p.airSlam = input.airSlam;
+  }
+
+  private findEnemyById(id: number): Actor | undefined {
+    const list = this.enemies;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === id) return list[i];
+    }
+    return undefined;
+  }
+
+  private findAbyssPillar(): DestructibleProp | null {
+    const props = this.props;
+    for (let i = 0; i < props.length; i++) {
+      if (props[i].kind === 'abyss_pillar') return props[i];
+    }
+    return null;
+  }
 
   constructor(opts: CombatWorldOptions) {
     this.classId = opts.classId;
@@ -730,7 +766,13 @@ export class CombatWorld {
   /** Brings in the second Boss Rush finale boss when its cue is met. */
   private updatePairBossArrival(): void {
     if (!this.pairLordPending) return;
-    const tau = this.enemies.find((e) => e.enemyId === 'boss_tau');
+    let tau: Actor | undefined;
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (this.enemies[i].enemyId === 'boss_tau') {
+        tau = this.enemies[i];
+        break;
+      }
+    }
     const worn = !tau || tau.hp <= 0 || tau.hp / tau.maxHp <= PAIR_LORD_JOIN_HP;
     if (!worn && this.runTime < PAIR_LORD_JOIN_SECONDS) return;
     this.pairLordPending = false;
@@ -1374,7 +1416,7 @@ export class CombatWorld {
       if (input.jump && !this.prevInput.jump) this.jumpBufferTimer = 0.2;
       if (input.dash && !this.prevInput.dash) this.dashBufferTimer = 0.16;
       this.updateTransientVisuals(dt);
-      this.prevInput = { ...input };
+      this.copyInputToPrev(input);
       return;
     }
 
@@ -1398,111 +1440,25 @@ export class CombatWorld {
       });
     }
     const diff = DIFFICULTIES[this.difficultyId] ?? DIFFICULTIES.normal;
-    updateEnemiesAi(
-      {
-        player: this.player,
-        enemies: this.enemies,
-        aggroMult: diff.aggroMult * this.directorState.aggroScale,
-        maxAttackTokens: this.directorState.maxAttackTokens,
-        rng: this.rng,
-        startEnemyMove: (enemy, moveId) => {
-          const m = getAnyMoveDef(moveId);
-          if (m) this.startActorMove(enemy, m);
-        },
-        spawnTelegraph: (zone) => {
-          this.telegraphs.push({
-            ...zone,
-            id: this.allocId(),
-            triggered: false,
-          });
-        },
-        spawnCoinDrop: (x, y, amount) => {
-          this.spawnLoot('gold', x, y, amount);
-        },
-        spawnAfterimage: (actor, tint) => {
-          this.emitAfterimage(actor, tint);
-        },
-        emitText: (x, y, z, text, color) => {
-          this.emitText(x, y, z, text, color, false);
-        },
-        emitVfx: (kind, x, y, radius, color) => {
-          this.emitVfx({
-            kind,
-            x,
-            y,
-            z: 24,
-            radius,
-            color,
-            duration: 0.45,
-          });
-        },
-        onBossPhaseChange: (boss, phase, bannerText) => {
-          const resolvedBanner =
-            boss.enemyId === 'boss_abyss_lord' && boss.bossVariant === 'projection'
-              ? phase === 2
-                ? BOSS_VARIANT_META.projection.phase2Banner
-                : phase === 3
-                  ? BOSS_VARIANT_META.projection.phase3Banner
-                  : bannerText
-              : bannerText;
-          this.announceWave(resolvedBanner, 2.3);
-          this.shakeTimer = Math.max(this.shakeTimer, 0.35);
-          const leftAnchor = clamp(boss.x - 280, ROOM_LEFT_PAD + 160, WORLD_ROOM_W - ROOM_RIGHT_PAD - 360);
-          const rightAnchor = clamp(boss.x + 280, ROOM_LEFT_PAD + 360, WORLD_ROOM_W - ROOM_RIGHT_PAD - 160);
-          if (boss.enemyId === 'boss_tau') {
-            if (phase === 2) {
-              this.spawnWaveEnemy('lugaru', leftAnchor, FLOOR_MIN_Y + 42);
-              this.spawnWaveEnemy('lugaru', rightAnchor, FLOOR_MAX_Y - 42);
-            } else if (phase === 3) {
-              this.spawnWaveEnemy('elite_lugaru', leftAnchor, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
-              this.spawnWaveEnemy('goblin_thrower', rightAnchor, FLOOR_MIN_Y + 40);
-              this.spawnWaveEnemy('goblin_thrower', rightAnchor, FLOOR_MAX_Y - 40);
-            }
-          } else if (boss.enemyId === 'boss_abyss_lord') {
-            if (phase === 2) {
-              this.spawnWaveEnemy('abyss_demon', leftAnchor, FLOOR_MIN_Y + 46);
-              this.spawnWaveEnemy('lugaru', rightAnchor, FLOOR_MAX_Y - 44);
-              if (this.act >= 2) {
-                const pylonX = clamp(
-                  boss.x + (boss.x > WORLD_ROOM_W * 0.5 ? -260 : 260),
-                  320,
-                  WORLD_ROOM_W - 320,
-                );
-                this.spawnProp('boss_pylon', pylonX, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
-                this.emitVfx({
-                  kind: 'void_rift',
-                  x: pylonX,
-                  y: (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5,
-                  z: 20,
-                  radius: 120,
-                  color: '#b46bff',
-                  duration: 0.6,
-                });
-                this.callbacks.onToast('虚空充能柱降临！击碎可重创领主韧性并打断强化！', 'epic');
-              }
-            } else if (phase === 3) {
-              this.spawnWaveEnemy('abyss_demon', leftAnchor, FLOOR_MIN_Y + 44);
-              this.spawnWaveEnemy('abyss_demon', rightAnchor, FLOOR_MAX_Y - 44);
-              if (this.act >= 2) {
-                const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
-                this.spawnProp('boss_pylon', 680, midY - 36);
-                this.spawnProp('boss_pylon', 1280, midY + 36);
-                this.callbacks.onToast('双生虚空充能柱现世！优先击碎瓦解领主霸体！', 'epic');
-              }
-            }
-          }
-        },
-      },
-      dt,
+    const aiCtx = this.getAiContext(
+      diff.aggroMult * this.directorState.aggroScale,
+      this.directorState.maxAttackTokens,
     );
+    updateEnemiesAi(aiCtx, dt);
 
-    const allActors: Actor[] = [this.player, ...this.enemies];
-    for (const actor of allActors) {
-      if (!actor.isPlayer) {
-        this.stepActorMotionAndMove(actor, dt, combatCtx);
-      }
-      tickActorStatuses(combatCtx, actor, this.player, dt);
-      this.updateActorSpriteKey(actor);
+    // Keep reusable combatCtx actors synced if boss phase spawned adds
+    if (this.allActorsBuf.length !== this.enemies.length + 1) {
+      this.syncAllActorsBuf();
+    }
+
+    // Step player status + sprite, then all enemies without allocating a merged array
+    tickActorStatuses(combatCtx, this.player, this.player, dt);
+    this.updateActorSpriteKey(this.player);
+    for (let i = 0; i < this.enemies.length; i++) {
+      const enemy = this.enemies[i];
+      this.stepActorMotionAndMove(enemy, dt, combatCtx);
+      tickActorStatuses(combatCtx, enemy, this.player, dt);
+      this.updateActorSpriteKey(enemy);
     }
 
     // Update Telegraphs, Void Rifts, Thunder Clones, Aspect Aftershocks, Projectiles, Props, Boss Pylons, Loots
@@ -1532,7 +1488,7 @@ export class CombatWorld {
     // Check room clear condition
     this.checkRoomClear(dt);
 
-    this.prevInput = { ...input };
+    this.copyInputToPrev(input);
   }
 
   private updatePlayer(dt: number, input: InputState, combatCtx: CombatContext): void {
@@ -2179,13 +2135,18 @@ export class CombatWorld {
   }
 
   private updateBossPylons(dt: number): void {
-    const alivePylons = this.props.filter((pr) => pr.kind === 'boss_pylon' && pr.hp > 0);
-    if (alivePylons.length === 0) return;
-    for (const enemy of this.enemies) {
+    let alivePylons = 0;
+    for (let i = 0; i < this.props.length; i++) {
+      const pr = this.props[i];
+      if (pr.kind === 'boss_pylon' && pr.hp > 0) alivePylons++;
+    }
+    if (alivePylons === 0) return;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const enemy = this.enemies[i];
       if (!enemy.isBoss || enemy.state === 'dead' || enemy.hp <= 0) continue;
       if ((enemy.staggerBreakTimer ?? 0) > 0) continue;
       if (enemy.toughnessMax && enemy.toughness !== undefined && enemy.toughness < enemy.toughnessMax) {
-        enemy.toughness = Math.min(enemy.toughnessMax, enemy.toughness + alivePylons.length * 4 * dt);
+        enemy.toughness = Math.min(enemy.toughnessMax, enemy.toughness + alivePylons * 4 * dt);
       }
     }
   }
@@ -3356,15 +3317,19 @@ export class CombatWorld {
         proj.x < 0 ||
         proj.x > WORLD_ROOM_W
       ) {
-        const idx = this.projectiles.indexOf(proj);
-        if (idx >= 0) this.projectiles.splice(idx, 1);
+        this.projectiles.splice(i, 1);
         continue;
       }
 
-      const targets = proj.isPlayerOwned ? this.enemies : [this.player];
+      if (!this.playerOnlyTargetBuf) {
+        this.playerOnlyTargetBuf = [this.player];
+      } else {
+        this.playerOnlyTargetBuf[0] = this.player;
+      }
+      const targets = proj.isPlayerOwned ? this.enemies : this.playerOnlyTargetBuf;
       const owner = proj.isPlayerOwned
         ? this.player
-        : this.enemies.find((e) => e.id === proj.ownerId) ?? this.player;
+        : this.findEnemyById(proj.ownerId) ?? this.player;
 
       let remove = false;
       for (const target of targets) {
@@ -3500,7 +3465,7 @@ export class CombatWorld {
       z.timer -= dt;
       if (z.timer <= 0 && !z.triggered) {
         z.triggered = true;
-        const source = this.enemies.find((e) => e.id === z.sourceId);
+        const source = this.findEnemyById(z.sourceId);
         if (source && source.hp > 0 && source.state !== 'dead') {
           this.emitVfx({
             kind: z.color === '#b46bff' ? 'void_rift' : 'blood_nova',
@@ -3906,17 +3871,26 @@ export class CombatWorld {
     this.updatePairBossArrival();
 
     if (this.roomMode === 'boss' && !this.pairLordPending && !this.hasBossAlive()) {
-      const leftoverAdds = this.enemies.some((e) => !e.isBoss && e.state !== 'dead' && e.hp > 0);
+      let leftoverAdds = false;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (!e.isBoss && e.state !== 'dead' && e.hp > 0) {
+          leftoverAdds = true;
+          break;
+        }
+      }
       if (leftoverAdds) {
         this.sweepRemainingBossAdds(this.player.x, this.player.y);
       }
     }
 
-    const aliveEnemies = this.enemies.filter((e) => e.state !== 'dead' && e.hp > 0);
-    if (aliveEnemies.length > 0) return;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.state !== 'dead' && e.hp > 0) return;
+    }
 
     if (this.roomMode === 'hell_pillar') {
-      const pillar = this.props.find((p) => p.kind === 'abyss_pillar');
+      const pillar = this.findAbyssPillar();
       if (pillar && !pillar.activated) {
         return; // Wait for player to break the Abyss Pillar
       }
@@ -4077,8 +4051,9 @@ export class CombatWorld {
 
   private updateTransientVisuals(dt: number): void {
     // Particles (capped pool)
-    for (let i = 0; i < this.particles.length; i++) {
-      const pt = this.particles[i];
+    const particles = this.particles;
+    for (let i = 0; i < particles.length; i++) {
+      const pt = particles[i];
       if (!pt.active) continue;
       pt.life -= dt;
       if (pt.life <= 0) {
@@ -4091,34 +4066,55 @@ export class CombatWorld {
       pt.vz -= pt.gravity * dt;
     }
 
-    // VFX Events
-    for (let i = this.vfxEvents.length - 1; i >= 0; i--) {
-      const ev = this.vfxEvents[i];
+    // Single-pass order-preserving in-place compaction (avoids O(n^2) splice shifts)
+    const vfx = this.vfxEvents;
+    let w = 0;
+    for (let i = 0; i < vfx.length; i++) {
+      const ev = vfx[i];
       ev.age += dt;
-      if (ev.age >= ev.duration) this.vfxEvents.splice(i, 1);
+      if (ev.age < ev.duration) {
+        if (w !== i) vfx[w] = ev;
+        w++;
+      }
     }
+    vfx.length = w;
 
-    // Floor Decals
-    for (let i = this.decals.length - 1; i >= 0; i--) {
-      const d = this.decals[i];
+    const decals = this.decals;
+    w = 0;
+    for (let i = 0; i < decals.length; i++) {
+      const d = decals[i];
       d.age += dt;
-      if (d.age >= d.maxAge) this.decals.splice(i, 1);
+      if (d.age < d.maxAge) {
+        if (w !== i) decals[w] = d;
+        w++;
+      }
     }
+    decals.length = w;
 
-    // Floating Texts
-    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
-      const ft = this.floatingTexts[i];
+    const texts = this.floatingTexts;
+    w = 0;
+    for (let i = 0; i < texts.length; i++) {
+      const ft = texts[i];
       ft.age += dt;
       ft.z += ft.vy * dt;
-      if (ft.age >= ft.maxAge) this.floatingTexts.splice(i, 1);
+      if (ft.age < ft.maxAge) {
+        if (w !== i) texts[w] = ft;
+        w++;
+      }
     }
+    texts.length = w;
 
-    // Afterimages
-    for (let i = this.afterimages.length - 1; i >= 0; i--) {
-      const g = this.afterimages[i];
+    const ghosts = this.afterimages;
+    w = 0;
+    for (let i = 0; i < ghosts.length; i++) {
+      const g = ghosts[i];
       g.age += dt;
-      if (g.age >= g.maxAge) this.afterimages.splice(i, 1);
+      if (g.age < g.maxAge) {
+        if (w !== i) ghosts[w] = g;
+        w++;
+      }
     }
+    ghosts.length = w;
   }
 
   private updateActorSpriteKey(actor: Actor): void {
@@ -4164,91 +4160,213 @@ export class CombatWorld {
     }
   }
 
+  private syncAllActorsBuf(): Actor[] {
+    const buf = this.allActorsBuf;
+    buf.length = 0;
+    buf.push(this.player);
+    for (let i = 0; i < this.enemies.length; i++) {
+      buf.push(this.enemies[i]);
+    }
+    return buf;
+  }
+
+  private getAiContext(aggroMult: number, maxAttackTokens: number): AiContext {
+    if (!this.aiCtxCache) {
+      this.aiCtxCache = {
+        player: this.player,
+        enemies: this.enemies,
+        aggroMult,
+        maxAttackTokens,
+        rng: this.rng,
+        startEnemyMove: (enemy, moveId) => {
+          const m = getAnyMoveDef(moveId);
+          if (m) this.startActorMove(enemy, m);
+        },
+        spawnTelegraph: (zone) => {
+          this.telegraphs.push({
+            ...zone,
+            id: this.allocId(),
+            triggered: false,
+          });
+        },
+        spawnCoinDrop: (x, y, amount) => {
+          this.spawnLoot('gold', x, y, amount);
+        },
+        spawnAfterimage: (actor, tint) => {
+          this.emitAfterimage(actor, tint);
+        },
+        emitText: (x, y, z, text, color) => {
+          this.emitText(x, y, z, text, color, false);
+        },
+        emitVfx: (kind, x, y, radius, color) => {
+          this.emitVfx({
+            kind,
+            x,
+            y,
+            z: 24,
+            radius,
+            color,
+            duration: 0.45,
+          });
+        },
+        onBossPhaseChange: (boss, phase, bannerText) => {
+          const resolvedBanner =
+            boss.enemyId === 'boss_abyss_lord' && boss.bossVariant === 'projection'
+              ? phase === 2
+                ? BOSS_VARIANT_META.projection.phase2Banner
+                : phase === 3
+                  ? BOSS_VARIANT_META.projection.phase3Banner
+                  : bannerText
+              : bannerText;
+          this.announceWave(resolvedBanner, 2.3);
+          this.shakeTimer = Math.max(this.shakeTimer, 0.35);
+          const leftAnchor = clamp(boss.x - 280, ROOM_LEFT_PAD + 160, WORLD_ROOM_W - ROOM_RIGHT_PAD - 360);
+          const rightAnchor = clamp(boss.x + 280, ROOM_LEFT_PAD + 360, WORLD_ROOM_W - ROOM_RIGHT_PAD - 160);
+          if (boss.enemyId === 'boss_tau') {
+            if (phase === 2) {
+              this.spawnWaveEnemy('lugaru', leftAnchor, FLOOR_MIN_Y + 42);
+              this.spawnWaveEnemy('lugaru', rightAnchor, FLOOR_MAX_Y - 42);
+            } else if (phase === 3) {
+              this.spawnWaveEnemy('elite_lugaru', leftAnchor, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
+              this.spawnWaveEnemy('goblin_thrower', rightAnchor, FLOOR_MIN_Y + 40);
+              this.spawnWaveEnemy('goblin_thrower', rightAnchor, FLOOR_MAX_Y - 40);
+            }
+          } else if (boss.enemyId === 'boss_abyss_lord') {
+            if (phase === 2) {
+              this.spawnWaveEnemy('abyss_demon', leftAnchor, FLOOR_MIN_Y + 46);
+              this.spawnWaveEnemy('lugaru', rightAnchor, FLOOR_MAX_Y - 44);
+              if (this.act >= 2) {
+                const pylonX = clamp(
+                  boss.x + (boss.x > WORLD_ROOM_W * 0.5 ? -260 : 260),
+                  320,
+                  WORLD_ROOM_W - 320,
+                );
+                this.spawnProp('boss_pylon', pylonX, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
+                this.emitVfx({
+                  kind: 'void_rift',
+                  x: pylonX,
+                  y: (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5,
+                  z: 20,
+                  radius: 120,
+                  color: '#b46bff',
+                  duration: 0.6,
+                });
+                this.callbacks.onToast('虚空充能柱降临！击碎可重创领主韧性并打断强化！', 'epic');
+              }
+            } else if (phase === 3) {
+              this.spawnWaveEnemy('abyss_demon', leftAnchor, FLOOR_MIN_Y + 44);
+              this.spawnWaveEnemy('abyss_demon', rightAnchor, FLOOR_MAX_Y - 44);
+              if (this.act >= 2) {
+                const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
+                this.spawnProp('boss_pylon', 680, midY - 36);
+                this.spawnProp('boss_pylon', 1280, midY + 36);
+                this.callbacks.onToast('双生虚空充能柱现世！优先击碎瓦解领主霸体！', 'epic');
+              }
+            }
+          }
+        },
+      };
+    }
+    this.aiCtxCache.player = this.player;
+    this.aiCtxCache.enemies = this.enemies;
+    this.aiCtxCache.aggroMult = aggroMult;
+    this.aiCtxCache.maxAttackTokens = maxAttackTokens;
+    return this.aiCtxCache;
+  }
+
   private buildCombatContext(): CombatContext {
-    const cancelSourceTelegraphs = (victim: Actor) => {
-      for (let i = this.telegraphs.length - 1; i >= 0; i--) {
-        if (this.telegraphs[i].sourceId === victim.id && !this.telegraphs[i].triggered) {
-          this.telegraphs.splice(i, 1);
-        }
-      }
-    };
-    return {
-      actors: [this.player, ...this.enemies],
-      mods: this.mods,
-      aspectId: this.aspectId,
-      assistMode: this.assistMode,
-      feverCritBonus: getComboFeverBonus(this.comboRank).critRateBonus,
-      voidRifts: this.voidRifts,
-      projectiles: this.projectiles,
-      rng: this.rng,
-      emitVfx: (vfx) => this.emitVfx(vfx),
-      emitParticles: (x, y, z, color, count, speed, additive) =>
-        this.emitParticles(x, y, z, color, count, speed, additive),
-      emitDecal: (kind, x, y, radius, color) =>
-        this.emitDecal(kind, x, y, radius, color),
-      emitText: (x, y, z, text, color, isCrit) =>
-        this.emitText(x, y, z, text, color, isCrit),
-      playSfx: (name) => {
-        if (
-          name === 'hit_light' ||
-          name === 'hit_heavy' ||
-          name === 'hit_crit' ||
-          name === 'combo_finisher'
-        ) {
-          if (this.hitSfxCooldown > 0) return;
-          this.hitSfxCooldown = 0.045;
-        }
-        this.audio?.playSfx(name);
-      },
-      addShake: (dur) => {
-        this.shakeTimer = Math.max(this.shakeTimer, dur);
-      },
-      addCombo: (hits, styleGain) => {
-        this.comboCount += hits;
-        this.comboTimer = COMBO_DECAY_SEC;
-        this.maxCombo = Math.max(this.maxCombo, this.comboCount);
-        this.stylePoints += styleGain;
-        this.comboRank = computeComboRank(this.stylePoints);
-        this.highestRank = pickHigherComboRank(this.highestRank, this.comboRank);
-        const fever = getComboFeverBonus(this.comboRank);
-        if (fever.tier > this.lastFeverTier) {
-          this.lastFeverTier = fever.tier;
-          if (fever.tier >= 2) {
-            this.audio?.playSfx('combo_fever');
-            this.emitParticles(this.player.x, this.player.y, this.player.z + 60, fever.color, 16, 250, true);
-            this.emitText(
-              this.player.x,
-              this.player.y,
-              this.player.height + 36,
-              `🔥 ${fever.rank} · ${fever.label}!`,
-              fever.color,
-              true,
-            );
+    this.syncAllActorsBuf();
+    if (!this.combatCtxCache) {
+      const cancelSourceTelegraphs = (victim: Actor) => {
+        for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+          if (this.telegraphs[i].sourceId === victim.id && !this.telegraphs[i].triggered) {
+            this.telegraphs.splice(i, 1);
           }
         }
-      },
-      onActorKilled: (victim) => this.handleEnemyKilled(victim),
-      onStaggerBreak: (victim) => {
-        this.staggerBreaks += 1;
-        cancelSourceTelegraphs(victim);
-      },
-      onStaggerExecute: (victim) => {
-        this.executes += 1;
-        cancelSourceTelegraphs(victim);
-        this.triggerSlowmo(0.24);
-        // Refund 30% of every active skill cooldown & +20% awakening gauge!
-        for (const key of Object.keys(this.player.skillCooldowns)) {
-          const next = this.player.skillCooldowns[key] * 0.7;
-          if (next <= 0.05) delete this.player.skillCooldowns[key];
-          else this.player.skillCooldowns[key] = Number(next.toFixed(2));
-        }
-        this.player.awakeningCharge = clamp(this.player.awakeningCharge + 20, 0, 100);
-        this.spawnLoot('gold', victim.x - 16, victim.y, 26 + this.act * 10);
-        this.spawnLoot('crystals', victim.x + 16, victim.y, victim.isBoss ? 8 : 4);
-        this.callbacks.onHaptic?.([24, 30, 48]);
-      },
-      onChannelInterrupt: cancelSourceTelegraphs,
-    };
+      };
+      this.combatCtxCache = {
+        actors: this.allActorsBuf,
+        mods: this.mods,
+        aspectId: this.aspectId,
+        assistMode: this.assistMode,
+        feverCritBonus: getComboFeverBonus(this.comboRank).critRateBonus,
+        voidRifts: this.voidRifts,
+        projectiles: this.projectiles,
+        rng: this.rng,
+        emitVfx: (vfx) => this.emitVfx(vfx),
+        emitParticles: (x, y, z, color, count, speed, additive) =>
+          this.emitParticles(x, y, z, color, count, speed, additive),
+        emitDecal: (kind, x, y, radius, color) =>
+          this.emitDecal(kind, x, y, radius, color),
+        emitText: (x, y, z, text, color, isCrit) =>
+          this.emitText(x, y, z, text, color, isCrit),
+        playSfx: (name) => {
+          if (
+            name === 'hit_light' ||
+            name === 'hit_heavy' ||
+            name === 'hit_crit' ||
+            name === 'combo_finisher'
+          ) {
+            if (this.hitSfxCooldown > 0) return;
+            this.hitSfxCooldown = 0.045;
+          }
+          this.audio?.playSfx(name);
+        },
+        addShake: (dur) => {
+          this.shakeTimer = Math.max(this.shakeTimer, dur);
+        },
+        addCombo: (hits, styleGain) => {
+          this.comboCount += hits;
+          this.comboTimer = COMBO_DECAY_SEC;
+          this.maxCombo = Math.max(this.maxCombo, this.comboCount);
+          this.stylePoints += styleGain;
+          this.comboRank = computeComboRank(this.stylePoints);
+          this.highestRank = pickHigherComboRank(this.highestRank, this.comboRank);
+          const fever = getComboFeverBonus(this.comboRank);
+          if (fever.tier > this.lastFeverTier) {
+            this.lastFeverTier = fever.tier;
+            if (fever.tier >= 2) {
+              this.audio?.playSfx('combo_fever');
+              this.emitParticles(this.player.x, this.player.y, this.player.z + 60, fever.color, 16, 250, true);
+              this.emitText(
+                this.player.x,
+                this.player.y,
+                this.player.height + 36,
+                `🔥 ${fever.rank} · ${fever.label}!`,
+                fever.color,
+                true,
+              );
+            }
+          }
+        },
+        onActorKilled: (victim) => this.handleEnemyKilled(victim),
+        onStaggerBreak: (victim) => {
+          this.staggerBreaks += 1;
+          cancelSourceTelegraphs(victim);
+        },
+        onStaggerExecute: (victim) => {
+          this.executes += 1;
+          cancelSourceTelegraphs(victim);
+          this.triggerSlowmo(0.24);
+          // Refund 30% of every active skill cooldown & +20% awakening gauge!
+          for (const key of Object.keys(this.player.skillCooldowns)) {
+            const next = this.player.skillCooldowns[key] * 0.7;
+            if (next <= 0.05) delete this.player.skillCooldowns[key];
+            else this.player.skillCooldowns[key] = Math.round(next * 100) / 100;
+          }
+          this.player.awakeningCharge = clamp(this.player.awakeningCharge + 20, 0, 100);
+          this.spawnLoot('gold', victim.x - 16, victim.y, 26 + this.act * 10);
+          this.spawnLoot('crystals', victim.x + 16, victim.y, victim.isBoss ? 8 : 4);
+          this.callbacks.onHaptic?.([24, 30, 48]);
+        },
+        onChannelInterrupt: cancelSourceTelegraphs,
+      };
+    }
+    this.combatCtxCache.mods = this.mods;
+    this.combatCtxCache.aspectId = this.aspectId;
+    this.combatCtxCache.assistMode = this.assistMode;
+    this.combatCtxCache.feverCritBonus = getComboFeverBonus(this.comboRank).critRateBonus;
+    return this.combatCtxCache;
   }
 
   private emitVfx(vfx: Omit<VfxEvent, 'id' | 'age'>): void {
@@ -4378,11 +4496,16 @@ export class CombatWorld {
   }
 
   private hasBossAlive(): boolean {
-    return this.enemies.some((e) => e.isBoss && e.hp > 0 && e.state !== 'dead');
+    const list = this.enemies;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.isBoss && e.hp > 0 && e.state !== 'dead') return true;
+    }
+    return false;
   }
 
-  public getNavigationState(): CombatNavigationState {
-    const pillar = this.props.find((p) => p.kind === 'abyss_pillar') ?? null;
+  public getNavigationState(preResolvedPillar?: DestructibleProp | null): CombatNavigationState {
+    const pillar = preResolvedPillar !== undefined ? preResolvedPillar : this.findAbyssPillar();
     return computeCombatNavigation({
       enemies: this.enemies,
       pillar,
@@ -4398,16 +4521,56 @@ export class CombatWorld {
   }
 
   public getSnapshot(scene: SceneId = 'combat'): GameSnapshot {
-    const bossActor =
-      this.enemies.find((e) => e.isBoss && e.hp > 0 && e.state !== 'dead') ??
-      this.enemies.find((e) => e.isBoss) ??
-      null;
-    const pillar = this.props.find((p) => p.kind === 'abyss_pillar') ?? null;
+    let bossActor: Actor | null = null;
+    let fallbackBoss: Actor | null = null;
+    let enemiesAlive = 0;
+    const enemies = this.enemies;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      const alive = e.hp > 0 && e.state !== 'dead';
+      if (alive) enemiesAlive++;
+      if (e.isBoss) {
+        if (alive && !bossActor) bossActor = e;
+        else if (!fallbackBoss) fallbackBoss = e;
+      }
+    }
+    if (!bossActor) bossActor = fallbackBoss;
+
+    const pillar = this.findAbyssPillar();
 
     let particlesActive = 0;
-    for (let i = 0; i < this.particles.length; i++) {
-      if (this.particles[i].active) particlesActive++;
+    const particles = this.particles;
+    for (let i = 0; i < particles.length; i++) {
+      if (particles[i].active) particlesActive++;
     }
+
+    let urgentTelegraph = false;
+    const telegraphs = this.telegraphs;
+    const px = this.player.x;
+    const py = this.player.y;
+    for (let i = 0; i < telegraphs.length; i++) {
+      const z = telegraphs[i];
+      if (z.triggered || z.timer > 0.72) continue;
+      if (z.kind === 'circle') {
+        const dx = px - z.x;
+        const dy = (py - z.y) * 1.4;
+        const r = z.radius + 36;
+        if (dx * dx + dy * dy <= r * r) {
+          urgentTelegraph = true;
+          break;
+        }
+      } else if (
+        Math.abs(px - z.x) <= z.width * 0.5 + 32 &&
+        Math.abs(py - z.y) <= z.height * 0.5 + 24
+      ) {
+        urgentTelegraph = true;
+        break;
+      }
+    }
+
+    const classDef = getClassDef(this.classId);
+    const f = getComboFeverBonus(this.comboRank);
+    const awkMoveId = classDef.skills[4]?.moveId ?? '';
 
     return {
       scene,
@@ -4426,49 +4589,52 @@ export class CombatWorld {
       comboCount: this.comboCount,
       comboRank: this.comboRank,
       maxCombo: this.maxCombo,
-      stylePoints: Number(this.stylePoints.toFixed(1)),
-      runTime: Number(this.runTime.toFixed(2)),
-      simTime: Number(this.simTime.toFixed(2)),
+      stylePoints: Math.round(this.stylePoints * 10) / 10,
+      runTime: Math.round(this.runTime * 100) / 100,
+      simTime: Math.round(this.simTime * 100) / 100,
       waveIndex: this.waveIndex,
       totalWaves: this.totalWaves,
       waveBannerText: this.waveBannerText,
-      waveBannerTimer: Number(this.waveBannerTimer.toFixed(2)),
-      potions: { ...this.potions },
-      potionCooldown: Number(this.potionCooldown.toFixed(2)),
+      waveBannerTimer: Math.round(this.waveBannerTimer * 100) / 100,
+      potions: { hp: this.potions.hp, mp: this.potions.mp },
+      potionCooldown: Math.round(this.potionCooldown * 100) / 100,
       player: {
         id: this.player.id,
         classId: this.classId,
         name: this.player.name,
-        x: Number(this.player.x.toFixed(1)),
-        y: Number(this.player.y.toFixed(1)),
-        z: Number(this.player.z.toFixed(1)),
+        x: Math.round(this.player.x * 10) / 10,
+        y: Math.round(this.player.y * 10) / 10,
+        z: Math.round(this.player.z * 10) / 10,
         facing: this.player.facing,
         hp: this.player.hp,
         maxHp: this.player.maxHp,
         mp: Math.round(this.player.mp),
         maxMp: this.player.maxMp,
         atk: Math.round(this.player.atk * (1 + this.mods.atkPct)),
-        critRate: Number(
-          clamp(
-            this.player.critRate +
-              this.mods.critRateBonus +
-              getComboFeverBonus(this.comboRank).critRateBonus,
-            0,
-            0.95,
-          ).toFixed(3),
-        ),
+        critRate:
+          Math.round(
+            clamp(
+              this.player.critRate + this.mods.critRateBonus + f.critRateBonus,
+              0,
+              0.95,
+            ) * 1000,
+          ) / 1000,
         state: this.player.state,
         spriteKey: this.player.spriteKey,
         walkPhase: this.player.walkPhase,
-        awakeningCharge: Number(this.player.awakeningCharge.toFixed(1)),
+        awakeningCharge: Math.round(this.player.awakeningCharge * 10) / 10,
         weaponEnhanceLevel: this.player.weaponEnhanceLevel,
         comboStep: this.player.comboStep,
-        comboMax: getClassDef(this.classId).comboMoves.length,
+        comboMax: classDef.comboMoves.length,
         airComboCount: this.airComboCount,
-        dodgeCooldown: Number((this.player.dodgeCooldown ?? 0).toFixed(2)),
-        perfectDodgeBuffTimer: Number((this.player.perfectDodgeBuffTimer ?? 0).toFixed(2)),
+        dodgeCooldown: Math.round((this.player.dodgeCooldown ?? 0) * 100) / 100,
+        perfectDodgeBuffTimer: Math.round((this.player.perfectDodgeBuffTimer ?? 0) * 100) / 100,
         skillCooldowns: { ...this.player.skillCooldowns },
-        activeSets: { ...this.mods.activeSets },
+        activeSets: {
+          mazhan: this.mods.activeSets.mazhan,
+          youhun: this.mods.activeSets.youhun,
+          tianyu: this.mods.activeSets.tianyu,
+        },
       },
       boss: bossActor
         ? {
@@ -4482,7 +4648,7 @@ export class CombatWorld {
             portrait: getEnemyDef(bossActor.enemyId ?? 'boss_tau').portrait,
             toughness: Math.round(bossActor.toughness ?? 0),
             toughnessMax: Math.round(bossActor.toughnessMax ?? 0),
-            staggerBreakTimer: Number((bossActor.staggerBreakTimer ?? 0).toFixed(2)),
+            staggerBreakTimer: Math.round((bossActor.staggerBreakTimer ?? 0) * 100) / 100,
           }
         : null,
       pillar: pillar
@@ -4493,10 +4659,15 @@ export class CombatWorld {
             cleared: Boolean(pillar.cleared),
           }
         : null,
-      enemiesAlive: this.enemies.filter((e) => e.hp > 0 && e.state !== 'dead').length,
-      boonIds: [...this.boonIds],
-      duoIds: [...this.duoIds],
-      elementCounts: { ...this.elementCounts },
+      enemiesAlive,
+      boonIds: this.boonIds.slice(),
+      duoIds: this.duoIds.slice(),
+      elementCounts: {
+        blood: this.elementCounts.blood,
+        thunder: this.elementCounts.thunder,
+        frost: this.elementCounts.frost,
+        void: this.elementCounts.void,
+      },
       counts: {
         particlesActive,
         decals: this.decals.length,
@@ -4512,28 +4683,19 @@ export class CombatWorld {
       },
       coachHint: computeCombatHint({
         touchLayout: this.touchLayout,
-        urgentTelegraph: this.telegraphs.some((z) => {
-          if (z.triggered || z.timer > 0.72) return false;
-          if (z.kind === 'circle') {
-            return Math.hypot(this.player.x - z.x, (this.player.y - z.y) * 1.4) <= z.radius + 36;
-          }
-          return (
-            Math.abs(this.player.x - z.x) <= z.width * 0.5 + 32 &&
-            Math.abs(this.player.y - z.y) <= z.height * 0.5 + 24
-          );
-        }),
+        urgentTelegraph,
         hpRatio: this.player.hp / Math.max(1, this.player.maxHp),
         potionsHp: this.potions.hp,
         potionCooldown: this.potionCooldown,
         awakeningCharge: this.player.awakeningCharge,
-        awakeningOnCd: (this.player.skillCooldowns[getClassDef(this.classId).skills[4]?.moveId ?? ''] ?? 0) > 0,
+        awakeningOnCd: (this.player.skillCooldowns[awkMoveId] ?? 0) > 0,
         roomMode: this.roomMode,
         pillarAlive: Boolean(pillar && pillar.hp > 0),
         pillarActivated: Boolean(pillar?.activated),
         bossPhase: bossActor?.bossPhase ?? 1,
         waveBannerTimer: this.waveBannerTimer,
       }),
-      navigation: this.getNavigationState(),
+      navigation: this.getNavigationState(pillar),
       roomTrial: this.roomTrialState
         ? {
             label: this.roomTrialState.label,
@@ -4551,24 +4713,21 @@ export class CombatWorld {
         : null,
       aspectId: this.aspectId,
       roomTheme: this.roomTheme,
-      fever: (() => {
-        const f = getComboFeverBonus(this.comboRank);
-        return {
-          tier: f.tier,
-          label: f.label,
-          shortLabel: f.shortLabel,
-          color: f.color,
-          atkSpeedPct: f.atkSpeedPct,
-          critRateBonus: f.critRateBonus,
-          rewardMult: f.rewardMult,
-        };
-      })(),
+      fever: {
+        tier: f.tier,
+        label: f.label,
+        shortLabel: f.shortLabel,
+        color: f.color,
+        atkSpeedPct: f.atkSpeedPct,
+        critRateBonus: f.critRateBonus,
+        rewardMult: f.rewardMult,
+      },
       multiKill:
         this.multiKillBannerTimer > 0 && this.multiKillBannerLabel
           ? {
               count: this.multiKillCount,
               label: this.multiKillBannerLabel,
-              timer: Number(this.multiKillBannerTimer.toFixed(2)),
+              timer: Math.round(this.multiKillBannerTimer * 100) / 100,
             }
           : null,
     };

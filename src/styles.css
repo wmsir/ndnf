@@ -5244,3 +5244,20 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
   font-size: 9.5px;
   letter-spacing: -0.01em;
 }
+
+/* Optional lightweight Performance Overlay badge (Settings -> Feel & Assist -> showPerfHud) */
+.hud-perf-badge {
+  align-self: flex-end;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(10, 9, 18, 0.78);
+  border: 1px solid rgba(94, 230, 184, 0.42);
+  color: #9bf7d2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  white-space: nowrap;
+}

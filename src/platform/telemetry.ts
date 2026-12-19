@@ -1,8 +1,12 @@
 /**
  * Commercial studio funnel & gameplay KPI telemetry (privacy-first, offline-first).
  *
- * - Stores a bounded ring buffer (max 250 events) + lifetime aggregate counters under
- *   `TELEMETRY_STORAGE_KEY` in local storage (zero PII, zero outbound network traffic by default).
+ * - Maintains a synchronous in-memory ring buffer (max 250 events) + lifetime aggregate counters
+ *   so `getTelemetrySummary()`, `getTelemetryEvents()`, and `exportTelemetryJson()` are always
+ *   immediately up-to-date in O(1) with zero per-event `JSON.parse` overhead.
+ * - Debounces `localStorage.setItem` / mirrored storage writes (`1.5s` default + immediate flush
+ *   on `pagehide` / `visibilitychange` + explicit `flushTelemetry()`) to eliminate main-thread
+ *   serialization and disk I/O stalls during combat transitions.
  * - Optional beacon transport activates ONLY when `VITE_TELEMETRY_ENDPOINT` (or `configure()`)
  *   supplies an explicit safe HTTPS / localhost endpoint.
  */
@@ -12,6 +16,7 @@ import { APP_VERSION, SAVE_STORAGE_KEY } from '../data/constants.ts';
 
 export const TELEMETRY_STORAGE_KEY = `${SAVE_STORAGE_KEY}:telemetry`;
 export const TELEMETRY_MAX_EVENTS = 250;
+export const TELEMETRY_FLUSH_DEBOUNCE_MS = 1500;
 
 export type TelemetryEventName =
   | 'session_start'
@@ -136,6 +141,8 @@ export interface TelemetryConfigureOptions {
   endpoint?: string | null;
   transport?: TelemetryTransport | null;
   now?: () => number;
+  /** Persistence debounce window in ms (default 1500ms; 0 flushes synchronously). */
+  debounceMs?: number;
 }
 
 const VALID_CLASSES = new Set<ClassId>(['berserker', 'blademaster', 'elementalist', 'warden']);
@@ -198,8 +205,44 @@ let customStorage: StorageLike | null | undefined = undefined;
 let configuredEndpoint: string | null | undefined = undefined;
 let customTransport: TelemetryTransport | null = null;
 let clockFn: () => number = () => Date.now();
+let flushDebounceMs = TELEMETRY_FLUSH_DEBOUNCE_MS;
 let eventSeq = 0;
 const sessionId = makeSessionId();
+
+// Authoritative in-memory cache + debounce state (eliminates hot-path JSON parse/stringify I/O).
+let cachedStore: TelemetryStoreData | null = null;
+let cachedStorage: StorageLike | null | undefined = undefined;
+let isDirty = false;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let lifecycleHooksInstalled = false;
+
+function cancelScheduledFlush(): void {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+}
+
+function installLifecycleFlushHooks(): void {
+  if (lifecycleHooksInstalled) return;
+  lifecycleHooksInstalled = true;
+  try {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', () => {
+        flushTelemetry();
+      });
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+          flushTelemetry();
+        }
+      });
+    }
+  } catch {
+    /* headless / non-browser */
+  }
+}
 
 function resolveStorage(override?: StorageLike | null): StorageLike | null {
   if (override !== undefined) return override;
@@ -364,31 +407,64 @@ function normalizeStore(raw: unknown): TelemetryStoreData {
   };
 }
 
-let inMemoryFallback: TelemetryStoreData = createEmptyStore();
-
-function readStore(storage?: StorageLike | null): TelemetryStoreData {
-  const store = resolveStorage(storage);
-  if (!store) return inMemoryFallback;
+function persistSnapshotTo(store: StorageLike | null, data: TelemetryStoreData): boolean {
+  if (!store) return false;
   try {
-    const raw = store.getItem(TELEMETRY_STORAGE_KEY);
-    if (!raw) return createEmptyStore();
-    return normalizeStore(JSON.parse(raw) as unknown);
+    store.setItem(TELEMETRY_STORAGE_KEY, JSON.stringify(data));
+    return true;
   } catch {
-    return createEmptyStore();
+    /* ignore storage quota / private mode errors */
+    return false;
   }
 }
 
-function writeStore(data: TelemetryStoreData, storage?: StorageLike | null): void {
+function readStore(storage?: StorageLike | null): TelemetryStoreData {
   const store = resolveStorage(storage);
+  if (cachedStore !== null && cachedStorage === store) {
+    return cachedStore;
+  }
+  // Flush any pending dirty writes to the previous backend before switching cache target.
+  if (isDirty && cachedStore && cachedStorage) {
+    cancelScheduledFlush();
+    persistSnapshotTo(cachedStorage, cachedStore);
+    isDirty = false;
+  }
+  let loaded: TelemetryStoreData;
   if (!store) {
-    inMemoryFallback = data;
+    loaded = createEmptyStore();
+  } else {
+    try {
+      const raw = store.getItem(TELEMETRY_STORAGE_KEY);
+      loaded = raw ? normalizeStore(JSON.parse(raw) as unknown) : createEmptyStore();
+    } catch {
+      loaded = createEmptyStore();
+    }
+  }
+  cachedStore = loaded;
+  cachedStorage = store;
+  isDirty = false;
+  return loaded;
+}
+
+function scheduleDebouncedFlush(store: StorageLike | null): void {
+  if (!store) {
+    isDirty = false;
     return;
   }
-  try {
-    store.setItem(TELEMETRY_STORAGE_KEY, JSON.stringify(data));
-  } catch {
-    inMemoryFallback = data;
+  installLifecycleFlushHooks();
+  if (flushDebounceMs <= 0) {
+    flushTelemetry(store);
+    return;
   }
+  cancelScheduledFlush();
+  const handle = setTimeout(() => {
+    flushTimer = null;
+    flushTelemetry(store);
+  }, flushDebounceMs);
+  // Prevent dangling timers from holding Node test runners open on process exit.
+  const unref = (handle as unknown as { unref?: () => void }).unref;
+  if (typeof unref === 'function') unref.call(handle);
+  flushTimer = handle;
 }
 
 function sendBeaconDefault(endpoint: string, ev: TelemetryEvent): void {
@@ -426,19 +502,49 @@ function pickFavoriteClass(counts: Record<string, number>): ClassId | null {
   return best;
 }
 
-/** Configures storage, optional endpoint, custom transport, or clock (useful for integration & tests). */
+/**
+ * Immediately persists any buffered telemetry mutations to storage (cancelling any pending debounce
+ * timer). Returns `true` when dirty data was written, `false` when already clean or no storage.
+ */
+export function flushTelemetry(storage?: StorageLike | null): boolean {
+  cancelScheduledFlush();
+  if (!isDirty || !cachedStore) return false;
+  const target = storage !== undefined ? storage : (cachedStorage ?? resolveStorage());
+  if (!target) {
+    isDirty = false;
+    return false;
+  }
+  const wrote = persistSnapshotTo(target, cachedStore);
+  isDirty = false;
+  return wrote;
+}
+
+/** Configures storage, optional endpoint, custom transport, debounce window, or clock. */
 export function configureTelemetry(opts: TelemetryConfigureOptions): void {
-  if ('storage' in opts) customStorage = opts.storage;
+  if ('storage' in opts) {
+    cancelScheduledFlush();
+    customStorage = opts.storage;
+    cachedStore = null;
+    cachedStorage = undefined;
+    isDirty = false;
+  }
   if ('endpoint' in opts) configuredEndpoint = opts.endpoint;
   if ('transport' in opts) customTransport = opts.transport ?? null;
   if (opts.now) clockFn = opts.now;
+  if (typeof opts.debounceMs === 'number' && Number.isFinite(opts.debounceMs)) {
+    flushDebounceMs = Math.max(0, opts.debounceMs);
+  }
 }
 
 export function setTelemetryStorage(storage: StorageLike | null): void {
+  cancelScheduledFlush();
   customStorage = storage;
+  cachedStore = null;
+  cachedStorage = undefined;
+  isDirty = false;
 }
 
-/** Records a typed commercial funnel event into the bounded local ring buffer (and optional beacon). */
+/** Records a typed commercial funnel event into the in-memory ring buffer (debounced disk write). */
 export function trackTelemetry(
   event: TelemetryEventName,
   payload?: TelemetryEventPayload,
@@ -462,7 +568,8 @@ export function trackTelemetry(
   if (data.events.length > TELEMETRY_MAX_EVENTS) {
     data.events = data.events.slice(data.events.length - TELEMETRY_MAX_EVENTS);
   }
-  writeStore(data, storage);
+  isDirty = true;
+  scheduleDebouncedFlush(cachedStorage ?? resolveStorage(storage));
 
   const endpoint = resolveEndpoint();
   if (endpoint) {
@@ -538,20 +645,24 @@ export function exportTelemetryJson(storage?: StorageLike | null): string {
 }
 
 export function clearTelemetry(storage?: StorageLike | null): void {
-  inMemoryFallback = createEmptyStore();
+  cancelScheduledFlush();
   const store = resolveStorage(storage);
+  cachedStore = createEmptyStore();
+  cachedStorage = store;
+  isDirty = false;
   if (!store) return;
   try {
     if (store.removeItem) store.removeItem(TELEMETRY_STORAGE_KEY);
-    else store.setItem(TELEMETRY_STORAGE_KEY, JSON.stringify(createEmptyStore()));
+    else store.setItem(TELEMETRY_STORAGE_KEY, JSON.stringify(cachedStore));
   } catch {
     /* ignore */
   }
 }
 
-/** Ergonomic facade object for call sites (`telemetry.track(...)`, `telemetry.getSummary()`). */
+/** Ergonomic facade object for call sites (`telemetry.track(...)`, `telemetry.flush()`). */
 export const telemetry = {
   track: trackTelemetry,
+  flush: flushTelemetry,
   getEvents: getTelemetryEvents,
   getSummary: getTelemetrySummary,
   exportJson: exportTelemetryJson,

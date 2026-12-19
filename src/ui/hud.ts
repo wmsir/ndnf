@@ -64,16 +64,169 @@ export interface CombatHudHandlers {
   onSkipTutorial?: () => void;
 }
 
+interface CachedSkillSlot {
+  key: '1' | '2' | '3' | '4' | '5';
+  moveId: string;
+  mp: number;
+  isAwk: boolean;
+  btn: HTMLButtonElement | null;
+  keyTag: HTMLElement | null;
+  overlay: HTMLElement | null;
+  costEl: HTMLElement | null;
+  lastOnCd: boolean;
+  lastLowMp: boolean;
+  lastAwkReady: boolean;
+  lastAwkPct: string;
+  lastCostText: string;
+  lastCdVisible: boolean;
+  lastCdText: string;
+}
+
+interface CachedBossDom {
+  card: HTMLElement;
+  nameText: HTMLElement;
+  phaseBadge: HTMLElement;
+  hpText: HTMLElement;
+  hpUnder: HTMLElement;
+  hpTop: HTMLElement;
+  toughTrack: HTMLElement | null;
+  toughFill: HTMLElement | null;
+  toughLabel: HTMLElement | null;
+  lastBroken: boolean;
+  lastPhase: number;
+  lastHpText: string;
+  lastTopColor: string;
+  lastUnderColor: string;
+  lastTopPct: string;
+  lastToughPct: string;
+  lastToughLabel: string;
+  lastToughBroken: boolean;
+}
+
+interface CachedPillarDom {
+  titleEl: HTMLElement;
+  hpText: HTMLElement;
+  fillEl: HTMLElement;
+  lastActivated: boolean;
+  lastHpText: string;
+  lastPct: string;
+}
+
 export class CombatHudView {
   private root: HTMLElement;
   private classDef: ClassDef;
   private handlers: CombatHudHandlers;
   private cutInMoveName = '';
-  private lastSkillHtmlSig = '';
   private lastBondSig = '';
   private lastObjSig = '';
   private tutorialActive = false;
   private isDemo = false;
+
+  // Cached static DOM references (populated once in renderShell -> ZERO querySelector in update)
+  private elHpFill: HTMLElement | null = null;
+  private elMpFill: HTMLElement | null = null;
+  private elHpText: HTMLElement | null = null;
+  private elMpText: HTMLElement | null = null;
+  private elMHpFill: HTMLElement | null = null;
+  private elMMpFill: HTMLElement | null = null;
+  private elMHpText: HTMLElement | null = null;
+  private elMMpText: HTMLElement | null = null;
+  private elEnhBadge: HTMLElement | null = null;
+  private elAtkLine: HTMLElement | null = null;
+  private elAwkFill: HTMLElement | null = null;
+  private elDodgeChip: HTMLElement | null = null;
+  private elPdodgeChip: HTMLElement | null = null;
+  private elRoomBadge: HTMLElement | null = null;
+  private elWaveBadge: HTMLElement | null = null;
+  private elEnemyBadge: HTMLElement | null = null;
+  private elWaveBanner: HTMLElement | null = null;
+  private elObjPill: HTMLElement | null = null;
+  private elGoBanner: HTMLElement | null = null;
+  private elGoTitle: HTMLElement | null = null;
+  private elGoSub: HTMLElement | null = null;
+  private elCoachPill: HTMLElement | null = null;
+  private elChallenge: HTMLElement | null = null;
+  private elTutorialBox: HTMLElement | null = null;
+  private elTutorialStep: HTMLElement | null = null;
+  private elTutorialText: HTMLElement | null = null;
+  private elPotHpBtn: HTMLElement | null = null;
+  private elPotHpKey: HTMLElement | null = null;
+  private elPotMpKey: HTMLElement | null = null;
+  private elPotHpCnt: HTMLElement | null = null;
+  private elPotMpCnt: HTMLElement | null = null;
+  private elKbHint: HTMLElement | null = null;
+  private elMultBadge: HTMLElement | null = null;
+  private elAudioBtn: HTMLButtonElement | null = null;
+  private elPauseBtn: HTMLButtonElement | null = null;
+  private elFsBtn: HTMLButtonElement | null = null;
+  private elComboBox: HTMLElement | null = null;
+  private elRankLetter: HTMLElement | null = null;
+  private elComboCount: HTMLElement | null = null;
+  private elFeverPill: HTMLElement | null = null;
+  private elMkPill: HTMLElement | null = null;
+  private elBossWrap: HTMLElement | null = null;
+  private elBondWrap: HTMLElement | null = null;
+  private elMobileBondWrap: HTMLElement | null = null;
+  private elCutin: HTMLElement | null = null;
+  private elCutinTitle: HTMLElement | null = null;
+  private elPerfBadge: HTMLElement | null = null;
+  private skillSlots: CachedSkillSlot[] = [];
+
+  // Persistent Boss/Pillar DOM skeleton cache (never rebuilds innerHTML per frame!)
+  private bossMountKey = '';
+  private bossDom: CachedBossDom | null = null;
+  private pillarDom: CachedPillarDom | null = null;
+
+  // Last-written dirty-check values (prevents redundant DOM attribute/style/text mutations)
+  private lastHpPct = '';
+  private lastMpPct = '';
+  private lastHpInt = -1;
+  private lastMpInt = -1;
+  private lastEnh = -1;
+  private lastAtkLine = '';
+  private lastAwkPct = '';
+  private lastDodgeOnCd: boolean | null = null;
+  private lastDodgeText = '';
+  private lastPdVisible: boolean | null = null;
+  private lastPdText = '';
+  private lastRoomBadge = '';
+  private lastWaveBadge = '';
+  private lastEnemyBadge = '';
+  private lastWaveBannerVisible = false;
+  private lastWaveBannerText = '';
+  private lastObjVisible = false;
+  private lastObjHasBoss = false;
+  private lastObjCleared = false;
+  private lastGoVisible = false;
+  private lastGoDirLeft = false;
+  private lastGoClear = false;
+  private lastGoTitle = '';
+  private lastGoSub = '';
+  private lastCoachClass = 'hud-coach-pill ui-hidden';
+  private lastCoachText = '';
+  private lastPotHpPulse = false;
+  private lastMultText = '';
+  private lastAudioMode = '';
+  private lastAudioText = '';
+  private lastPauseText = '';
+  private lastFsText = '';
+  private lastRank = '';
+  private lastComboCount = -1;
+  private lastComboLocale = '';
+  private lastFeverTier = -1;
+  private lastFeverVisible = false;
+  private lastFeverText = '';
+  private lastFeverColor = '';
+  private lastMkVisible = false;
+  private lastMkText = '';
+  private lastPotHp = -1;
+  private lastPotMp = -1;
+  private lastCutinVisible = false;
+  private lastCutinTitle = '';
+  private lastChallengeVisible = false;
+  private lastChallengeText = '';
+  private lastPerfVisible = false;
+  private lastPerfText = '';
 
   constructor(
     root: HTMLElement,
@@ -90,12 +243,32 @@ export class CombatHudView {
 
   setClassDef(classDef: ClassDef): void {
     this.classDef = classDef;
-    this.lastSkillHtmlSig = '';
     this.renderShell();
   }
 
   triggerCutIn(moveName: string): void {
     this.cutInMoveName = moveName;
+  }
+
+  /** Optional performance HUD badge (`FPS · ms · quality · particles`); null hides it. */
+  setPerfHud(text: string | null): void {
+    const el = this.elPerfBadge;
+    if (!el) return;
+    if (!text) {
+      if (this.lastPerfVisible) {
+        this.lastPerfVisible = false;
+        el.classList.add('ui-hidden');
+      }
+      return;
+    }
+    if (!this.lastPerfVisible) {
+      this.lastPerfVisible = true;
+      el.classList.remove('ui-hidden');
+    }
+    if (text !== this.lastPerfText) {
+      this.lastPerfText = text;
+      el.textContent = text;
+    }
   }
 
   /** Dynamically updates displayed keybind/gamepad hints without rebuilding the HUD DOM. */
@@ -106,23 +279,78 @@ export class CombatHudView {
     kbHint?: string;
   }): void {
     if (opts.skillKeys) {
-      opts.skillKeys.forEach((label, idx) => {
-        const tag = this.root.querySelector<HTMLElement>(`[data-skill-key-label="${idx + 1}"]`);
+      for (let i = 0; i < opts.skillKeys.length; i++) {
+        const tag = this.skillSlots[i]?.keyTag;
+        const label = opts.skillKeys[i];
         if (tag && tag.textContent !== label) tag.textContent = label;
-      });
+      }
     }
-    if (opts.potHpKey) {
-      const el = this.root.querySelector<HTMLElement>('#hud-pot-hp-key');
-      if (el && el.textContent !== opts.potHpKey) el.textContent = opts.potHpKey;
+    if (opts.potHpKey && this.elPotHpKey && this.elPotHpKey.textContent !== opts.potHpKey) {
+      this.elPotHpKey.textContent = opts.potHpKey;
     }
-    if (opts.potMpKey) {
-      const el = this.root.querySelector<HTMLElement>('#hud-pot-mp-key');
-      if (el && el.textContent !== opts.potMpKey) el.textContent = opts.potMpKey;
+    if (opts.potMpKey && this.elPotMpKey && this.elPotMpKey.textContent !== opts.potMpKey) {
+      this.elPotMpKey.textContent = opts.potMpKey;
     }
-    if (opts.kbHint) {
-      const el = this.root.querySelector<HTMLElement>('#hud-kb-hint');
-      if (el && el.textContent !== opts.kbHint) el.textContent = opts.kbHint;
+    if (opts.kbHint && this.elKbHint && this.elKbHint.textContent !== opts.kbHint) {
+      this.elKbHint.textContent = opts.kbHint;
     }
+  }
+
+  private resetDirtyCaches(): void {
+    this.lastObjSig = '';
+    this.lastBondSig = '';
+    this.bossMountKey = '';
+    this.bossDom = null;
+    this.pillarDom = null;
+    this.lastHpPct = '';
+    this.lastMpPct = '';
+    this.lastHpInt = -1;
+    this.lastMpInt = -1;
+    this.lastEnh = -1;
+    this.lastAtkLine = '';
+    this.lastAwkPct = '';
+    this.lastDodgeOnCd = null;
+    this.lastDodgeText = '';
+    this.lastPdVisible = null;
+    this.lastPdText = '';
+    this.lastRoomBadge = '';
+    this.lastWaveBadge = '';
+    this.lastEnemyBadge = '';
+    this.lastWaveBannerVisible = false;
+    this.lastWaveBannerText = '';
+    this.lastObjVisible = false;
+    this.lastObjHasBoss = false;
+    this.lastObjCleared = false;
+    this.lastGoVisible = false;
+    this.lastGoDirLeft = false;
+    this.lastGoClear = false;
+    this.lastGoTitle = '';
+    this.lastGoSub = '';
+    this.lastCoachClass = 'hud-coach-pill ui-hidden';
+    this.lastCoachText = '';
+    this.lastPotHpPulse = false;
+    this.lastMultText = '';
+    this.lastAudioMode = '';
+    this.lastAudioText = '';
+    this.lastPauseText = '';
+    this.lastFsText = '';
+    this.lastRank = '';
+    this.lastComboCount = -1;
+    this.lastComboLocale = '';
+    this.lastFeverTier = -1;
+    this.lastFeverVisible = false;
+    this.lastFeverText = '';
+    this.lastFeverColor = '';
+    this.lastMkVisible = false;
+    this.lastMkText = '';
+    this.lastPotHp = -1;
+    this.lastPotMp = -1;
+    this.lastCutinVisible = false;
+    this.lastCutinTitle = '';
+    this.lastChallengeVisible = false;
+    this.lastChallengeText = '';
+    this.lastPerfVisible = false;
+    this.lastPerfText = '';
   }
 
   private renderShell(): void {
@@ -149,8 +377,7 @@ export class CombatHudView {
       })
       .join('');
 
-    this.lastObjSig = '';
-    this.lastBondSig = '';
+    this.resetDirtyCaches();
 
     this.root.innerHTML = `
       <div class="combat-hud" id="combat-hud-root">
@@ -217,6 +444,7 @@ export class CombatHudView {
                 <div id="hud-combo-count" style="font-size:12px;font-weight:800;color:#ffe8b8">${esc(t('hud.combo', { count: 0 }))}</div>
                 <div class="hud-fever-pill ui-hidden" id="hud-fever-pill"></div>
               </div>
+              <div class="hud-perf-badge ui-hidden" id="hud-perf-badge" aria-live="off"></div>
             </div>
           </div>
 
@@ -274,128 +502,307 @@ export class CombatHudView {
       </div>
     `;
 
-    this.root.querySelectorAll<HTMLButtonElement>('[data-skill-key]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const key = btn.dataset.skillKey as '1' | '2' | '3' | '4' | '5';
-        if (key) this.handlers.onSkillClick(key);
-      });
+    // Cache every single HUD element ref ONCE so update() performs ZERO querySelector calls
+    const q = <T extends HTMLElement>(sel: string): T | null => this.root.querySelector<T>(sel);
+    this.elHpFill = q('#hud-hp-fill');
+    this.elMpFill = q('#hud-mp-fill');
+    this.elHpText = q('#hud-hp-text');
+    this.elMpText = q('#hud-mp-text');
+    this.elMHpFill = q('#hud-m-hp-fill');
+    this.elMMpFill = q('#hud-m-mp-fill');
+    this.elMHpText = q('#hud-m-hp-text');
+    this.elMMpText = q('#hud-m-mp-text');
+    this.elEnhBadge = q('#hud-enhance-badge');
+    this.elAtkLine = q('#hud-atk-line');
+    this.elAwkFill = q('#hud-awakening-fill');
+    this.elDodgeChip = q('#hud-dodge-chip');
+    this.elPdodgeChip = q('#hud-pdodge-chip');
+    this.elRoomBadge = q('#hud-room-badge');
+    this.elWaveBadge = q('#hud-wave-badge');
+    this.elEnemyBadge = q('#hud-enemy-badge');
+    this.elWaveBanner = q('#hud-wave-banner');
+    this.elObjPill = q('#hud-objective-pill');
+    this.elGoBanner = q('#hud-go-banner');
+    this.elGoTitle = q('#hud-go-title');
+    this.elGoSub = q('#hud-go-sub');
+    this.elCoachPill = q('#hud-coach-pill');
+    this.elChallenge = q('#hud-challenge');
+    this.elTutorialBox = q('#hud-tutorial');
+    this.elTutorialStep = q('#hud-tutorial-step');
+    this.elTutorialText = q('#hud-tutorial-text');
+    this.elPotHpBtn = q('#hud-pot-hp');
+    this.elPotHpKey = q('#hud-pot-hp-key');
+    this.elPotMpKey = q('#hud-pot-mp-key');
+    this.elPotHpCnt = q('#hud-pot-hp-cnt');
+    this.elPotMpCnt = q('#hud-pot-mp-cnt');
+    this.elKbHint = q('#hud-kb-hint');
+    this.elMultBadge = q('#hud-mult-badge');
+    this.elAudioBtn = q<HTMLButtonElement>('#hud-audio-btn');
+    this.elPauseBtn = q<HTMLButtonElement>('#hud-pause-btn');
+    this.elFsBtn = q<HTMLButtonElement>('#hud-fullscreen-btn');
+    this.elComboBox = q('#hud-combo-box');
+    this.elRankLetter = q('#hud-rank-letter');
+    this.elComboCount = q('#hud-combo-count');
+    this.elFeverPill = q('#hud-fever-pill');
+    this.elMkPill = q('#hud-multikill-pill');
+    this.elBossWrap = q('#hud-boss-wrap');
+    this.elBondWrap = q('#hud-bond-wrap');
+    this.elMobileBondWrap = q('#hud-bond-mobile');
+    this.elCutin = q('#hud-cutin');
+    this.elCutinTitle = q('#hud-cutin-title');
+    this.elPerfBadge = q('#hud-perf-badge');
+
+    this.skillSlots = this.classDef.skills.map((sk) => {
+      const btn = q<HTMLButtonElement>(`[data-skill-key="${sk.key}"]`);
+      const isAwk = Boolean(sk.requiresAwakening) || sk.key === '5';
+      return {
+        key: sk.key,
+        moveId: sk.moveId,
+        mp: sk.mp,
+        isAwk,
+        btn,
+        keyTag: q(`[data-skill-key-label="${sk.key}"]`),
+        overlay: q(`[data-cd-overlay="${sk.key}"]`),
+        costEl: q(`[data-skill-cost="${sk.key}"]`),
+        lastOnCd: false,
+        lastLowMp: false,
+        lastAwkReady: false,
+        lastAwkPct: '',
+        lastCostText: isAwk ? '0%' : `${sk.mp}MP`,
+        lastCdVisible: false,
+        lastCdText: '',
+      };
     });
-    this.root.querySelector('#hud-pot-hp')?.addEventListener('click', () => {
+
+    for (const slot of this.skillSlots) {
+      slot.btn?.addEventListener('click', () => {
+        this.handlers.onSkillClick(slot.key);
+      });
+    }
+    this.elPotHpBtn?.addEventListener('click', () => {
       this.handlers.onUsePotion('hp');
     });
-    this.root.querySelector('#hud-pot-mp')?.addEventListener('click', () => {
+    q('#hud-pot-mp')?.addEventListener('click', () => {
       this.handlers.onUsePotion('mp');
     });
-    this.root.querySelector('#hud-audio-btn')?.addEventListener('click', () => {
+    this.elAudioBtn?.addEventListener('click', () => {
       this.handlers.onToggleAudio();
     });
-    this.root.querySelector('#hud-pause-btn')?.addEventListener('click', () => {
+    this.elPauseBtn?.addEventListener('click', () => {
       this.handlers.onPause();
     });
-    this.root.querySelector('#hud-fullscreen-btn')?.addEventListener('click', () => {
+    this.elFsBtn?.addEventListener('click', () => {
       this.handlers.onToggleFullscreen?.();
     });
-    this.root.querySelector('#hud-tutorial-skip')?.addEventListener('click', () => {
+    q('#hud-tutorial-skip')?.addEventListener('click', () => {
       this.handlers.onSkipTutorial?.();
     });
   }
 
   /** Challenge-mode stopwatch / stage label; null hides it. */
   setChallengeText(text: string | null): void {
-    const el = this.root.querySelector<HTMLElement>('#hud-challenge');
+    const el = this.elChallenge;
     if (!el) return;
     if (!text) {
-      el.classList.add('ui-hidden');
+      if (this.lastChallengeVisible) {
+        this.lastChallengeVisible = false;
+        el.classList.add('ui-hidden');
+      }
       return;
     }
-    if (el.textContent !== text) el.textContent = text;
-    el.classList.remove('ui-hidden');
+    if (text !== this.lastChallengeText) {
+      this.lastChallengeText = text;
+      el.textContent = text;
+    }
+    if (!this.lastChallengeVisible) {
+      this.lastChallengeVisible = true;
+      el.classList.remove('ui-hidden');
+    }
   }
 
   /** First-run guidance card; null hides it. */
   setTutorial(step: { index: number; total: number; text: string } | null): void {
     this.tutorialActive = Boolean(step);
-    const box = this.root.querySelector<HTMLElement>('#hud-tutorial');
+    const box = this.elTutorialBox;
     if (!box) return;
     if (!step) {
-      box.classList.add('ui-hidden');
+      if (!box.classList.contains('ui-hidden')) box.classList.add('ui-hidden');
       return;
     }
-    const stepEl = this.root.querySelector<HTMLElement>('#hud-tutorial-step');
-    const textEl = this.root.querySelector<HTMLElement>('#hud-tutorial-text');
     const label = `新手引导 ${step.index + 1}/${step.total}`;
-    if (stepEl && stepEl.textContent !== label) stepEl.textContent = label;
-    if (textEl && textEl.textContent !== step.text) textEl.textContent = step.text;
-    box.classList.remove('ui-hidden');
+    if (this.elTutorialStep && this.elTutorialStep.textContent !== label) {
+      this.elTutorialStep.textContent = label;
+    }
+    if (this.elTutorialText && this.elTutorialText.textContent !== step.text) {
+      this.elTutorialText.textContent = step.text;
+    }
+    if (box.classList.contains('ui-hidden')) box.classList.remove('ui-hidden');
+  }
+
+  private mountBossSkeleton(
+    bossWrap: HTMLElement,
+    name: string,
+    portraitUrl: string,
+    hasToughness: boolean,
+  ): CachedBossDom {
+    bossWrap.innerHTML = `
+      <div class="boss-bar-card">
+        <img class="boss-portrait-mini" src="${esc(portraitUrl)}" alt="" />
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;gap:8px;">
+            <span style="font-weight:900;color:#ffe6b3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span data-boss-name>${esc(name)}</span> <span class="badge-pill ui-hidden" data-boss-phase style="font-size:10px;padding:1px 6px;border-color:#ff425e;color:#ff9dad"></span></span>
+            <span data-boss-hp-text style="font-weight:800;flex-shrink:0"></span>
+          </div>
+          <div class="boss-hp-track">
+            <div class="boss-hp-under" style="width:100%;opacity:0.65"></div>
+            <div class="boss-hp-top" style="width:100%"></div>
+          </div>
+          ${
+            hasToughness
+              ? `<div class="boss-toughness-track" data-boss-tough-track>
+                  <div class="boss-toughness-fill" data-boss-tough-fill style="width:100%"></div>
+                  <span class="boss-toughness-label" data-boss-tough-label></span>
+                </div>`
+              : ''
+          }
+        </div>
+      </div>
+    `;
+    return {
+      card: bossWrap.querySelector<HTMLElement>('.boss-bar-card')!,
+      nameText: bossWrap.querySelector<HTMLElement>('[data-boss-name]')!,
+      phaseBadge: bossWrap.querySelector<HTMLElement>('[data-boss-phase]')!,
+      hpText: bossWrap.querySelector<HTMLElement>('[data-boss-hp-text]')!,
+      hpUnder: bossWrap.querySelector<HTMLElement>('.boss-hp-under')!,
+      hpTop: bossWrap.querySelector<HTMLElement>('.boss-hp-top')!,
+      toughTrack: bossWrap.querySelector<HTMLElement>('[data-boss-tough-track]'),
+      toughFill: bossWrap.querySelector<HTMLElement>('[data-boss-tough-fill]'),
+      toughLabel: bossWrap.querySelector<HTMLElement>('[data-boss-tough-label]'),
+      lastBroken: false,
+      lastPhase: 1,
+      lastHpText: '',
+      lastTopColor: '',
+      lastUnderColor: '',
+      lastTopPct: '',
+      lastToughPct: '',
+      lastToughLabel: '',
+      lastToughBroken: false,
+    };
+  }
+
+  private mountPillarSkeleton(bossWrap: HTMLElement): CachedPillarDom {
+    bossWrap.innerHTML = `
+      <div class="boss-bar-card" style="border-color:#b46bff">
+        <div style="font-size:24px">🔮</div>
+        <div style="flex:1">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+            <span data-pillar-title style="font-weight:900;color:#e5c8ff">裂隙魔碑 · 击碎以召唤异界秘藏</span>
+            <span data-pillar-hp style="color:#d1a6ff"></span>
+          </div>
+          <div class="boss-hp-track">
+            <div class="boss-hp-top" data-pillar-fill style="width:100%;background:linear-gradient(90deg,#8f3fff,#ffd24c)"></div>
+          </div>
+        </div>
+      </div>
+    `;
+    return {
+      titleEl: bossWrap.querySelector<HTMLElement>('[data-pillar-title]')!,
+      hpText: bossWrap.querySelector<HTMLElement>('[data-pillar-hp]')!,
+      fillEl: bossWrap.querySelector<HTMLElement>('[data-pillar-fill]')!,
+      lastActivated: false,
+      lastHpText: '',
+      lastPct: '',
+    };
   }
 
   update(snap: GameSnapshot): void {
     const p = snap.player;
     if (!p) return;
 
-    const hpPct = Math.max(0, Math.min(100, (p.hp / Math.max(1, p.maxHp)) * 100));
-    const mpPct = Math.max(0, Math.min(100, (p.mp / Math.max(1, p.maxMp)) * 100));
+    const hpPct = `${Math.max(0, Math.min(100, (p.hp / Math.max(1, p.maxHp)) * 100)).toFixed(1)}%`;
+    const mpPct = `${Math.max(0, Math.min(100, (p.mp / Math.max(1, p.maxMp)) * 100)).toFixed(1)}%`;
+    const hpInt = Math.ceil(p.hp);
+    const mpInt = Math.ceil(p.mp);
 
-    const hpFill = this.root.querySelector<HTMLElement>('#hud-hp-fill');
-    const mpFill = this.root.querySelector<HTMLElement>('#hud-mp-fill');
-    const hpText = this.root.querySelector<HTMLElement>('#hud-hp-text');
-    const mpText = this.root.querySelector<HTMLElement>('#hud-mp-text');
-    if (hpFill) hpFill.style.height = `${hpPct.toFixed(1)}%`;
-    if (mpFill) mpFill.style.height = `${mpPct.toFixed(1)}%`;
-    if (hpText) hpText.textContent = `${Math.ceil(p.hp)}`;
-    if (mpText) mpText.textContent = `${Math.ceil(p.mp)}`;
+    if (hpPct !== this.lastHpPct) {
+      this.lastHpPct = hpPct;
+      if (this.elHpFill) this.elHpFill.style.height = hpPct;
+      if (this.elMHpFill) this.elMHpFill.style.width = hpPct;
+    }
+    if (mpPct !== this.lastMpPct) {
+      this.lastMpPct = mpPct;
+      if (this.elMpFill) this.elMpFill.style.height = mpPct;
+      if (this.elMMpFill) this.elMMpFill.style.width = mpPct;
+    }
+    if (hpInt !== this.lastHpInt) {
+      this.lastHpInt = hpInt;
+      const s = String(hpInt);
+      if (this.elHpText) this.elHpText.textContent = s;
+      if (this.elMHpText) this.elMHpText.textContent = s;
+    }
+    if (mpInt !== this.lastMpInt) {
+      this.lastMpInt = mpInt;
+      const s = String(mpInt);
+      if (this.elMpText) this.elMpText.textContent = s;
+      if (this.elMMpText) this.elMMpText.textContent = s;
+    }
 
-    const mHpFill = this.root.querySelector<HTMLElement>('#hud-m-hp-fill');
-    const mMpFill = this.root.querySelector<HTMLElement>('#hud-m-mp-fill');
-    const mHpText = this.root.querySelector<HTMLElement>('#hud-m-hp-text');
-    const mMpText = this.root.querySelector<HTMLElement>('#hud-m-mp-text');
-    if (mHpFill) mHpFill.style.width = `${hpPct.toFixed(1)}%`;
-    if (mMpFill) mMpFill.style.width = `${mpPct.toFixed(1)}%`;
-    if (mHpText) mHpText.textContent = `${Math.ceil(p.hp)}`;
-    if (mMpText) mMpText.textContent = `${Math.ceil(p.mp)}`;
+    if (p.weaponEnhanceLevel !== this.lastEnh) {
+      this.lastEnh = p.weaponEnhanceLevel;
+      if (this.elEnhBadge) this.elEnhBadge.textContent = `+${p.weaponEnhanceLevel}`;
+    }
 
-    const enh = this.root.querySelector<HTMLElement>('#hud-enhance-badge');
-    if (enh) enh.textContent = `+${p.weaponEnhanceLevel}`;
-
-    const atkLine = this.root.querySelector<HTMLElement>('#hud-atk-line');
-    if (atkLine) {
+    if (this.elAtkLine) {
       const asp = getAspectDef(snap.aspectId);
       const aspSuffix = asp ? ` · ⚒️${asp.name}` : '';
       const want = `ATK ${Math.round(p.atk)} · 暴击 ${Math.round(p.critRate * 100)}%${aspSuffix}`;
-      if (atkLine.textContent !== want) atkLine.textContent = want;
+      if (want !== this.lastAtkLine) {
+        this.lastAtkLine = want;
+        this.elAtkLine.textContent = want;
+      }
     }
 
-    const awkFill = this.root.querySelector<HTMLElement>('#hud-awakening-fill');
-    if (awkFill) {
-      awkFill.style.width = `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`;
+    const awkPct = `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`;
+    if (awkPct !== this.lastAwkPct) {
+      this.lastAwkPct = awkPct;
+      if (this.elAwkFill) this.elAwkFill.style.width = awkPct;
     }
 
-    const dodgeChip = this.root.querySelector<HTMLElement>('#hud-dodge-chip');
-    if (dodgeChip) {
+    if (this.elDodgeChip) {
       const dodgeCd = p.dodgeCooldown ?? 0;
       const onCd = dodgeCd > 0.05;
-      dodgeChip.classList.toggle('on-cd', onCd);
-      dodgeChip.classList.toggle('is-ready', !onCd);
+      if (onCd !== this.lastDodgeOnCd) {
+        this.lastDodgeOnCd = onCd;
+        this.elDodgeChip.classList.toggle('on-cd', onCd);
+        this.elDodgeChip.classList.toggle('is-ready', !onCd);
+      }
       const want = onCd ? `闪避 ${dodgeCd.toFixed(1)}s` : '⚡ 闪避就绪';
-      if (dodgeChip.textContent !== want) dodgeChip.textContent = want;
+      if (want !== this.lastDodgeText) {
+        this.lastDodgeText = want;
+        this.elDodgeChip.textContent = want;
+      }
     }
 
-    const pdodgeChip = this.root.querySelector<HTMLElement>('#hud-pdodge-chip');
-    if (pdodgeChip) {
+    if (this.elPdodgeChip) {
       const pdTimer = p.perfectDodgeBuffTimer ?? 0;
-      if (pdTimer > 0.05) {
-        pdodgeChip.classList.remove('ui-hidden');
+      const visible = pdTimer > 0.05;
+      if (visible !== this.lastPdVisible) {
+        this.lastPdVisible = visible;
+        this.elPdodgeChip.classList.toggle('ui-hidden', !visible);
+      }
+      if (visible) {
         const want = `✦ 极限反击 +45% (${pdTimer.toFixed(1)}s)`;
-        if (pdodgeChip.textContent !== want) pdodgeChip.textContent = want;
-      } else {
-        pdodgeChip.classList.add('ui-hidden');
+        if (want !== this.lastPdText) {
+          this.lastPdText = want;
+          this.elPdodgeChip.textContent = want;
+        }
       }
     }
 
     // Room, wave, enemies & audio toggle
-    const isEn = getLocale() === 'en-US';
-    const roomBadge = this.root.querySelector<HTMLElement>('#hud-room-badge');
-    if (roomBadge) {
+    const loc = getLocale();
+    const isEn = loc === 'en-US';
+    if (this.elRoomBadge) {
       const base =
         snap.endlessDepth > 0
           ? isEn
@@ -406,35 +813,47 @@ export class CombatHudView {
             : `第 ${snap.act} 幕 · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
       const themeSuffix = snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
       const want = `${base}${themeSuffix}`;
-      if (roomBadge.textContent !== want) roomBadge.textContent = want;
-    }
-    const waveBadge = this.root.querySelector<HTMLElement>('#hud-wave-badge');
-    if (waveBadge) {
-      waveBadge.textContent = isEn
-        ? t('hud.wave', { current: snap.waveIndex, total: snap.totalWaves })
-        : `第 ${snap.waveIndex}/${snap.totalWaves} 波`;
-    }
-    const enemyBadge = this.root.querySelector<HTMLElement>('#hud-enemy-badge');
-    if (enemyBadge) {
-      enemyBadge.textContent = isEn
-        ? t('hud.enemiesLeft', { count: snap.enemiesAlive })
-        : `魔物 ${snap.enemiesAlive}`;
-    }
-    const waveBanner = this.root.querySelector<HTMLElement>('#hud-wave-banner');
-    if (waveBanner) {
-      if (!this.tutorialActive && snap.waveBannerTimer > 0 && snap.waveBannerText) {
-        waveBanner.textContent = snap.waveBannerText;
-        waveBanner.classList.remove('ui-hidden');
-      } else {
-        waveBanner.classList.add('ui-hidden');
+      if (want !== this.lastRoomBadge) {
+        this.lastRoomBadge = want;
+        this.elRoomBadge.textContent = want;
       }
     }
+    if (this.elWaveBadge) {
+      const wantWave = isEn
+        ? t('hud.wave', { current: snap.waveIndex, total: snap.totalWaves })
+        : `第 ${snap.waveIndex}/${snap.totalWaves} 波`;
+      if (wantWave !== this.lastWaveBadge) {
+        this.lastWaveBadge = wantWave;
+        this.elWaveBadge.textContent = wantWave;
+      }
+    }
+    if (this.elEnemyBadge) {
+      const wantEnemy = isEn
+        ? t('hud.enemiesLeft', { count: snap.enemiesAlive })
+        : `魔物 ${snap.enemiesAlive}`;
+      if (wantEnemy !== this.lastEnemyBadge) {
+        this.lastEnemyBadge = wantEnemy;
+        this.elEnemyBadge.textContent = wantEnemy;
+      }
+    }
+    if (this.elWaveBanner) {
+      const showBanner = !this.tutorialActive && snap.waveBannerTimer > 0 && Boolean(snap.waveBannerText);
+      if (showBanner !== this.lastWaveBannerVisible) {
+        this.lastWaveBannerVisible = showBanner;
+        this.elWaveBanner.classList.toggle('ui-hidden', !showBanner);
+      }
+      if (showBanner && snap.waveBannerText !== this.lastWaveBannerText) {
+        this.lastWaveBannerText = snap.waveBannerText;
+        this.elWaveBanner.textContent = snap.waveBannerText;
+      }
+    }
+
     const nav = snap.navigation;
-    const objEl = this.root.querySelector<HTMLElement>('#hud-objective-pill');
-    if (objEl) {
+    if (this.elObjPill) {
       const trial = snap.roomTrial ?? null;
       const objText = nav?.objectiveText ?? '';
-      if (!this.tutorialActive && (objText || trial)) {
+      const showObj = !this.tutorialActive && Boolean(objText || trial);
+      if (showObj) {
         const sig = `${objText}|${trial ? `${trial.label}:${trial.progress}:${trial.completed ? 1 : 0}:${trial.failed ? 1 : 0}` : ''}`;
         if (sig !== this.lastObjSig) {
           this.lastObjSig = sig;
@@ -447,227 +866,331 @@ export class CombatHudView {
                     : `🎯 ${esc(trial.label)}${trial.progress ? ` (${esc(trial.progress)})` : ''}`
               }</span>`
             : '';
-          objEl.innerHTML = `${objText ? `<span class="hud-obj-text">${esc(objText)}</span>` : ''}${trialHtml}`;
+          this.elObjPill.innerHTML = `${objText ? `<span class="hud-obj-text">${esc(objText)}</span>` : ''}${trialHtml}`;
         }
-        objEl.classList.toggle('has-boss', Boolean(snap.boss || (snap.pillar && !snap.pillar.cleared)));
-        objEl.classList.toggle('is-cleared', nav?.phase === 'cleared');
-        objEl.classList.remove('ui-hidden');
-      } else {
+        const hasBoss = Boolean(snap.boss || (snap.pillar && !snap.pillar.cleared));
+        const isCleared = nav?.phase === 'cleared';
+        if (hasBoss !== this.lastObjHasBoss) {
+          this.lastObjHasBoss = hasBoss;
+          this.elObjPill.classList.toggle('has-boss', hasBoss);
+        }
+        if (isCleared !== this.lastObjCleared) {
+          this.lastObjCleared = isCleared;
+          this.elObjPill.classList.toggle('is-cleared', isCleared);
+        }
+        if (!this.lastObjVisible) {
+          this.lastObjVisible = true;
+          this.elObjPill.classList.remove('ui-hidden');
+        }
+      } else if (this.lastObjVisible) {
+        this.lastObjVisible = false;
         this.lastObjSig = '';
-        objEl.classList.add('ui-hidden');
+        this.elObjPill.classList.add('ui-hidden');
       }
     }
-    const goBanner = this.root.querySelector<HTMLElement>('#hud-go-banner');
-    if (goBanner) {
+
+    if (this.elGoBanner) {
       const showGo = Boolean(nav?.showGoBanner);
-      goBanner.classList.toggle('ui-hidden', !showGo);
+      if (showGo !== this.lastGoVisible) {
+        this.lastGoVisible = showGo;
+        this.elGoBanner.classList.toggle('ui-hidden', !showGo);
+      }
       if (showGo && nav) {
-        goBanner.classList.toggle('dir-left', nav.goDirection === 'left');
-        goBanner.classList.toggle('is-clear', nav.phase === 'cleared');
-        const goTitleEl = this.root.querySelector<HTMLElement>('#hud-go-title');
-        const goSubEl = this.root.querySelector<HTMLElement>('#hud-go-sub');
-        if (goTitleEl && goTitleEl.textContent !== nav.goTitle) goTitleEl.textContent = nav.goTitle;
-        if (goSubEl && goSubEl.textContent !== nav.goSubtitle) goSubEl.textContent = nav.goSubtitle;
+        const dirLeft = nav.goDirection === 'left';
+        const isClear = nav.phase === 'cleared';
+        if (dirLeft !== this.lastGoDirLeft) {
+          this.lastGoDirLeft = dirLeft;
+          this.elGoBanner.classList.toggle('dir-left', dirLeft);
+        }
+        if (isClear !== this.lastGoClear) {
+          this.lastGoClear = isClear;
+          this.elGoBanner.classList.toggle('is-clear', isClear);
+        }
+        if (this.elGoTitle && nav.goTitle !== this.lastGoTitle) {
+          this.lastGoTitle = nav.goTitle;
+          this.elGoTitle.textContent = nav.goTitle;
+        }
+        if (this.elGoSub && nav.goSubtitle !== this.lastGoSub) {
+          this.lastGoSub = nav.goSubtitle;
+          this.elGoSub.textContent = nav.goSubtitle;
+        }
       }
     }
-    const coachEl = this.root.querySelector<HTMLElement>('#hud-coach-pill');
-    if (coachEl) {
+
+    if (this.elCoachPill) {
       const waveShowing = snap.waveBannerTimer > 0 && Boolean(snap.waveBannerText);
       const rawHint = !this.tutorialActive ? snap.coachHint : null;
-      // Avoid piling 3+ center banners when a dramatic wave/phase banner is already displayed
       const hint = rawHint && (!waveShowing || rawHint.tone === 'warn') ? rawHint : null;
-      if (hint) {
-        if (coachEl.textContent !== hint.text) coachEl.textContent = hint.text;
-        coachEl.className = `hud-coach-pill tone-${hint.tone}`;
-      } else {
-        coachEl.className = 'hud-coach-pill ui-hidden';
+      const wantClass = hint ? `hud-coach-pill tone-${hint.tone}` : 'hud-coach-pill ui-hidden';
+      if (wantClass !== this.lastCoachClass) {
+        this.lastCoachClass = wantClass;
+        this.elCoachPill.className = wantClass;
+      }
+      if (hint && hint.text !== this.lastCoachText) {
+        this.lastCoachText = hint.text;
+        this.elCoachPill.textContent = hint.text;
       }
     }
-    const potHpBtn = this.root.querySelector<HTMLElement>('#hud-pot-hp');
-    potHpBtn?.classList.toggle(
-      'guide-pulse',
-      Boolean(!this.tutorialActive && snap.coachHint?.target === 'pot-hp'),
-    );
-    const multBadge = this.root.querySelector<HTMLElement>('#hud-mult-badge');
-    if (multBadge) multBadge.textContent = `×${snap.extractionMult.toFixed(1)}`;
 
-    const audioBtn = this.root.querySelector<HTMLButtonElement>('#hud-audio-btn');
-    if (audioBtn) {
-      audioBtn.textContent = snap.audioMode === 'flow' ? t('title.audioFlow') : t('title.audioSynth');
-      audioBtn.classList.toggle('is-synth', snap.audioMode === 'synth');
+    const potHpPulse = Boolean(!this.tutorialActive && snap.coachHint?.target === 'pot-hp');
+    if (potHpPulse !== this.lastPotHpPulse) {
+      this.lastPotHpPulse = potHpPulse;
+      this.elPotHpBtn?.classList.toggle('guide-pulse', potHpPulse);
     }
-    const pauseBtn = this.root.querySelector<HTMLButtonElement>('#hud-pause-btn');
-    if (pauseBtn) {
+
+    const multText = `×${snap.extractionMult.toFixed(1)}`;
+    if (multText !== this.lastMultText) {
+      this.lastMultText = multText;
+      if (this.elMultBadge) this.elMultBadge.textContent = multText;
+    }
+
+    if (this.elAudioBtn) {
+      const wantAudioText = snap.audioMode === 'flow' ? t('title.audioFlow') : t('title.audioSynth');
+      if (wantAudioText !== this.lastAudioText) {
+        this.lastAudioText = wantAudioText;
+        this.elAudioBtn.textContent = wantAudioText;
+      }
+      if (snap.audioMode !== this.lastAudioMode) {
+        this.lastAudioMode = snap.audioMode;
+        this.elAudioBtn.classList.toggle('is-synth', snap.audioMode === 'synth');
+      }
+    }
+    if (this.elPauseBtn) {
       const wantPause = `⏸ ${t('hud.pause')}`;
-      if (pauseBtn.textContent !== wantPause) pauseBtn.textContent = wantPause;
+      if (wantPause !== this.lastPauseText) {
+        this.lastPauseText = wantPause;
+        this.elPauseBtn.textContent = wantPause;
+      }
     }
-    const fsBtn = this.root.querySelector<HTMLButtonElement>('#hud-fullscreen-btn');
-    if (fsBtn) {
+    if (this.elFsBtn) {
       const wantFs = `⛶ ${t('hud.fullscreen')}`;
-      if (fsBtn.textContent !== wantFs) fsBtn.textContent = wantFs;
+      if (wantFs !== this.lastFsText) {
+        this.lastFsText = wantFs;
+        this.elFsBtn.textContent = wantFs;
+      }
     }
 
     // Combo, Rank & Live Fever Indicator
-    const comboBox = this.root.querySelector<HTMLElement>('#hud-combo-box');
-    const rankLetter = this.root.querySelector<HTMLElement>('#hud-rank-letter');
-    const comboCount = this.root.querySelector<HTMLElement>('#hud-combo-count');
-    const feverPill = this.root.querySelector<HTMLElement>('#hud-fever-pill');
-    if (rankLetter) {
-      rankLetter.textContent = snap.comboRank;
-      rankLetter.style.color = getRankColor(snap.comboRank);
+    if (this.elRankLetter && snap.comboRank !== this.lastRank) {
+      this.lastRank = snap.comboRank;
+      this.elRankLetter.textContent = snap.comboRank;
+      this.elRankLetter.style.color = getRankColor(snap.comboRank);
     }
-    if (comboCount) comboCount.textContent = t('hud.combo', { count: snap.comboCount });
+    if (this.elComboCount && (snap.comboCount !== this.lastComboCount || loc !== this.lastComboLocale)) {
+      this.lastComboCount = snap.comboCount;
+      this.lastComboLocale = loc;
+      this.elComboCount.textContent = t('hud.combo', { count: snap.comboCount });
+    }
     const fever = snap.fever;
-    if (comboBox) {
-      comboBox.dataset.feverTier = String(fever?.tier ?? 0);
+    const feverTier = fever?.tier ?? 0;
+    if (this.elComboBox && feverTier !== this.lastFeverTier) {
+      this.lastFeverTier = feverTier;
+      this.elComboBox.dataset.feverTier = String(feverTier);
     }
-    if (feverPill) {
-      if (fever && fever.tier >= 1) {
+    if (this.elFeverPill) {
+      const showFever = Boolean(fever && fever.tier >= 1);
+      if (showFever !== this.lastFeverVisible) {
+        this.lastFeverVisible = showFever;
+        this.elFeverPill.classList.toggle('ui-hidden', !showFever);
+      }
+      if (showFever && fever) {
         const txt = `🔥 ${fever.label} · ${fever.shortLabel}`;
-        if (feverPill.textContent !== txt) feverPill.textContent = txt;
-        feverPill.style.color = fever.color;
-        feverPill.style.borderColor = fever.color;
-        feverPill.classList.remove('ui-hidden');
-      } else {
-        feverPill.classList.add('ui-hidden');
+        if (txt !== this.lastFeverText) {
+          this.lastFeverText = txt;
+          this.elFeverPill.textContent = txt;
+        }
+        if (fever.color !== this.lastFeverColor) {
+          this.lastFeverColor = fever.color;
+          this.elFeverPill.style.color = fever.color;
+          this.elFeverPill.style.borderColor = fever.color;
+        }
       }
     }
 
     // Multi-kill streak callout pill
-    const mkPill = this.root.querySelector<HTMLElement>('#hud-multikill-pill');
-    if (mkPill) {
-      if (!this.tutorialActive && snap.multiKill && snap.multiKill.timer > 0) {
-        if (mkPill.textContent !== snap.multiKill.label) {
-          mkPill.textContent = snap.multiKill.label;
-        }
-        mkPill.classList.remove('ui-hidden');
-      } else {
-        mkPill.classList.add('ui-hidden');
+    if (this.elMkPill) {
+      const showMk = !this.tutorialActive && Boolean(snap.multiKill && snap.multiKill.timer > 0);
+      if (showMk !== this.lastMkVisible) {
+        this.lastMkVisible = showMk;
+        this.elMkPill.classList.toggle('ui-hidden', !showMk);
+      }
+      if (showMk && snap.multiKill && snap.multiKill.label !== this.lastMkText) {
+        this.lastMkText = snap.multiKill.label;
+        this.elMkPill.textContent = snap.multiKill.label;
       }
     }
 
-    // Boss or Pillar Multi-Bar
-    const bossWrap = this.root.querySelector<HTMLElement>('#hud-boss-wrap');
-    if (bossWrap) {
+    // Boss or Pillar Multi-Bar (mount skeleton ONCE, patch only changed values in place!)
+    if (this.elBossWrap) {
       if (snap.boss) {
         const b = snap.boss;
+        const tMax = b.toughnessMax ?? 0;
+        const mountKey = `boss:${b.id}:${b.name}:${b.portrait ?? ''}:${tMax > 0 ? 1 : 0}`;
+        if (this.bossMountKey !== mountKey || !this.bossDom) {
+          this.bossMountKey = mountKey;
+          this.pillarDom = null;
+          const bossPortrait =
+            (b.portrait ? assets.getUrl(b.portrait) : '') ||
+            `./assets/portraits/${b.portrait ?? 'boss-tau-portrait'}.png`;
+          this.bossDom = this.mountBossSkeleton(this.elBossWrap, b.name, bossPortrait, tMax > 0);
+        }
+        const dom = this.bossDom;
         const bars = Math.max(1, b.hpBars || 5);
         const perBar = Math.max(1, b.maxHp / bars);
         const barsLeft = Math.max(0, Math.ceil(b.hp / perBar));
         const rem = b.hp <= 0 ? 0 : b.hp - (barsLeft - 1) * perBar;
-        const topPct = Math.max(0, Math.min(100, (rem / perBar) * 100));
+        const topPct = `${Math.max(0, Math.min(100, (rem / perBar) * 100)).toFixed(1)}%`;
         const topColor = BOSS_BAR_COLORS[(barsLeft - 1) % BOSS_BAR_COLORS.length];
         const underColor =
           barsLeft > 1
             ? BOSS_BAR_COLORS[(barsLeft - 2) % BOSS_BAR_COLORS.length]
             : '#221426';
-        const bossPortrait =
-          (b.portrait ? assets.getUrl(b.portrait) : '') ||
-          `./assets/portraits/${b.portrait ?? 'boss-tau-portrait'}.png`;
-        const tMax = b.toughnessMax ?? 0;
-        const tCur = b.toughness ?? tMax;
         const breakTimer = b.staggerBreakTimer ?? 0;
-        let toughnessHtml = '';
-        if (tMax > 0) {
-          if (breakTimer > 0) {
-            const bPct = Math.max(0, Math.min(100, (breakTimer / 3.2) * 100));
-            toughnessHtml = `
-              <div class="boss-toughness-track is-broken">
-                <div class="boss-toughness-fill broken" style="width:${bPct.toFixed(1)}%"></div>
-                <span class="boss-toughness-label broken">⚡ 破防虚弱 伤害+50%! (${breakTimer.toFixed(1)}s)</span>
-              </div>
-            `;
+        const isBroken = breakTimer > 0;
+
+        if (isBroken !== dom.lastBroken) {
+          dom.lastBroken = isBroken;
+          dom.card.classList.toggle('is-stagger-broken', isBroken);
+        }
+        if (b.phase !== dom.lastPhase) {
+          dom.lastPhase = b.phase;
+          if (b.phase > 1) {
+            dom.phaseBadge.textContent = `P${b.phase} 狂暴`;
+            dom.phaseBadge.classList.remove('ui-hidden');
           } else {
-            const tPct = Math.max(0, Math.min(100, (tCur / tMax) * 100));
-            toughnessHtml = `
-              <div class="boss-toughness-track">
-                <div class="boss-toughness-fill" style="width:${tPct.toFixed(1)}%"></div>
-                <span class="boss-toughness-label">韧性 ${Math.ceil(tCur)}/${Math.ceil(tMax)}</span>
-              </div>
-            `;
+            dom.phaseBadge.classList.add('ui-hidden');
           }
         }
-
-        bossWrap.innerHTML = `
-          <div class="boss-bar-card ${breakTimer > 0 ? 'is-stagger-broken' : ''}">
-            <img class="boss-portrait-mini" src="${esc(bossPortrait)}" alt="" />
-            <div style="flex:1;min-width:0">
-              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;gap:8px;">
-                <span style="font-weight:900;color:#ffe6b3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.name)} ${b.phase > 1 ? `<span class="badge-pill" style="font-size:10px;padding:1px 6px;border-color:#ff425e;color:#ff9dad">P${b.phase} 狂暴</span>` : ''}</span>
-                <span style="font-weight:800;color:${topColor};flex-shrink:0">×${barsLeft} 条 (${Math.ceil(b.hp)}/${Math.ceil(b.maxHp)})</span>
-              </div>
-              <div class="boss-hp-track">
-                <div class="boss-hp-under" style="width:100%;background:${underColor};opacity:0.65"></div>
-                <div class="boss-hp-top" style="width:${topPct.toFixed(1)}%;background:${topColor}"></div>
-              </div>
-              ${toughnessHtml}
-            </div>
-          </div>
-        `;
+        const hpStr = `×${barsLeft} 条 (${Math.ceil(b.hp)}/${Math.ceil(b.maxHp)})`;
+        if (hpStr !== dom.lastHpText) {
+          dom.lastHpText = hpStr;
+          dom.hpText.textContent = hpStr;
+        }
+        if (topColor !== dom.lastTopColor) {
+          dom.lastTopColor = topColor;
+          dom.hpText.style.color = topColor;
+          dom.hpTop.style.background = topColor;
+        }
+        if (underColor !== dom.lastUnderColor) {
+          dom.lastUnderColor = underColor;
+          dom.hpUnder.style.background = underColor;
+        }
+        if (topPct !== dom.lastTopPct) {
+          dom.lastTopPct = topPct;
+          dom.hpTop.style.width = topPct;
+        }
+        if (tMax > 0 && dom.toughTrack && dom.toughFill && dom.toughLabel) {
+          if (isBroken !== dom.lastToughBroken) {
+            dom.lastToughBroken = isBroken;
+            dom.toughTrack.classList.toggle('is-broken', isBroken);
+            dom.toughFill.classList.toggle('broken', isBroken);
+            dom.toughLabel.classList.toggle('broken', isBroken);
+          }
+          const tCur = b.toughness ?? tMax;
+          const tPct = isBroken
+            ? `${Math.max(0, Math.min(100, (breakTimer / 3.2) * 100)).toFixed(1)}%`
+            : `${Math.max(0, Math.min(100, (tCur / tMax) * 100)).toFixed(1)}%`;
+          if (tPct !== dom.lastToughPct) {
+            dom.lastToughPct = tPct;
+            dom.toughFill.style.width = tPct;
+          }
+          const tLabel = isBroken
+            ? `⚡ 破防虚弱 伤害+50%! (${breakTimer.toFixed(1)}s)`
+            : `韧性 ${Math.ceil(tCur)}/${Math.ceil(tMax)}`;
+          if (tLabel !== dom.lastToughLabel) {
+            dom.lastToughLabel = tLabel;
+            dom.toughLabel.textContent = tLabel;
+          }
+        }
       } else if (snap.pillar && !snap.pillar.cleared) {
         const pil = snap.pillar;
-        const pct = Math.max(0, Math.min(100, (pil.hp / Math.max(1, pil.maxHp)) * 100));
-        bossWrap.innerHTML = `
-          <div class="boss-bar-card" style="border-color:#b46bff">
-            <div style="font-size:24px">🔮</div>
-            <div style="flex:1">
-              <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
-                <span style="font-weight:900;color:#e5c8ff">${pil.activated ? '裂隙魔潮降临 · 清剿魔物群！' : '裂隙魔碑 · 击碎以召唤异界秘藏'}</span>
-                <span style="color:#d1a6ff">${Math.ceil(pil.hp)}/${Math.ceil(pil.maxHp)}</span>
-              </div>
-              <div class="boss-hp-track">
-                <div class="boss-hp-top" style="width:${pct.toFixed(1)}%;background:linear-gradient(90deg,#8f3fff,#ffd24c)"></div>
-              </div>
-            </div>
-          </div>
-        `;
-      } else {
-        bossWrap.innerHTML = '';
+        if (this.bossMountKey !== 'pillar' || !this.pillarDom) {
+          this.bossMountKey = 'pillar';
+          this.bossDom = null;
+          this.pillarDom = this.mountPillarSkeleton(this.elBossWrap);
+        }
+        const pdom = this.pillarDom;
+        if (pil.activated !== pdom.lastActivated) {
+          pdom.lastActivated = pil.activated;
+          pdom.titleEl.textContent = pil.activated
+            ? '裂隙魔潮降临 · 清剿魔物群！'
+            : '裂隙魔碑 · 击碎以召唤异界秘藏';
+        }
+        const hpStr = `${Math.ceil(pil.hp)}/${Math.ceil(pil.maxHp)}`;
+        if (hpStr !== pdom.lastHpText) {
+          pdom.lastHpText = hpStr;
+          pdom.hpText.textContent = hpStr;
+        }
+        const pct = `${Math.max(0, Math.min(100, (pil.hp / Math.max(1, pil.maxHp)) * 100)).toFixed(1)}%`;
+        if (pct !== pdom.lastPct) {
+          pdom.lastPct = pct;
+          pdom.fillEl.style.width = pct;
+        }
+      } else if (this.bossMountKey !== '') {
+        this.bossMountKey = '';
+        this.bossDom = null;
+        this.pillarDom = null;
+        this.elBossWrap.innerHTML = '';
       }
     }
 
     // Potions
-    const hpCnt = this.root.querySelector<HTMLElement>('#hud-pot-hp-cnt');
-    const mpCnt = this.root.querySelector<HTMLElement>('#hud-pot-mp-cnt');
-    if (hpCnt) hpCnt.textContent = `×${snap.potions.hp}`;
-    if (mpCnt) mpCnt.textContent = `×${snap.potions.mp}`;
+    if (snap.potions.hp !== this.lastPotHp) {
+      this.lastPotHp = snap.potions.hp;
+      if (this.elPotHpCnt) this.elPotHpCnt.textContent = `×${snap.potions.hp}`;
+    }
+    if (snap.potions.mp !== this.lastPotMp) {
+      this.lastPotMp = snap.potions.mp;
+      if (this.elPotMpCnt) this.elPotMpCnt.textContent = `×${snap.potions.mp}`;
+    }
 
-    // Skill cooldowns & awakening progress
-    for (const sk of this.classDef.skills) {
-      const btn = this.root.querySelector<HTMLButtonElement>(`[data-skill-key="${sk.key}"]`);
-      const overlay = this.root.querySelector<HTMLElement>(`[data-cd-overlay="${sk.key}"]`);
-      const costEl = this.root.querySelector<HTMLElement>(`[data-skill-cost="${sk.key}"]`);
-      const cd = p.skillCooldowns[sk.moveId] ?? 0;
-      const isAwk = Boolean(sk.requiresAwakening) || sk.key === '5';
-      if (btn) {
-        btn.classList.toggle('on-cd', cd > 0.05);
-        btn.classList.toggle(
-          'insufficient-mp',
-          Boolean(!isAwk && p.mp < sk.mp && cd <= 0.05),
-        );
-        btn.classList.toggle(
-          'awakening-ready',
-          Boolean(isAwk && p.awakeningCharge >= 100 && cd <= 0.05),
-        );
-        if (isAwk) {
-          btn.style.setProperty('--awk-pct', `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`);
+    // Skill cooldowns & awakening progress (100% cached refs + dirty-checked)
+    for (let i = 0; i < this.skillSlots.length; i++) {
+      const slot = this.skillSlots[i];
+      const cd = p.skillCooldowns[slot.moveId] ?? 0;
+      const onCd = cd > 0.05;
+      const lowMp = !slot.isAwk && p.mp < slot.mp && !onCd;
+      const awkReady = slot.isAwk && p.awakeningCharge >= 100 && !onCd;
+      if (slot.btn) {
+        if (onCd !== slot.lastOnCd) {
+          slot.lastOnCd = onCd;
+          slot.btn.classList.toggle('on-cd', onCd);
+        }
+        if (lowMp !== slot.lastLowMp) {
+          slot.lastLowMp = lowMp;
+          slot.btn.classList.toggle('insufficient-mp', lowMp);
+        }
+        if (awkReady !== slot.lastAwkReady) {
+          slot.lastAwkReady = awkReady;
+          slot.btn.classList.toggle('awakening-ready', awkReady);
+        }
+        if (slot.isAwk && awkPct !== slot.lastAwkPct) {
+          slot.lastAwkPct = awkPct;
+          slot.btn.style.setProperty('--awk-pct', awkPct);
         }
       }
-      if (costEl && isAwk) {
-        const wantCost =
-          cd > 0.05
-            ? t('hud.awakeningCd', { sec: Math.ceil(cd) })
-            : p.awakeningCharge >= 100
-              ? t('hud.awakeningReady')
-              : `${Math.floor(p.awakeningCharge)}%`;
-        if (costEl.textContent !== wantCost) costEl.textContent = wantCost;
+      if (slot.costEl && slot.isAwk) {
+        const wantCost = onCd
+          ? t('hud.awakeningCd', { sec: Math.ceil(cd) })
+          : p.awakeningCharge >= 100
+            ? t('hud.awakeningReady')
+            : `${Math.floor(p.awakeningCharge)}%`;
+        if (wantCost !== slot.lastCostText) {
+          slot.lastCostText = wantCost;
+          slot.costEl.textContent = wantCost;
+        }
       }
-      if (overlay) {
-        if (cd > 0.05) {
-          overlay.classList.remove('ui-hidden');
-          overlay.textContent = cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1);
-        } else {
-          overlay.classList.add('ui-hidden');
+      if (slot.overlay) {
+        if (onCd !== slot.lastCdVisible) {
+          slot.lastCdVisible = onCd;
+          slot.overlay.classList.toggle('ui-hidden', !onCd);
+        }
+        if (onCd) {
+          const cdText = cd >= 10 ? `${Math.ceil(cd)}` : cd.toFixed(1);
+          if (cdText !== slot.lastCdText) {
+            slot.lastCdText = cdText;
+            slot.overlay.textContent = cdText;
+          }
         }
       }
     }
@@ -677,26 +1200,23 @@ export class CombatHudView {
     if (bondSig !== this.lastBondSig) {
       this.lastBondSig = bondSig;
       const html = renderElementalBondBar(snap.boonIds, snap.duoIds);
-      const bondWrap = this.root.querySelector<HTMLElement>('#hud-bond-wrap');
-      if (bondWrap) bondWrap.innerHTML = html;
-      const mobileBondWrap = this.root.querySelector<HTMLElement>('#hud-bond-mobile');
-      if (mobileBondWrap) {
-        mobileBondWrap.innerHTML =
+      if (this.elBondWrap) this.elBondWrap.innerHTML = html;
+      if (this.elMobileBondWrap) {
+        this.elMobileBondWrap.innerHTML =
           snap.boonIds.length > 0 || snap.duoIds.length > 0 ? html : '';
       }
     }
 
     // Awakening Cut-In Banner
-    const cutinEl = this.root.querySelector<HTMLElement>('#hud-cutin');
-    const cutinTitle = this.root.querySelector<HTMLElement>('#hud-cutin-title');
-    if (cutinEl) {
-      if (snap.awakeningCutInTimer > 0) {
-        cutinEl.classList.remove('ui-hidden');
-        if (cutinTitle && this.cutInMoveName) {
-          cutinTitle.textContent = this.cutInMoveName;
-        }
-      } else {
-        cutinEl.classList.add('ui-hidden');
+    if (this.elCutin) {
+      const showCutin = snap.awakeningCutInTimer > 0;
+      if (showCutin !== this.lastCutinVisible) {
+        this.lastCutinVisible = showCutin;
+        this.elCutin.classList.toggle('ui-hidden', !showCutin);
+      }
+      if (showCutin && this.elCutinTitle && this.cutInMoveName && this.cutInMoveName !== this.lastCutinTitle) {
+        this.lastCutinTitle = this.cutInMoveName;
+        this.elCutinTitle.textContent = this.cutInMoveName;
       }
     }
   }

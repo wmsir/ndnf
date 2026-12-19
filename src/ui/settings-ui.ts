@@ -286,6 +286,9 @@ export function mountSettingsModal(
                 <button class="audio-toggle-btn ${a11y.assistMode ? 'is-synth' : ''}" data-a11y-bool="assistMode" type="button" title="${esc(tr('settings.a11y.assistTip'))}">
                   ${esc(a11y.assistMode ? tr('settings.a11y.assistOn') : tr('settings.a11y.assistOff'))}
                 </button>
+                <button class="audio-toggle-btn ${a11y.showPerfHud ? 'is-synth' : ''}" data-a11y-bool="showPerfHud" type="button" style="grid-column:1 / -1" title="${esc(tr('settings.a11y.perfHudTip'))}">
+                  ${esc(a11y.showPerfHud ? tr('settings.a11y.perfHudOn') : tr('settings.a11y.perfHudOff'))}
+                </button>
               </div>
             </div>
           </section>`
@@ -555,11 +558,13 @@ export function mountSettingsModal(
             | 'showDamageNumbers'
             | 'reduceFlash'
             | 'colorblindMode'
-            | 'assistMode';
+            | 'assistMode'
+            | 'showPerfHud';
           if (key === 'showDamageNumbers') onUpdateA11y({ showDamageNumbers: !a11y.showDamageNumbers });
           else if (key === 'reduceFlash') onUpdateA11y({ reduceFlash: !a11y.reduceFlash });
           else if (key === 'colorblindMode') onUpdateA11y({ colorblindMode: !a11y.colorblindMode });
           else if (key === 'assistMode') onUpdateA11y({ assistMode: !a11y.assistMode });
+          else if (key === 'showPerfHud') onUpdateA11y({ showPerfHud: !a11y.showPerfHud });
         });
       });
     }

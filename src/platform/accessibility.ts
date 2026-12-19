@@ -32,7 +32,11 @@ export interface AccessibilityConfig {
   gamepadGlyph: GamepadGlyphPref;
   /** Ask before exiting the desktop app from title/map. */
   confirmBeforeQuit: boolean;
+  /** Show compact live FPS / frame-time / quality performance overlay during combat. */
+  showPerfHud: boolean;
 }
+
+export type AccessibilitySettings = AccessibilityConfig;
 
 export interface AccessibilityWorldTarget {
   hitstopScale?: number;
@@ -56,6 +60,7 @@ export const DEFAULT_ACCESSIBILITY: Readonly<AccessibilityConfig> = Object.freez
   hudScale: 1,
   gamepadGlyph: 'auto',
   confirmBeforeQuit: true,
+  showPerfHud: false,
 });
 
 function pickIntensity(v: unknown, fallback: IntensityLevel): IntensityLevel {
@@ -100,6 +105,10 @@ export function normalizeAccessibilityConfig(
       typeof src.confirmBeforeQuit === 'boolean'
         ? src.confirmBeforeQuit
         : DEFAULT_ACCESSIBILITY.confirmBeforeQuit,
+    showPerfHud:
+      typeof src.showPerfHud === 'boolean'
+        ? src.showPerfHud
+        : DEFAULT_ACCESSIBILITY.showPerfHud,
   };
 }
 
@@ -160,6 +169,7 @@ export class AccessibilityStore {
     root.dataset.reduceFlash = this.config.reduceFlash ? '1' : '0';
     root.dataset.colorblind = this.config.colorblindMode ? '1' : '0';
     root.dataset.hudScale = String(this.config.hudScale);
+    root.dataset.perfHud = this.config.showPerfHud ? '1' : '0';
   }
 
   /** Pushes all combat/render accessibility switches onto a live `CombatWorld`. */

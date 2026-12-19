@@ -111,7 +111,16 @@ import { mountDemoCompleteModal } from './ui/demo-ui.ts';
 import { getOnlinePaymentProviders, PAYMENT_PROVIDERS } from './monetization/payment.ts';
 import { createAdProvider, type RewardedPlacement } from './monetization/ads.ts';
 import { monetizationConfig } from './monetization/config.ts';
-import { FpsSampler, LOW_QUALITY_SCALE, createFpsSampler, renderQuality, setLowQuality } from './render/quality.ts';
+import {
+  FpsSampler,
+  LOW_QUALITY_SCALE,
+  createFpsSampler,
+  getLivePerfMetrics,
+  recordFrameDelta,
+  renderQuality,
+  resetLivePerfMetrics,
+  setLowQuality,
+} from './render/quality.ts';
 import { mountConfirmModal, mountLegalModal, mountPauseModal, mountSettingsModal } from './ui/settings-ui.ts';
 import { COSMETIC_UNLOCK_RULES, type StoreView } from './ui/store-ui.ts';
 import {
@@ -329,6 +338,13 @@ class AbyssApp {
 
   /** Combat simulation is frozen while true (pause menu, app in background). */
   private paused = false;
+  private pausedBackdropDirty = true;
+  private hudFrameCounter = 0;
+  private lastHudCombo = -1;
+  private lastHudEnemies = -1;
+  private lastHudBossHp = -1;
+  private lastPerfHudMs = 0;
+  private lastSnapParticles = 0;
   private fpsSamplerDesktop = true;
   private fpsSampler: FpsSampler = createFpsSampler(true);
   private adProvider = createAdProvider();
@@ -386,6 +402,11 @@ class AbyssApp {
     inputBindings.onChange(() => this.syncHudControlHints());
     accessibilityConfig.onChange(() => {
       if (this.world) accessibilityConfig.applyToWorld(this.world);
+      if (!accessibilityConfig.get().showPerfHud) {
+        this.hud?.setPerfHud(null);
+      } else {
+        this.lastPerfHudMs = 0;
+      }
       this.syncHudControlHints();
     });
     this.bindInputs();
@@ -613,6 +634,7 @@ class AbyssApp {
   private goBackground(): void {
     this.resetAllInputs();
     if (this.scene === 'combat' && this.world && !this.paused) this.openPauseMenu();
+    telemetry.flush();
     this.audio.suspendForBackground();
   }
 
@@ -645,6 +667,7 @@ class AbyssApp {
       onBeforeClose: async () => {
         if (this.run) saveRunSnapshot(this.run);
         this.persist();
+        telemetry.flush();
         await flushActiveMirroredStorage();
       },
     };
@@ -751,6 +774,7 @@ class AbyssApp {
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
+      this.pausedBackdropDirty = true;
     }
   }
 
@@ -775,6 +799,7 @@ class AbyssApp {
     this.gamepadInput = nextGp;
 
     if (this.scene === 'combat' && this.world && !this.paused) {
+      this.pausedBackdropDirty = true;
       this.accumSec += dt;
       const baseInput = this.getEffectiveInput();
       let consumedLatch = false;
@@ -798,25 +823,81 @@ class AbyssApp {
         this.accumSec -= FIXED_DT;
       }
       this.renderWorldFrame(this.world);
-      const snap = this.world.getSnapshot('combat');
-      this.hud?.update(snap);
-      this.hud?.setChallengeText(this.challengeHudText());
-      if (this.tutorial) {
-        const step = this.tutorial.update(this.world, baseInput, dt);
-        if (step === 'done') {
-          this.finishTutorial(false);
-          this.touchControls?.setGuideTarget(snap.coachHint?.target ?? null);
-        } else {
-          this.hud?.setTutorial(step);
-          this.touchControls?.setGuideTarget(step.highlightTarget);
+      recordFrameDelta(dt);
+
+      // Update HUD at ~30Hz (every 2nd frame) or immediately on critical state transitions;
+      // combined with cached DOM refs + dirty checking this eliminates >95% of combat DOM churn.
+      let aliveCount = 0;
+      let liveBossHp = -1;
+      const enemies = this.world.enemies;
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e.hp > 0 && e.state !== 'dead') {
+          aliveCount++;
+          if (e.isBoss && liveBossHp < 0) liveBossHp = e.hp;
         }
-      } else {
-        this.touchControls?.setGuideTarget(snap.coachHint?.target ?? null);
       }
-      this.touchControls?.update(snap);
+      const urgentHud =
+        this.hudFrameCounter === 0 ||
+        (this.hudFrameCounter & 1) === 0 ||
+        this.world.comboCount !== this.lastHudCombo ||
+        aliveCount !== this.lastHudEnemies ||
+        liveBossHp !== this.lastHudBossHp ||
+        this.world.awakeningCutInTimer > 0 ||
+        this.world.roomCleared ||
+        Boolean(this.tutorial);
+      this.hudFrameCounter++;
+
+      if (urgentHud) {
+        this.lastHudCombo = this.world.comboCount;
+        this.lastHudEnemies = aliveCount;
+        this.lastHudBossHp = liveBossHp;
+        const snap = this.world.getSnapshot('combat');
+        this.lastSnapParticles = snap.counts.particlesActive;
+        this.hud?.update(snap);
+        this.hud?.setChallengeText(this.challengeHudText());
+        if (this.tutorial) {
+          const step = this.tutorial.update(this.world, baseInput, dt);
+          if (step === 'done') {
+            this.finishTutorial(false);
+            this.touchControls?.setGuideTarget(snap.coachHint?.target ?? null);
+          } else {
+            this.hud?.setTutorial(step);
+            this.touchControls?.setGuideTarget(step.highlightTarget);
+          }
+        } else {
+          this.touchControls?.setGuideTarget(snap.coachHint?.target ?? null);
+        }
+        this.touchControls?.update(snap);
+      }
+
+      if (accessibilityConfig.get().showPerfHud) {
+        if (nowMs - this.lastPerfHudMs >= 250) {
+          this.lastPerfHudMs = nowMs;
+          const pm = getLivePerfMetrics(this.fpsSampler.isInWarmup());
+          const isEn = getLocale() === 'en-US';
+          const qTag = pm.qualityLow ? (isEn ? 'LOW' : '流畅') : isEn ? 'HIGH' : '高画质';
+          this.hud?.setPerfHud(
+            `${Math.round(pm.fps)} FPS · ${pm.avgFrameMs.toFixed(1)}ms · ${qTag} · P${this.lastSnapParticles}`,
+          );
+        }
+      } else if (this.lastPerfHudMs !== 0) {
+        this.lastPerfHudMs = 0;
+        this.hud?.setPerfHud(null);
+      }
+
       this.sampleFps(dt);
-    } else if (this.world && (this.paused || this.scene === 'boon_draft' || this.scene === 'extract_decision' || this.scene === 'gameover')) {
+    } else if (
+      this.world &&
+      this.pausedBackdropDirty &&
+      (this.paused ||
+        this.scene === 'boon_draft' ||
+        this.scene === 'extract_decision' ||
+        this.scene === 'gameover')
+    ) {
+      // Frozen backdrop renders ONCE instead of spinning GPU at 60Hz while paused/in modal
       this.renderWorldFrame(this.world);
+      this.pausedBackdropDirty = false;
     }
 
     requestAnimationFrame(this.loop);
@@ -2517,7 +2598,15 @@ class AbyssApp {
     if (!this.run) return;
     this.scene = 'combat';
     this.paused = false;
+    this.pausedBackdropDirty = true;
+    this.hudFrameCounter = 0;
+    this.lastHudCombo = -1;
+    this.lastHudEnemies = -1;
+    this.lastHudBossHp = -1;
+    this.lastPerfHudMs = 0;
     this.accumSec = 0;
+    this.fpsSampler.reset();
+    resetLivePerfMetrics();
     this.destroyCombatUi();
     this.modalLayer.innerHTML = '';
     this.syncPlayerLook(this.run.classId);
@@ -3716,6 +3805,9 @@ class AbyssApp {
       },
       get telemetrySummary() {
         return telemetry.getSummary();
+      },
+      get perfMetrics() {
+        return getLivePerfMetrics(self.fpsSampler.isInWarmup());
       },
     });
     Object.defineProperty(window, '__ABYSS_DEBUG__', {
