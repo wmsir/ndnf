@@ -67,19 +67,26 @@ export interface CombatHudHandlers {
 interface CachedSkillSlot {
   key: '1' | '2' | '3' | '4' | '5';
   moveId: string;
+  cd: number;
   mp: number;
   isAwk: boolean;
   btn: HTMLButtonElement | null;
   keyTag: HTMLElement | null;
+  sweepEl: HTMLElement | null;
   overlay: HTMLElement | null;
   costEl: HTMLElement | null;
   lastOnCd: boolean;
   lastLowMp: boolean;
   lastAwkReady: boolean;
+  lastCdPct: number;
   lastAwkPct: string;
   lastCostText: string;
   lastCdVisible: boolean;
   lastCdText: string;
+  pressTimer: number | null;
+  castTimer: number | null;
+  rejectTimer: number | null;
+  readyTimer: number | null;
 }
 
 interface CachedBossDom {
@@ -150,8 +157,11 @@ export class CombatHudView {
   private elTutorialStep: HTMLElement | null = null;
   private elTutorialText: HTMLElement | null = null;
   private elPotHpBtn: HTMLElement | null = null;
+  private elPotMpBtn: HTMLElement | null = null;
   private elPotHpKey: HTMLElement | null = null;
   private elPotMpKey: HTMLElement | null = null;
+  private potHpPressTimer: number | null = null;
+  private potMpPressTimer: number | null = null;
   private elPotHpCnt: HTMLElement | null = null;
   private elPotMpCnt: HTMLElement | null = null;
   private elKbHint: HTMLElement | null = null;
@@ -170,6 +180,7 @@ export class CombatHudView {
   private elCutin: HTMLElement | null = null;
   private elCutinTitle: HTMLElement | null = null;
   private elPerfBadge: HTMLElement | null = null;
+  private elSkillDock: HTMLElement | null = null;
   private skillSlots: CachedSkillSlot[] = [];
 
   // Persistent Boss/Pillar DOM skeleton cache (never rebuilds innerHTML per frame!)
@@ -227,6 +238,7 @@ export class CombatHudView {
   private lastChallengeText = '';
   private lastPerfVisible = false;
   private lastPerfText = '';
+  private lastInComboChain = false;
 
   constructor(
     root: HTMLElement,
@@ -248,6 +260,71 @@ export class CombatHudView {
 
   triggerCutIn(moveName: string): void {
     this.cutInMoveName = moveName;
+  }
+
+  /** Tactile press pulse when keyboard/gamepad/click triggers a skill or potion slot. */
+  triggerButtonPress(target: '1' | '2' | '3' | '4' | '5' | 'pot-hp' | 'pot-mp'): void {
+    if (target === 'pot-hp') {
+      const btn = this.elPotHpBtn;
+      if (!btn) return;
+      if (this.potHpPressTimer !== null) window.clearTimeout(this.potHpPressTimer);
+      btn.classList.add('is-pressed');
+      this.potHpPressTimer = window.setTimeout(() => {
+        btn.classList.remove('is-pressed');
+        this.potHpPressTimer = null;
+      }, 160);
+      return;
+    }
+    if (target === 'pot-mp') {
+      const btn = this.elPotMpBtn;
+      if (!btn) return;
+      if (this.potMpPressTimer !== null) window.clearTimeout(this.potMpPressTimer);
+      btn.classList.add('is-pressed');
+      this.potMpPressTimer = window.setTimeout(() => {
+        btn.classList.remove('is-pressed');
+        this.potMpPressTimer = null;
+      }, 160);
+      return;
+    }
+    const slot = this.skillSlots[Number(target) - 1];
+    if (!slot?.btn) return;
+    if (slot.pressTimer !== null) window.clearTimeout(slot.pressTimer);
+    slot.btn.classList.add('is-pressed');
+    slot.pressTimer = window.setTimeout(() => {
+      slot.btn?.classList.remove('is-pressed');
+      slot.pressTimer = null;
+    }, 160);
+  }
+
+  /** Crisp golden cast-launch flash on a desktop skill slot. */
+  triggerButtonCast(slotKey: '1' | '2' | '3' | '4' | '5'): void {
+    const slot = this.skillSlots[Number(slotKey) - 1];
+    if (!slot?.btn) return;
+    const btn = slot.btn;
+    if (slot.castTimer !== null) window.clearTimeout(slot.castTimer);
+    btn.classList.remove('is-casting');
+    requestAnimationFrame(() => btn.classList.add('is-casting'));
+    slot.castTimer = window.setTimeout(() => {
+      btn.classList.remove('is-casting');
+      slot.castTimer = null;
+    }, 280);
+  }
+
+  /** Micro-shake & color feedback when a skill is pressed while on CD / low MP / Awakening < 100%. */
+  triggerButtonReject(
+    slotKey: '1' | '2' | '3' | '4' | '5',
+    reason: 'cd' | 'mp' | 'awakening',
+  ): void {
+    const slot = this.skillSlots[Number(slotKey) - 1];
+    if (!slot?.btn) return;
+    const btn = slot.btn;
+    if (slot.rejectTimer !== null) window.clearTimeout(slot.rejectTimer);
+    btn.classList.remove('is-reject', 'reject-cd', 'reject-mp', 'reject-awakening');
+    requestAnimationFrame(() => btn.classList.add('is-reject', `reject-${reason}`));
+    slot.rejectTimer = window.setTimeout(() => {
+      btn.classList.remove('is-reject', 'reject-cd', 'reject-mp', 'reject-awakening');
+      slot.rejectTimer = null;
+    }, 240);
   }
 
   /** Optional performance HUD badge (`FPS · ms · quality · particles`); null hides it. */
@@ -351,6 +428,7 @@ export class CombatHudView {
     this.lastChallengeText = '';
     this.lastPerfVisible = false;
     this.lastPerfText = '';
+    this.lastInComboChain = false;
   }
 
   private renderShell(): void {
@@ -368,6 +446,7 @@ export class CombatHudView {
         <span class="skill-key-tag" data-skill-key-label="${sk.key}">${sk.key}</span>
         <span class="skill-medallion-core">
           <span class="skill-medallion-svg">${getSkillIconSvg(sk.moveId)}</span>
+          <span class="skill-cd-sweep" data-cd-sweep="${sk.key}"></span>
           <span class="skill-cd-overlay ui-hidden" data-cd-overlay="${sk.key}"></span>
         </span>
         <span class="skill-slot-name">${esc(shortName)}</span>
@@ -470,7 +549,7 @@ export class CombatHudView {
         <div class="combat-hud-bottom">
           <div id="hud-bond-wrap" class="hud-bond-desktop" style="pointer-events:auto;"></div>
 
-          <div class="skill-dock">
+          <div class="skill-dock" id="hud-skill-dock">
             ${skillBtns}
             <div class="skill-dock-divider"></div>
             <button class="skill-slot-btn pot-slot" id="hud-pot-hp" type="button" title="使用生命药水 [Q]">
@@ -531,6 +610,7 @@ export class CombatHudView {
     this.elTutorialStep = q('#hud-tutorial-step');
     this.elTutorialText = q('#hud-tutorial-text');
     this.elPotHpBtn = q('#hud-pot-hp');
+    this.elPotMpBtn = q('#hud-pot-mp');
     this.elPotHpKey = q('#hud-pot-hp-key');
     this.elPotMpKey = q('#hud-pot-mp-key');
     this.elPotHpCnt = q('#hud-pot-hp-cnt');
@@ -551,6 +631,7 @@ export class CombatHudView {
     this.elCutin = q('#hud-cutin');
     this.elCutinTitle = q('#hud-cutin-title');
     this.elPerfBadge = q('#hud-perf-badge');
+    this.elSkillDock = q('#hud-skill-dock');
 
     this.skillSlots = this.classDef.skills.map((sk) => {
       const btn = q<HTMLButtonElement>(`[data-skill-key="${sk.key}"]`);
@@ -558,31 +639,41 @@ export class CombatHudView {
       return {
         key: sk.key,
         moveId: sk.moveId,
+        cd: sk.cd,
         mp: sk.mp,
         isAwk,
         btn,
         keyTag: q(`[data-skill-key-label="${sk.key}"]`),
+        sweepEl: q(`[data-cd-sweep="${sk.key}"]`),
         overlay: q(`[data-cd-overlay="${sk.key}"]`),
         costEl: q(`[data-skill-cost="${sk.key}"]`),
         lastOnCd: false,
         lastLowMp: false,
         lastAwkReady: false,
+        lastCdPct: 0,
         lastAwkPct: '',
         lastCostText: isAwk ? '0%' : `${sk.mp}MP`,
         lastCdVisible: false,
         lastCdText: '',
+        pressTimer: null,
+        castTimer: null,
+        rejectTimer: null,
+        readyTimer: null,
       };
     });
 
     for (const slot of this.skillSlots) {
       slot.btn?.addEventListener('click', () => {
+        this.triggerButtonPress(slot.key);
         this.handlers.onSkillClick(slot.key);
       });
     }
     this.elPotHpBtn?.addEventListener('click', () => {
+      this.triggerButtonPress('pot-hp');
       this.handlers.onUsePotion('hp');
     });
-    q('#hud-pot-mp')?.addEventListener('click', () => {
+    this.elPotMpBtn?.addEventListener('click', () => {
+      this.triggerButtonPress('pot-mp');
       this.handlers.onUsePotion('mp');
     });
     this.elAudioBtn?.addEventListener('click', () => {
@@ -1144,14 +1235,34 @@ export class CombatHudView {
       if (this.elPotMpCnt) this.elPotMpCnt.textContent = `×${snap.potions.mp}`;
     }
 
-    // Skill cooldowns & awakening progress (100% cached refs + dirty-checked)
+    // Skill cooldowns, radial sweeps, just-ready shimmer, combo-cancel rim & awakening progress
+    const inComboChain = p.comboStep >= 1;
+    if (inComboChain !== this.lastInComboChain) {
+      this.lastInComboChain = inComboChain;
+      this.elSkillDock?.classList.toggle('in-combo-chain', inComboChain);
+    }
     for (let i = 0; i < this.skillSlots.length; i++) {
       const slot = this.skillSlots[i];
       const cd = p.skillCooldowns[slot.moveId] ?? 0;
       const onCd = cd > 0.05;
       const lowMp = !slot.isAwk && p.mp < slot.mp && !onCd;
       const awkReady = slot.isAwk && p.awakeningCharge >= 100 && !onCd;
+      // Quantize radial sweep to 5% steps to keep DOM mutations strictly <50/s
+      const cdPct = onCd
+        ? Math.min(100, Math.max(0, Math.round(((cd / Math.max(0.5, slot.cd)) * 100) / 5) * 5))
+        : 0;
+
       if (slot.btn) {
+        if (slot.lastOnCd && !onCd) {
+          const btnRef = slot.btn;
+          if (slot.readyTimer !== null) window.clearTimeout(slot.readyTimer);
+          btnRef.classList.remove('just-ready');
+          requestAnimationFrame(() => btnRef.classList.add('just-ready'));
+          slot.readyTimer = window.setTimeout(() => {
+            btnRef.classList.remove('just-ready');
+            slot.readyTimer = null;
+          }, 440);
+        }
         if (onCd !== slot.lastOnCd) {
           slot.lastOnCd = onCd;
           slot.btn.classList.toggle('on-cd', onCd);
@@ -1168,6 +1279,10 @@ export class CombatHudView {
           slot.lastAwkPct = awkPct;
           slot.btn.style.setProperty('--awk-pct', awkPct);
         }
+      }
+      if (slot.sweepEl && cdPct !== slot.lastCdPct) {
+        slot.lastCdPct = cdPct;
+        slot.sweepEl.style.setProperty('--cd-pct', `${cdPct}%`);
       }
       if (slot.costEl && slot.isAwk) {
         const wantCost = onCd

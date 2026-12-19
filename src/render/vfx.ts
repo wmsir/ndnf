@@ -1115,36 +1115,136 @@ export function renderVfxEvents(
       ctx.fillStyle = grad;
       ctx.fillRect(sx - beamW, sy - 460, beamW * 2, 460);
     } else if (ev.kind === 'cast_ring') {
-      const r = (ev.radius ?? 76) * (0.42 + p * 0.68);
+      // Layered elemental magic sigil ring on the floor (zero shadowBlur, zero per-frame allocs)
+      const baseR = ev.radius ?? 76;
+      const isAwakening = baseR >= 95;
+      const easeOut = 1 - (1 - p) * (1 - p);
+      const r = baseR * (0.5 + easeOut * 0.54);
+      const pulseR = baseR * (0.56 + p * 0.78);
+      const col = ev.color || '#ffd56b';
+      const alphaScale = reduceFlash ? 0.55 : 1;
+
       ctx.save();
       ctx.translate(sx, ev.y);
-      ctx.scale(1, 0.42);
-      ctx.rotate(simTime * 3.5);
-      ctx.strokeStyle = ev.color || '#ffd56b';
-      ctx.lineWidth = 3.5 * fade + 1;
-      ctx.setLineDash([14, 9]);
+      ctx.scale(1, 0.4);
+
+      // Soft translucent elemental energy pool inside sigil
+      ctx.globalAlpha = fade * 0.16 * alphaScale;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.88, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Expanding outer energy pulse shockwave
+      ctx.globalAlpha = fade * fade * 0.82 * alphaScale;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = (isAwakening ? 4.2 : 3.2) * fade + 0.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Primary rotating dashed sigil rim
+      ctx.save();
+      ctx.rotate(simTime * 3.2);
+      ctx.globalAlpha = fade * 0.92 * alphaScale;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = (isAwakening ? 4.0 : 3.2) * fade + 1;
+      ctx.setLineDash(isAwakening ? [16, 8] : [12, 8]);
       ctx.beginPath();
       ctx.arc(0, 0, r, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.2 * fade;
+      ctx.lineWidth = 1.6 * fade + 0.6;
       ctx.beginPath();
-      ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+      ctx.arc(0, 0, r * 0.9, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
 
-      for (let s = 0; s < 6; s++) {
-        const ang = (s * Math.PI) / 3 + p * 1.4;
+      // Counter-rotating inner rune ticks & geometric star polygon
+      ctx.save();
+      ctx.rotate(-simTime * 3.8);
+      const tickCount = renderQuality.low ? 6 : isAwakening ? 12 : 8;
+      const tickIn = r * 0.66;
+      const tickOut = r * 0.86;
+      for (let tIdx = 0; tIdx < tickCount; tIdx++) {
+        const a = (tIdx * Math.PI * 2) / tickCount;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        ctx.strokeStyle = tIdx % 2 === 0 ? '#ffffff' : col;
+        ctx.globalAlpha = fade * (tIdx % 2 === 0 ? 0.88 : 0.72) * alphaScale;
+        ctx.lineWidth = (tIdx % 2 === 0 ? 2.4 : 1.8) * fade + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(ca * tickIn, sa * tickIn);
+        ctx.lineTo(ca * tickOut, sa * tickOut);
+        ctx.stroke();
+      }
+
+      if (!renderQuality.low) {
+        const polyR = r * 0.64;
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = fade * 0.78 * alphaScale;
+        ctx.lineWidth = 2.0 * fade + 0.6;
+        if (isAwakening) {
+          // 6-point hexagram sigil (two counter-oriented triangles) for Awakening casts
+          for (let tri = 0; tri < 2; tri++) {
+            const baseA = tri * (Math.PI / 3);
+            ctx.beginPath();
+            for (let v = 0; v < 3; v++) {
+              const va = baseA + (v * Math.PI * 2) / 3;
+              const vx = Math.cos(va) * polyR;
+              const vy = Math.sin(va) * polyR;
+              if (v === 0) ctx.moveTo(vx, vy);
+              else ctx.lineTo(vx, vy);
+            }
+            ctx.closePath();
+            ctx.stroke();
+          }
+        } else {
+          // Crisp 4-point arcane diamond sigil for Skills 1-4
+          ctx.beginPath();
+          ctx.moveTo(polyR, 0);
+          ctx.lineTo(0, polyR);
+          ctx.lineTo(-polyR, 0);
+          ctx.lineTo(0, -polyR);
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
+
+      // Razor-bright white core inner ring
+      ctx.globalAlpha = fade * (p < 0.35 ? 0.96 : 0.74) * alphaScale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = (isAwakening ? 2.6 : 2.1) * fade + 0.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.45, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      ctx.restore();
+
+      // Rising elemental rune filaments ascending off the sigil perimeter
+      const streakCount = renderQuality.low ? 4 : isAwakening ? 8 : 6;
+      const stepAng = (Math.PI * 2) / streakCount;
+      for (let s = 0; s < streakCount; s++) {
+        const ang = s * stepAng + p * 1.45;
         const rx = sx + Math.cos(ang) * r * 0.78;
-        const ry = ev.y + Math.sin(ang) * r * 0.32;
-        const hStreak = 58 * (1 - p * 0.45);
-        ctx.strokeStyle = ev.color || '#ffd56b';
-        ctx.lineWidth = 2.4 * fade;
+        const ry = ev.y + Math.sin(ang) * r * 0.31;
+        const hStreak = (isAwakening ? 74 : 56) * (1 - p * 0.42);
+        const topY = ry - hStreak - p * (isAwakening ? 54 : 40);
+        ctx.globalAlpha = fade * 0.85 * alphaScale;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = (isAwakening ? 2.8 : 2.3) * fade + 0.5;
         ctx.beginPath();
         ctx.moveTo(rx, ry);
-        ctx.lineTo(rx, ry - hStreak - p * 42);
+        ctx.lineTo(rx, topY);
         ctx.stroke();
+        if (!renderQuality.low && s % 2 === 0) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5 * fade + 0.4;
+          ctx.beginPath();
+          ctx.moveTo(rx, topY + 14);
+          ctx.lineTo(rx, topY - 4);
+          ctx.stroke();
+        }
       }
     } else if (ev.kind === 'combo_finisher') {
       const f = ev.facing ?? 1;

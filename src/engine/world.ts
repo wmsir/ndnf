@@ -109,6 +109,14 @@ export interface PlayerBuildBonuses {
   potionMax?: number;
 }
 
+export type WorldCombatCallbacks = CombatCallbacks & {
+  onSkillCast?: (slotKey: '1' | '2' | '3' | '4' | '5') => void;
+  onSkillRejected?: (
+    slotKey: '1' | '2' | '3' | '4' | '5',
+    reason: 'cd' | 'mp' | 'awakening',
+  ) => void;
+};
+
 export interface CombatWorldOptions {
   classId: ClassId;
   difficultyId: DifficultyId;
@@ -143,7 +151,7 @@ export interface CombatWorldOptions {
   /** Equipped cosmetic dash/kill VFX trail colors (purely visual). */
   cosmeticTrail?: { id: string; primaryColor: string; secondaryColor: string } | null;
   audio?: AudioEngine;
-  callbacks: CombatCallbacks;
+  callbacks: WorldCombatCallbacks;
 }
 
 function createMulberry32(seed: number): () => number {
@@ -274,7 +282,7 @@ export class CombatWorld {
   private vfxRng: () => number;
   private nextId = 1;
   private audio?: AudioEngine;
-  private callbacks: CombatCallbacks;
+  private callbacks: WorldCombatCallbacks;
   private prevInput: InputState = {
     left: false,
     right: false,
@@ -1175,28 +1183,41 @@ export class CombatWorld {
     if (!slot) return false;
 
     const cdLeft = this.player.skillCooldowns[slot.moveId] ?? 0;
-    if (cdLeft > 0) return false;
+    if (cdLeft > 0) {
+      this.callbacks.onSkillRejected?.(slot.key, 'cd');
+      return false;
+    }
 
     if (slot.requiresAwakening && this.player.awakeningCharge < 100) {
+      this.callbacks.onSkillRejected?.(slot.key, 'awakening');
       this.callbacks.onToast('觉醒能量尚未蓄满 (需 100%)', 'warn');
       return false;
     }
 
     if (this.player.mp < slot.mp) {
+      this.callbacks.onSkillRejected?.(slot.key, 'mp');
       this.callbacks.onToast('魔力不足!', 'warn');
       return false;
     }
 
     const currMove = getAnyMoveDef(this.player.moveId);
+    const inLockedSkillWindow =
+      this.player.state === 'skill' &&
+      currMove !== null &&
+      currMove !== undefined &&
+      (currMove.kind === 'awakening' ||
+        (!slot.requiresAwakening &&
+          currMove.cancelAfter !== undefined &&
+          this.player.moveTimer < currMove.cancelAfter));
     const blockedByState =
       this.player.freezeTimer > 0 ||
       this.player.state === 'knockdown' ||
-      (this.player.state === 'skill' && currMove?.kind === 'awakening');
+      inLockedSkillWindow;
     if (blockedByState) {
       if (this.player.freezeTimer <= 0) {
         this.skillBufferSlot = slotIndex;
         this.skillBufferAim = aimFacing;
-        this.skillBufferTimer = 0.22;
+        this.skillBufferTimer = 0.24;
       }
       return false;
     }
@@ -1211,8 +1232,33 @@ export class CombatWorld {
     this.skillBufferTimer = 0;
     this.airSlamActive = false;
 
+    // Facing lock at cast start: explicit aimDir > held horizontal input > soft-face nearest enemy (<=260px)
     if (aimFacing === 1 || aimFacing === -1) {
       this.player.facing = aimFacing;
+    } else {
+      const heldX =
+        this.prevInput.moveX !== undefined && Number.isFinite(this.prevInput.moveX)
+          ? this.prevInput.moveX
+          : (this.prevInput.right ? 1 : 0) - (this.prevInput.left ? 1 : 0);
+      if (Math.abs(heldX) > 0.15) {
+        this.player.facing = heldX > 0 ? 1 : -1;
+      } else {
+        let bestDist = 260;
+        let bestDx = 0;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const e = this.enemies[i];
+          if (e.state === 'dead' || e.hp <= 0) continue;
+          const dx = e.x - this.player.x;
+          const d = Math.hypot(dx, (e.y - this.player.y) * 1.4);
+          if (d < bestDist && Math.abs(dx) > 8) {
+            bestDist = d;
+            bestDx = dx;
+          }
+        }
+        if (bestDx !== 0) {
+          this.player.facing = bestDx > 0 ? 1 : -1;
+        }
+      }
     }
 
     const chainCancelled =
@@ -1246,9 +1292,7 @@ export class CombatWorld {
     if (this.aspectId === 'bsk_mobile_vortex' && slot.moveId === 'bsk_skill2') aspectCdMult = 0.75;
     else if (this.aspectId === 'bm_double_iaido' && slot.moveId === 'bm_skill2') aspectCdMult = 0.8;
     else if (this.aspectId === 'wd_glacial_lance' && slot.moveId === 'wd_skill3') aspectCdMult = 0.78;
-    this.player.skillCooldowns[slot.moveId] = Number(
-      (slot.cd * cdrScale * aspectCdMult).toFixed(2),
-    );
+    this.player.skillCooldowns[slot.moveId] = Math.round(slot.cd * cdrScale * aspectCdMult * 100) / 100;
 
     if (slot.requiresAwakening) {
       this.player.awakeningCharge = 0;
@@ -1260,14 +1304,15 @@ export class CombatWorld {
       this.player.vz = Math.max(this.player.vz, 160);
     }
 
+    const elHint = slot.elementHint ?? move.element;
     const ringColor =
-      move.element === 'blood'
+      elHint === 'blood'
         ? '#ff3b56'
-        : move.element === 'thunder'
+        : elHint === 'thunder'
           ? '#4fd2ff'
-          : move.element === 'frost'
+          : elHint === 'frost'
             ? '#8ce9ff'
-            : move.element === 'void'
+            : elHint === 'void'
               ? '#b46bff'
               : classDef.accent;
     this.emitVfx({
@@ -1276,14 +1321,25 @@ export class CombatWorld {
       y: this.player.y,
       z: 2,
       facing: this.player.facing,
-      radius: slot.requiresAwakening ? 105 : 76,
+      radius: slot.requiresAwakening ? 105 : 78,
       color: ringColor,
-      duration: 0.36,
+      duration: 0.42,
     });
+    if (!slot.requiresAwakening) {
+      this.emitText(
+        this.player.x,
+        this.player.y,
+        this.player.z + this.player.height + (chainCancelled ? 44 : 26),
+        `「${slot.shortName ?? slot.name}」`,
+        ringColor,
+        false,
+      );
+    }
     if (!slot.requiresAwakening && move.activeStart >= 0.14) {
       this.audio?.playSfx('skill_charge');
     }
     this.callbacks.onHaptic?.(slot.requiresAwakening ? [20, 28, 42] : 16);
+    this.callbacks.onSkillCast?.(slot.key);
 
     this.startActorMove(this.player, move);
 
@@ -1528,14 +1584,20 @@ export class CombatWorld {
     const leftPressed = input.left && !this.prevInput.left;
     const rightPressed = input.right && !this.prevInput.right;
 
-    const rawX =
+    let rawX =
       input.moveX !== undefined && Number.isFinite(input.moveX)
         ? clamp(input.moveX, -1, 1)
         : (input.right ? 1 : 0) - (input.left ? 1 : 0);
-    const rawY =
+    let rawY =
       input.moveY !== undefined && Number.isFinite(input.moveY)
         ? clamp(input.moveY, -1, 1)
         : (input.down ? 1 : 0) - (input.up ? 1 : 0);
+    // Normalize diagonal keyboard vector so diagonal speed matches cardinal/analog envelope (no 1.414x spike)
+    const rawMag = Math.hypot(rawX, rawY);
+    if (rawMag > 1) {
+      rawX /= rawMag;
+      rawY /= rawMag;
+    }
     const dirX = Math.abs(rawX) > 0.08 ? Math.sign(rawX) : 0;
     const dirY = Math.abs(rawY) > 0.08 ? Math.sign(rawY) : 0;
 
@@ -1581,8 +1643,17 @@ export class CombatWorld {
     if (canAct && this.skillBufferSlot !== null && this.skillBufferTimer > 0) {
       const slot = this.skillBufferSlot;
       const aim = this.skillBufferAim;
+      const bufferedDef = classDef.skills[slot];
       const curMove = getAnyMoveDef(p.moveId);
-      if (!(p.state === 'skill' && curMove?.kind === 'awakening')) {
+      const lockedInSkill =
+        p.state === 'skill' &&
+        curMove !== null &&
+        curMove !== undefined &&
+        (curMove.kind === 'awakening' ||
+          (!bufferedDef?.requiresAwakening &&
+            curMove.cancelAfter !== undefined &&
+            p.moveTimer < curMove.cancelAfter));
+      if (!lockedInSkill) {
         this.skillBufferSlot = null;
         this.skillBufferTimer = 0;
         this.triggerSkill(slot, aim);
@@ -1680,6 +1751,24 @@ export class CombatWorld {
             inMove = false;
             p.moveId = null;
             this.startAirAttack(dirX);
+          } else if (
+            // Clean post-skill tail recovery cancel into movement (never truncates active frames)
+            currMove &&
+            currMove.kind === 'skill' &&
+            (dirX !== 0 || dirY !== 0) &&
+            p.moveTimer >= currMove.activeEnd &&
+            p.moveTimer >=
+              Math.max(
+                scaledCancel ?? currMove.activeEnd,
+                currMove.duration * 0.82,
+              )
+          ) {
+            p.moveId = null;
+            p.moveTimer = 0;
+            p.superArmor = false;
+            this.activeChainCancelMult = 1;
+            p.state = p.z > 2 ? 'jump' : 'walk';
+            inMove = false;
           }
         }
       }
@@ -1740,10 +1829,22 @@ export class CombatWorld {
           const wantsDash =
             (this.dashKeyBuffer || Boolean(input.sprint) || p.state === 'dash') &&
             Math.abs(rawX) > 0.15;
+          const hasMoveInput = dirX !== 0 || dirY !== 0;
+          const targetVx = wantsDash
+            ? rawX * classDef.dashSpeed * speedMult
+            : rawX * classDef.moveSpeedX * speedMult;
+          const targetVy = rawY * classDef.moveSpeedY * speedMult;
+          // Crisp ~60ms accel / ~70ms decel ramp so starting/stopping feels cohesive, never snappy or muddy
+          const blendRate = p.z > 2 ? 16 : hasMoveInput ? 24 : 22;
+          const blend = Math.min(1, dt * blendRate);
+          p.vx += (targetVx - p.vx) * blend;
+          p.vy += (targetVy - p.vy) * blend;
+          if (!hasMoveInput) {
+            if (Math.abs(p.vx) < 8) p.vx = 0;
+            if (Math.abs(p.vy) < 6) p.vy = 0;
+          }
+          this.dashKeyBuffer = false;
           if (wantsDash) {
-            this.dashKeyBuffer = false;
-            p.vx = rawX * classDef.dashSpeed * speedMult;
-            p.vy = rawY * classDef.moveSpeedY * speedMult;
             if (p.z <= 2) p.state = 'dash';
             if (Math.floor(this.simTime * 20) !== Math.floor((this.simTime - dt) * 20)) {
               const dashTint =
@@ -1752,15 +1853,10 @@ export class CombatWorld {
                   : classDef.accent;
               this.emitAfterimage(p, dashTint);
             }
+          } else if (p.z > 2) {
+            p.state = 'jump';
           } else {
-            this.dashKeyBuffer = false;
-            p.vx = rawX * classDef.moveSpeedX * speedMult;
-            p.vy = rawY * classDef.moveSpeedY * speedMult;
-            if (p.z > 2) {
-              p.state = 'jump';
-            } else {
-              p.state = dirX !== 0 || dirY !== 0 ? 'walk' : 'idle';
-            }
+            p.state = hasMoveInput ? 'walk' : 'idle';
           }
         } else {
           p.vz = Math.min(p.vz, -820);
@@ -2614,9 +2710,9 @@ export class CombatWorld {
       }
     }
 
-    // Distance-driven walk/dash cadence + footstep events
+    // Distance-driven walk/dash cadence + footstep events (Y-lane weighted so vertical walk cadence matches X)
     if (actor.z <= 2 && (actor.state === 'walk' || actor.state === 'dash')) {
-      const movedDist = Math.hypot(actor.x - prevX, actor.y - prevY);
+      const movedDist = Math.hypot(actor.x - prevX, (actor.y - prevY) * 1.4);
       actor.walkDistAccum += movedDist;
       const stepPx = actor.state === 'dash' ? DASH_CADENCE_PX : WALK_CADENCE_PX;
       if (actor.walkDistAccum >= stepPx) {
@@ -4283,9 +4379,8 @@ export class CombatWorld {
       } else if (actor.state === 'jump' || actor.z > 4) {
         actor.spriteKey = actor.vz < -500 ? sprites.attack : actor.vz > 120 ? sprites.walk1 : sprites.walk2;
       } else if (actor.state === 'walk' || actor.state === 'dash') {
-        if (actor.walkPhase === 1) actor.spriteKey = sprites.walk1;
-        else if (actor.walkPhase === 3) actor.spriteKey = sprites.walk2;
-        else actor.spriteKey = sprites.idle;
+        // Alternate walk1 <-> walk2 smoothly mid-stride without blinking back to idle
+        actor.spriteKey = actor.walkPhase % 2 === 0 ? sprites.walk1 : sprites.walk2;
       } else {
         actor.spriteKey = sprites.idle;
       }

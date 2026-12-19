@@ -383,10 +383,17 @@ class AbyssApp {
     this.gamepad = new GamepadManager({
       isInLiveCombat: () => this.scene === 'combat' && Boolean(this.world) && !this.paused,
       onSkill: (slotIndex) => {
-        if (this.scene === 'combat' && !this.paused) this.world?.triggerSkill(slotIndex);
+        if (this.scene === 'combat' && !this.paused) {
+          const k = String(slotIndex + 1) as '1' | '2' | '3' | '4' | '5';
+          this.hud?.triggerButtonPress(k);
+          this.world?.triggerSkill(slotIndex);
+        }
       },
       onPotion: (kind) => {
-        if (this.scene === 'combat' && !this.paused) this.world?.usePotion(kind);
+        if (this.scene === 'combat' && !this.paused) {
+          this.hud?.triggerButtonPress(kind === 'hp' ? 'pot-hp' : 'pot-mp');
+          this.world?.usePotion(kind);
+        }
       },
       onPause: () => {
         if (this.scene === 'combat' && this.world) {
@@ -2657,6 +2664,14 @@ class AbyssApp {
         },
         onPlayerHurt: (heavy) => this.vibrate(heavy ? 40 : 18),
         onHaptic: (pattern) => this.vibrate(pattern),
+        onSkillCast: (slotKey) => {
+          this.hud?.triggerButtonCast(slotKey);
+          this.touchControls?.triggerSkillCast(Number(slotKey) - 1);
+        },
+        onSkillRejected: (slotKey, reason) => {
+          this.hud?.triggerButtonReject(slotKey, reason);
+          this.touchControls?.triggerSkillReject(Number(slotKey) - 1, reason);
+        },
       },
     });
     accessibilityConfig.applyToWorld(this.world);
@@ -3677,15 +3692,29 @@ class AbyssApp {
       this.setKeyInput(e.code, true);
 
       if (this.scene === 'combat' && this.world) {
-        if (inputBindings.matches('skill1', e.code)) this.world.triggerSkill(0);
-        else if (inputBindings.matches('skill2', e.code)) this.world.triggerSkill(1);
-        else if (inputBindings.matches('skill3', e.code)) this.world.triggerSkill(2);
-        else if (inputBindings.matches('skill4', e.code)) this.world.triggerSkill(3);
-        else if (inputBindings.matches('awakening', e.code)) {
+        if (inputBindings.matches('skill1', e.code)) {
+          this.hud?.triggerButtonPress('1');
+          this.world.triggerSkill(0);
+        } else if (inputBindings.matches('skill2', e.code)) {
+          this.hud?.triggerButtonPress('2');
+          this.world.triggerSkill(1);
+        } else if (inputBindings.matches('skill3', e.code)) {
+          this.hud?.triggerButtonPress('3');
+          this.world.triggerSkill(2);
+        } else if (inputBindings.matches('skill4', e.code)) {
+          this.hud?.triggerButtonPress('4');
+          this.world.triggerSkill(3);
+        } else if (inputBindings.matches('awakening', e.code)) {
           e.preventDefault();
+          this.hud?.triggerButtonPress('5');
           this.world.triggerSkill(4);
-        } else if (inputBindings.matches('potionHp', e.code)) this.world.usePotion('hp');
-        else if (inputBindings.matches('potionMp', e.code)) this.world.usePotion('mp');
+        } else if (inputBindings.matches('potionHp', e.code)) {
+          this.hud?.triggerButtonPress('pot-hp');
+          this.world.usePotion('hp');
+        } else if (inputBindings.matches('potionMp', e.code)) {
+          this.hud?.triggerButtonPress('pot-mp');
+          this.world.usePotion('mp');
+        }
       }
     });
 

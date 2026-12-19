@@ -1,12 +1,14 @@
 import type { Actor, DestructibleProp, LootDrop, ProjectileEntity } from '../types.ts';
 import { ELITE_AFFIXES } from '../systems/elite-affixes.ts';
 import {
+  DASH_CADENCE_PX,
   FLOOR_MAX_Y,
   FLOOR_MIN_Y,
   FORGE_CONFIG,
   RARITY_META,
   STAGE_H,
   STAGE_W,
+  WALK_CADENCE_PX,
   WORLD_ROOM_W,
 } from '../data/constants.ts';
 import type { CombatWorld } from '../engine/world.ts';
@@ -622,6 +624,28 @@ function drawBackground(
   ctx.restore();
 }
 
+interface ActorPoseState {
+  tiltRad: number;
+  skewX: number;
+  bobY: number;
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  flipVisual: number;
+  lastSimTime: number;
+}
+
+/** Per-actor damped locomotion & cast pose state (WeakMap avoids retention & zero per-frame allocs). */
+const actorPoseStates = new WeakMap<Actor, ActorPoseState>();
+
+function resolveElementAccent(element: string | undefined, fallback: string): string {
+  if (element === 'blood') return '#ff3b56';
+  if (element === 'thunder') return '#4fd2ff';
+  if (element === 'frost') return '#8ce9ff';
+  if (element === 'void') return '#b46bff';
+  return fallback;
+}
+
 function renderActor(
   ctx: CanvasRenderingContext2D,
   actor: Actor,
@@ -657,6 +681,7 @@ function renderActor(
 
   // Continuous walk/dash stride + jump/land squash-and-stretch + per-archetype attack/skill kinematics
   let offsetX = 0;
+  let shudderX = 0;
   let bobY = 0;
   let tiltRad = 0;
   let skewX = 0;
@@ -667,6 +692,7 @@ function renderActor(
   let smearTint: string | undefined;
   let rimColor: string | undefined;
   let windupGlintRatio = -1;
+  let inActiveStrikeWindow = false;
 
   if (actor.state === 'knockdown') {
     // Expressive horizontal ground-sprawl with subtle squash & flash shudder
@@ -676,7 +702,7 @@ function renderActor(
     scaleY = 0.84;
     bobY = 12;
     if (actor.flashTimer > 0 || hitstopActive) {
-      offsetX += Math.sin(simTime * 165) * 3.5;
+      shudderX += Math.sin(simTime * 165) * 3.5;
     }
   } else if (actor.state === 'hitstun') {
     const recoil = Math.min(1, Math.max(0.25, actor.hitstunTimer / 0.32));
@@ -690,7 +716,7 @@ function renderActor(
       scaleX = vzNorm > 0.2 ? 0.9 : 1.07;
       scaleY = vzNorm > 0.2 ? 1.12 : 0.93;
       if (actor.flashTimer > 0 || hitstopActive) {
-        offsetX += Math.sin(simTime * 165) * 4.5;
+        shudderX += Math.sin(simTime * 165) * 4.5;
       }
     } else {
       // Ground hitstun backward recoil tilt, impact compression & high-frequency micro-jitter
@@ -700,7 +726,7 @@ function renderActor(
       scaleY = 1.12 - 0.12 * (1 - recoil);
       offsetX = -actor.facing * 9 * recoil;
       if (actor.flashTimer > 0 || actor.hitstunTimer > 0.16 || hitstopActive) {
-        offsetX += Math.sin(simTime * 165) * 4.5;
+        shudderX += Math.sin(simTime * 165) * 4.5;
       }
     }
   } else if (actor.z > 2) {
@@ -710,6 +736,7 @@ function renderActor(
       const t = Math.min(dur, actor.moveTimer);
       const actStart = move?.activeStart ?? dur * 0.25;
       const actEnd = move?.activeEnd ?? dur * 0.72;
+      const airAccent = actor.isPlayer ? resolveElementAccent(move?.element, clsAccent) : clsAccent;
       if (t < actStart) {
         const u = t / Math.max(0.01, actStart);
         tiltRad = -actor.facing * 0.2 * u;
@@ -717,6 +744,7 @@ function renderActor(
         scaleX = 1 - 0.09 * u;
         scaleY = 1 + 0.1 * u;
       } else if (t <= actEnd) {
+        inActiveStrikeWindow = true;
         const s = (t - actStart) / Math.max(0.01, actEnd - actStart);
         tiltRad = actor.facing * (0.26 - s * 0.08);
         skewX = -actor.facing * (0.18 - s * 0.06);
@@ -725,13 +753,13 @@ function renderActor(
         scaleY = 0.88 + s * 0.05;
         smearOffsetX = -actor.facing * 16;
         smearAlpha = 0.34 * (1 - s * 0.5);
-        smearTint = clsAccent;
-        rimColor = clsAccent;
+        smearTint = airAccent;
+        rimColor = airAccent;
         // Mid-air foothold shock ring during aerial combo
         if (actor.isPlayer) {
           ctx.save();
           ctx.globalCompositeOperation = 'lighter';
-          ctx.strokeStyle = clsAccent;
+          ctx.strokeStyle = airAccent;
           ctx.globalAlpha = 0.55 * (1 - s * 0.5);
           ctx.lineWidth = 2.2;
           ctx.beginPath();
@@ -741,10 +769,11 @@ function renderActor(
         }
       } else {
         const r = Math.min(1, (t - actEnd) / Math.max(0.01, dur - actEnd));
-        tiltRad = actor.facing * 0.14 * (1 - r);
-        skewX = -actor.facing * 0.08 * (1 - r);
-        scaleX = 1.05 - 0.05 * r;
-        scaleY = 0.95 + 0.05 * r;
+        const easeR = r * r * (3 - 2 * r);
+        tiltRad = actor.facing * 0.14 * (1 - easeR);
+        skewX = -actor.facing * 0.08 * (1 - easeR);
+        scaleX = 1.05 - 0.05 * easeR;
+        scaleY = 0.95 + 0.05 * easeR;
       }
     } else if (actor.vz < -500) {
       // Air Dive Slam blazing descent cone + speed lines
@@ -822,17 +851,20 @@ function renderActor(
       skewX = actor.facing * 0.05;
     }
   } else if (actor.state === 'walk' || actor.state === 'dash') {
-    const strideStep = actor.state === 'dash' ? 96 : 64;
-    const stride = (actor.walkPhase + Math.min(1, actor.walkDistAccum / strideStep)) * (Math.PI * 0.5);
-    const stepArc = Math.abs(Math.sin(stride));
-    const moveSpeed = Math.hypot(actor.vx, actor.vy * 1.45);
-    const spdRatio = Math.max(0.45, Math.min(1.85, moveSpeed / Math.max(1, actor.moveSpeedX)));
+    const strideStep = actor.state === 'dash' ? DASH_CADENCE_PX : WALK_CADENCE_PX;
+    const phaseFrac = Math.min(0.999, Math.max(0, actor.walkDistAccum / strideStep));
+    // Continuous stride angle synced so |cos(stride)| hits 0 on exact footstep contacts (walkPhase 1 & 3)
+    const stride = (actor.walkPhase + phaseFrac) * (Math.PI * 0.5);
+    const stepArc = Math.abs(Math.cos(stride));
+    const normVx = actor.vx / Math.max(1, actor.moveSpeedX);
+    const normVy = actor.vy / Math.max(1, actor.moveSpeedY);
+    const spdRatio = Math.max(0.35, Math.min(1.65, Math.hypot(normVx, normVy)));
     if (actor.state === 'dash') {
-      bobY = -stepArc * 9.5;
-      tiltRad = actor.facing * (0.12 + 0.04 * (spdRatio - 1));
-      skewX = -actor.facing * 0.17;
-      scaleX = 1.1;
-      scaleY = 0.91;
+      bobY = -stepArc * 8.5;
+      tiltRad = actor.facing * (0.11 + 0.03 * Math.max(0, spdRatio - 1));
+      skewX = -actor.facing * 0.14;
+      scaleX = 1.08;
+      scaleY = 0.93;
       smearOffsetX = -actor.facing * 14;
       smearAlpha = 0.24;
       smearTint =
@@ -861,11 +893,15 @@ function renderActor(
         ctx.restore();
       }
     } else {
-      bobY = -stepArc * (5.5 + 3.2 * Math.min(1.1, spdRatio));
-      tiltRad = actor.facing * (0.04 + Math.cos(stride) * 0.035) * Math.min(1.15, spdRatio);
-      skewX = -actor.facing * (0.045 + Math.cos(stride) * 0.038) * Math.min(1.15, spdRatio);
-      scaleY = 1 + (stepArc - 0.45) * 0.068;
-      scaleX = 1 / scaleY;
+      // Consistent grounded walk stride across X, Y-lane, and diagonal movement (cohesive silhouette, no rubber distortion)
+      const walkSpeedScale = Math.min(1.05, spdRatio);
+      const horizFactor = Math.min(1, Math.abs(normVx));
+      const leanMag = 0.55 + 0.45 * horizFactor;
+      bobY = -stepArc * (4.6 + 2.4 * walkSpeedScale);
+      tiltRad = actor.facing * (0.032 * leanMag + Math.sin(stride) * 0.022) * walkSpeedScale;
+      skewX = -actor.facing * (0.03 * leanMag + Math.sin(stride) * 0.02) * walkSpeedScale;
+      scaleY = 1 + (stepArc - 0.5) * 0.028;
+      scaleX = 1 - (stepArc - 0.5) * 0.024;
     }
   } else if (actor.state === 'attack' || actor.state === 'skill') {
     const move = getAnyMoveDef(actor.moveId);
@@ -874,6 +910,7 @@ function renderActor(
     const actStart = move?.activeStart ?? dur * 0.25;
     const actEnd = move?.activeEnd ?? dur * 0.72;
     const vfx = move?.vfxKind ?? '';
+    const skillAccent = actor.isPlayer ? resolveElementAccent(move?.element, clsAccent) : clsAccent;
     const isLauncher = (move?.launchZ ?? 0) > 220;
     const isN2 = Boolean(move?.id.endsWith('_n2'));
     const isN3 = Boolean(move?.id.endsWith('_n3'));
@@ -891,29 +928,30 @@ function renderActor(
       vfx === 'awakening_frost';
 
     if (t < actStart) {
-      // Windup coil anticipation
+      // Windup coil anticipation (smooth ease-out into cast release)
       const u = t / Math.max(0.01, actStart);
-      tiltRad = -actor.facing * (0.16 * u);
-      skewX = actor.facing * (0.14 * u);
-      scaleX = 1 - 0.11 * u;
-      scaleY = 1 + 0.12 * u;
-      offsetX = -actor.facing * (7 * u);
+      const easeU = 1 - (1 - u) * (1 - u);
+      tiltRad = -actor.facing * (0.16 * easeU);
+      skewX = actor.facing * (0.14 * easeU);
+      scaleX = 1 - 0.1 * easeU;
+      scaleY = 1 + 0.11 * easeU;
+      offsetX = -actor.facing * (7 * easeU);
       if (isSlamSkill) {
-        bobY = -26 * Math.sin(u * Math.PI * 0.65);
+        bobY = -26 * Math.sin(easeU * Math.PI * 0.65);
       } else if (move?.kind === 'awakening') {
-        bobY = -20 * u;
+        bobY = -20 * easeU;
       }
 
-      // Skill / N4 finisher windup convergence streaks + core flash
+      // Skill / N4 finisher windup convergence streaks + elemental core flash
       if (actor.isPlayer && ((actor.state === 'skill' && actStart >= 0.08) || isN4)) {
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = 0.45 + 0.45 * u;
-        const chargeR = (move?.kind === 'awakening' ? 74 : 56) * (1 - u * 0.55);
-        ctx.strokeStyle = clsAccent;
+        ctx.globalAlpha = (reduceFlash ? 0.26 : 0.45) + (reduceFlash ? 0.24 : 0.45) * easeU;
+        const chargeR = (move?.kind === 'awakening' ? 74 : 56) * (1 - easeU * 0.55);
+        ctx.strokeStyle = skillAccent;
         ctx.lineWidth = move?.kind === 'awakening' ? 3.2 : 2.6;
         ctx.beginPath();
-        ctx.ellipse(sx, groundY, 54 * (1 - u * 0.36), 19 * (1 - u * 0.36), 0, 0, Math.PI * 2);
+        ctx.ellipse(sx, groundY, 54 * (1 - easeU * 0.36), 19 * (1 - easeU * 0.36), 0, 0, Math.PI * 2);
         ctx.stroke();
         const rayCount = move?.kind === 'awakening' ? 8 : 6;
         for (let k = 0; k < rayCount; k++) {
@@ -923,9 +961,9 @@ function renderActor(
           ctx.lineTo(sx + actor.facing * 18, sy - 66 + bobY);
           ctx.stroke();
         }
-        ctx.fillStyle = u > 0.72 ? '#ffffff' : clsAccent;
+        ctx.fillStyle = u > 0.72 ? '#ffffff' : skillAccent;
         ctx.beginPath();
-        ctx.arc(sx + actor.facing * 18, sy - 66 + bobY, (isN4 ? 5 : 7) + 10 * u, 0, Math.PI * 2);
+        ctx.arc(sx + actor.facing * 18, sy - 66 + bobY, (isN4 ? 5 : 7) + 10 * easeU, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
         if (u > 0.7) rimColor = '#ffffff';
@@ -935,8 +973,9 @@ function renderActor(
       }
     } else if (t <= actEnd) {
       // Strike release peak — tailored per combo step & skill archetype
+      inActiveStrikeWindow = true;
       const s = (t - actStart) / Math.max(0.01, actEnd - actStart);
-      rimColor = clsAccent;
+      rimColor = skillAccent;
       if (isWhirlSkill) {
         const spin = Math.cos(t * 36);
         scaleX = 0.76 + 0.38 * Math.abs(spin);
@@ -945,11 +984,11 @@ function renderActor(
         skewX = -actor.facing * 0.12 * spin;
         smearOffsetX = -actor.facing * 14 * Math.sign(spin || 1);
         smearAlpha = 0.34;
-        smearTint = clsAccent;
+        smearTint = skillAccent;
         // Orbiting horizontal tornado bands around torso
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.strokeStyle = clsAccent;
+        ctx.strokeStyle = skillAccent;
         ctx.lineWidth = 3;
         ctx.globalAlpha = 0.65;
         for (let ring = 0; ring < 2; ring++) {
@@ -967,7 +1006,7 @@ function renderActor(
         scaleY = 0.86 + s * 0.05;
         smearOffsetX = -actor.facing * 24;
         smearAlpha = 0.42 * (1 - s * 0.45);
-        smearTint = clsAccent;
+        smearTint = skillAccent;
       } else if (isSlamSkill) {
         bobY = s < 0.22 ? -18 * (1 - s / 0.22) : 4 * (1 - s);
         tiltRad = actor.facing * (0.24 - s * 0.08);
@@ -976,7 +1015,7 @@ function renderActor(
         scaleY = s < 0.22 ? 1.12 : 0.82 + s * 0.1;
         smearOffsetX = -actor.facing * 12;
         smearAlpha = 0.32 * (1 - s * 0.6);
-        smearTint = clsAccent;
+        smearTint = skillAccent;
       } else if (isRisingSkill) {
         bobY = -34 * Math.sin(s * Math.PI);
         tiltRad = -actor.facing * 0.12;
@@ -985,7 +1024,7 @@ function renderActor(
         scaleY = 1.16 - s * 0.08;
         smearOffsetX = -actor.facing * 10;
         smearAlpha = 0.35 * (1 - s * 0.5);
-        smearTint = clsAccent;
+        smearTint = skillAccent;
       } else if (isCasterSkill || move?.kind === 'awakening') {
         bobY = (move?.kind === 'awakening' ? -22 : -15) - Math.sin(simTime * 12) * 4;
         tiltRad = -actor.facing * 0.06;
@@ -998,7 +1037,7 @@ function renderActor(
           ctx.globalCompositeOperation = 'lighter';
           ctx.translate(sx - actor.facing * 8, sy - 82 + bobY);
           ctx.rotate(simTime * 4.5);
-          ctx.strokeStyle = clsAccent;
+          ctx.strokeStyle = skillAccent;
           ctx.lineWidth = 2.6;
           ctx.globalAlpha = 0.68;
           ctx.setLineDash([12, 8]);
@@ -1042,25 +1081,26 @@ function renderActor(
         if (isN2 || isN3 || isN4 || actor.state === 'skill') {
           smearOffsetX = -actor.facing * (isN4 ? 24 : isN3 ? 16 : 11);
           smearAlpha = (isN4 ? 0.44 : isN3 ? 0.3 : 0.2) * (1 - s * 0.55);
-          smearTint = clsAccent;
+          smearTint = skillAccent;
         }
       }
 
       // Hit-confirm impact crunch micro-vibration during hitstop
       if (hitstopActive && actor.isPlayer) {
-        offsetX += Math.sin(simTime * 190) * 2.5;
+        shudderX += Math.sin(simTime * 190) * 2.5;
         rimColor = '#ffffff';
       }
     } else {
-      // Recovery ease-out with subtle skill/finisher follow-through settle
+      // Smoothstep recovery follow-through easing cleanly back into grounded idle/walk
       const r = Math.min(1, (t - actEnd) / Math.max(0.01, dur - actEnd));
-      const settle = (actor.state === 'skill' || isN4) ? Math.sin(r * Math.PI) * 0.05 : 0;
-      tiltRad = actor.facing * (0.12 * (1 - r) - settle);
-      skewX = -actor.facing * 0.1 * (1 - r);
-      offsetX = actor.facing * ((isN4 ? 10 : 6) * (1 - r));
-      scaleX = 1.06 - 0.06 * r - settle * 0.5;
-      scaleY = 0.94 + 0.06 * r + settle * 0.5;
-      if (r < 0.45 && actor.state === 'skill') rimColor = clsAccent;
+      const easeR = r * r * (3 - 2 * r);
+      const settle = (actor.state === 'skill' || isN4) ? Math.sin(easeR * Math.PI) * 0.045 : 0;
+      tiltRad = actor.facing * (0.12 * (1 - easeR) - settle);
+      skewX = -actor.facing * 0.1 * (1 - easeR);
+      offsetX = actor.facing * ((isN4 ? 10 : 6) * (1 - easeR));
+      scaleX = 1.06 - 0.06 * easeR - settle * 0.45;
+      scaleY = 0.94 + 0.06 * easeR + settle * 0.45;
+      if (r < 0.45 && actor.state === 'skill') rimColor = skillAccent;
     }
 
     // Awakening divine pillar & skill/N4 casting aura ring beneath player feet
@@ -1070,16 +1110,16 @@ function renderActor(
       if (move?.kind === 'awakening') {
         const g = ctx.createLinearGradient(sx - 68, 0, sx + 68, 0);
         g.addColorStop(0, 'rgba(0,0,0,0)');
-        g.addColorStop(0.5, clsAccent);
+        g.addColorStop(0.5, skillAccent);
         g.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.globalAlpha = 0.52;
+        ctx.globalAlpha = reduceFlash ? 0.28 : 0.52;
         ctx.fillStyle = g;
         ctx.fillRect(sx - 68, Math.max(0, groundY - 480), 136, 480);
       }
       const pulse = 1 + Math.sin(simTime * 16) * 0.08;
-      ctx.strokeStyle = clsAccent;
+      ctx.strokeStyle = skillAccent;
       ctx.lineWidth = move?.kind === 'awakening' ? 3.2 : 2.4;
-      ctx.globalAlpha = isN4 ? 0.52 : 0.7;
+      ctx.globalAlpha = (reduceFlash ? 0.38 : 1) * (isN4 ? 0.52 : 0.72);
       ctx.beginPath();
       ctx.ellipse(sx, groundY, (move?.kind === 'awakening' ? 58 : 46) * pulse, 16 * pulse, 0, 0, Math.PI * 2);
       ctx.stroke();
@@ -1087,9 +1127,66 @@ function renderActor(
     }
   } else if (actor.state === 'idle') {
     // Keep feet planted cleanly on shadow while breathing gently
-    scaleY = 1 + Math.sin(simTime * 3.0 + actor.id) * 0.024;
+    scaleY = 1 + Math.sin(simTime * 3.0 + actor.id) * 0.022;
     scaleX = 1 / scaleY;
   }
+
+  // Smooth exponential pose damping across idle <-> walk <-> dash <-> attack/skill (~72ms locomotion ease, zero per-frame allocs)
+  let pose = actorPoseStates.get(actor);
+  if (!pose) {
+    pose = {
+      tiltRad,
+      skewX,
+      bobY,
+      scaleX,
+      scaleY,
+      offsetX,
+      flipVisual: actor.facing,
+      lastSimTime: simTime,
+    };
+    actorPoseStates.set(actor, pose);
+  } else {
+    const dtPose = simTime - pose.lastSimTime;
+    const snapImmediate =
+      dtPose < 0 ||
+      dtPose > 0.25 ||
+      actor.state === 'hitstun' ||
+      actor.state === 'knockdown' ||
+      hitstopActive;
+    if (snapImmediate) {
+      pose.tiltRad = tiltRad;
+      pose.skewX = skewX;
+      pose.bobY = bobY;
+      pose.scaleX = scaleX;
+      pose.scaleY = scaleY;
+      pose.offsetX = offsetX;
+      pose.flipVisual = actor.facing;
+    } else if (dtPose > 0) {
+      const tau = inActiveStrikeWindow ? 0.022 : actor.z > 2 ? 0.042 : 0.072;
+      const k = 1 - Math.exp(-dtPose / tau);
+      pose.tiltRad += (tiltRad - pose.tiltRad) * k;
+      pose.skewX += (skewX - pose.skewX) * k;
+      pose.bobY += (bobY - pose.bobY) * k;
+      pose.scaleX += (scaleX - pose.scaleX) * k;
+      pose.scaleY += (scaleY - pose.scaleY) * k;
+      pose.offsetX += (offsetX - pose.offsetX) * k;
+      const flipK = 1 - Math.exp(-dtPose / 0.032);
+      pose.flipVisual += (actor.facing - pose.flipVisual) * flipK;
+    }
+    pose.lastSimTime = simTime;
+  }
+
+  const groundedLocomotion =
+    actor.z <= 2 && (actor.state === 'idle' || actor.state === 'walk' || actor.state === 'dash');
+  const turnPivotScale = groundedLocomotion
+    ? 0.88 + 0.12 * Math.min(1, Math.abs(pose.flipVisual))
+    : 1;
+  tiltRad = pose.tiltRad;
+  skewX = pose.skewX;
+  bobY = pose.bobY;
+  scaleX = pose.scaleX * turnPivotScale;
+  scaleY = pose.scaleY;
+  offsetX = pose.offsetX + shudderX;
 
   // Subtle impact shudder when super-armored enemies/bosses absorb a hit
   if (!actor.isPlayer && actor.state !== 'hitstun' && actor.state !== 'knockdown' && actor.flashTimer > 0) {

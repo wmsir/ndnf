@@ -83,10 +83,12 @@ interface CachedTouchSkill {
   lastLowMp: boolean;
   lastReadyAwk: boolean;
   lastAwkPct: string;
-  lastCdPct: string;
+  lastCdPct: number;
   lastCostText: string;
   lastCdVisible: boolean;
   lastCdText: string;
+  castTimer: number | null;
+  rejectTimer: number | null;
 }
 
 export class TouchControlsView {
@@ -125,6 +127,8 @@ export class TouchControlsView {
   private elAtkBadge: HTMLElement | null = null;
   private elDashBtn: HTMLButtonElement | null = null;
   private elDashLabel: HTMLElement | null = null;
+  private elDashSweep: HTMLElement | null = null;
+  private elActionCluster: HTMLElement | null = null;
   private elComboPips: HTMLElement[] = [];
   private touchSkills: CachedTouchSkill[] = [];
   private lastPotHp = -1;
@@ -133,7 +137,9 @@ export class TouchControlsView {
   private lastDashOnCd: boolean | null = null;
   private lastDashPdBuff: boolean | null = null;
   private lastDashLabel = '';
+  private lastDashCdPct = 0;
   private lastActivePips = -1;
+  private lastInComboChain = false;
   private lastJoyTransform = '';
   private lastJoySprint: boolean | null = null;
   private lastJoyDirOpacity = '';
@@ -211,7 +217,10 @@ export class TouchControlsView {
           <span class="touch-pot-cnt" id="touch-pot-mp-cnt">×3</span>
         </button>
         <button class="touch-btn-round touch-btn-dash" id="touch-btn-dash" type="button" aria-label="闪避">
-          <span class="touch-round-core">${ICON_TOUCH_DASH}</span>
+          <span class="touch-round-core">
+            ${ICON_TOUCH_DASH}
+            <span class="touch-dash-sweep" id="touch-dash-sweep"></span>
+          </span>
           <span class="touch-round-label">闪避</span>
         </button>
         <button class="touch-btn-round touch-btn-jump" id="touch-btn-jump" type="button" aria-label="跳跃">
@@ -247,6 +256,9 @@ export class TouchControlsView {
     this.elAtkBadge = this.root.querySelector<HTMLElement>('#touch-attack-badge');
     this.elDashBtn = this.root.querySelector<HTMLButtonElement>('#touch-btn-dash');
     this.elDashLabel = this.elDashBtn?.querySelector<HTMLElement>('.touch-round-label') ?? null;
+    this.elDashSweep = this.root.querySelector<HTMLElement>('#touch-dash-sweep');
+    this.elActionCluster = this.root.querySelector<HTMLElement>('#touch-action-cluster');
+    this.lastInComboChain = false;
     this.elComboPips = Array.from(this.root.querySelectorAll<HTMLElement>('[data-combo-pip]'));
     this.touchSkills = this.classDef.skills.map((sk, idx) => {
       const btn = this.root.querySelector<HTMLButtonElement>(`[data-touch-skill="${idx}"]`);
@@ -264,10 +276,12 @@ export class TouchControlsView {
         lastLowMp: false,
         lastReadyAwk: false,
         lastAwkPct: '',
-        lastCdPct: '',
+        lastCdPct: 0,
         lastCostText: isAwk ? '0%' : String(sk.mp),
         lastCdVisible: false,
         lastCdText: '',
+        castTimer: null,
+        rejectTimer: null,
       };
     });
   }
@@ -428,6 +442,7 @@ export class TouchControlsView {
     });
 
     window.addEventListener('blur', this.onWindowBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
   private bindHoldButton(selector: string, defaultField: 'attack' | 'jump' | 'dash'): void {
@@ -589,6 +604,36 @@ export class TouchControlsView {
     this.resetInput();
   };
 
+  private onVisibilityChange = (): void => {
+    if (document.hidden) this.resetInput();
+  };
+
+  triggerSkillCast(slotIdx: number): void {
+    const sk = this.touchSkills[slotIdx];
+    if (!sk?.btn) return;
+    const btn = sk.btn;
+    if (sk.castTimer !== null) window.clearTimeout(sk.castTimer);
+    btn.classList.remove('is-casting');
+    requestAnimationFrame(() => btn.classList.add('is-casting'));
+    sk.castTimer = window.setTimeout(() => {
+      btn.classList.remove('is-casting');
+      sk.castTimer = null;
+    }, 280);
+  }
+
+  triggerSkillReject(slotIdx: number, reason: 'cd' | 'mp' | 'awakening'): void {
+    const sk = this.touchSkills[slotIdx];
+    if (!sk?.btn) return;
+    const btn = sk.btn;
+    if (sk.rejectTimer !== null) window.clearTimeout(sk.rejectTimer);
+    btn.classList.remove('is-reject', 'reject-cd', 'reject-mp', 'reject-awakening');
+    requestAnimationFrame(() => btn.classList.add('is-reject', `reject-${reason}`));
+    sk.rejectTimer = window.setTimeout(() => {
+      btn.classList.remove('is-reject', 'reject-cd', 'reject-mp', 'reject-awakening');
+      sk.rejectTimer = null;
+    }, 240);
+  }
+
   resetInput(): void {
     this.joyPointerId = null;
     this.skillDrag = null;
@@ -678,6 +723,13 @@ export class TouchControlsView {
         this.lastDashLabel = wantDashText;
         this.elDashLabel.textContent = wantDashText;
       }
+      const dashCdPct = dashOnCd
+        ? Math.min(100, Math.max(0, Math.round(((dodgeCd / 0.62) * 100) / 5) * 5))
+        : 0;
+      if (this.elDashSweep && dashCdPct !== this.lastDashCdPct) {
+        this.lastDashCdPct = dashCdPct;
+        this.elDashSweep.style.setProperty('--cd-pct', `${dashCdPct}%`);
+      }
     }
 
     const activePips = p.state === 'attack' ? Math.max(1, p.comboStep) : 0;
@@ -689,22 +741,27 @@ export class TouchControlsView {
     }
 
     const awkPctStr = `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`;
+    const inComboChain = p.comboStep >= 1;
+    if (inComboChain !== this.lastInComboChain) {
+      this.lastInComboChain = inComboChain;
+      this.elActionCluster?.classList.toggle('in-combo-chain', inComboChain);
+    }
     for (let idx = 0; idx < this.touchSkills.length; idx++) {
       const sk = this.touchSkills[idx];
       const cd = p.skillCooldowns[sk.moveId] ?? 0;
       const onCd = cd > 0.05;
       const readyAwk = sk.isAwk && p.awakeningCharge >= 100 && !onCd;
       const lowMp = !sk.isAwk && p.mp < sk.mp && !onCd;
-      const cdPctStr = onCd
-        ? `${Math.max(0, Math.min(100, (cd / Math.max(0.5, sk.cd)) * 100)).toFixed(1)}%`
-        : '0.0%';
+      const cdPct = onCd
+        ? Math.min(100, Math.max(0, Math.round(((cd / Math.max(0.5, sk.cd)) * 100) / 5) * 5))
+        : 0;
 
       if (sk.btn) {
         if (this.prevOnCd[idx] && !onCd) {
           const btnRef = sk.btn;
           btnRef.classList.remove('just-ready');
           requestAnimationFrame(() => btnRef.classList.add('just-ready'));
-          window.setTimeout(() => btnRef.classList.remove('just-ready'), 500);
+          window.setTimeout(() => btnRef.classList.remove('just-ready'), 480);
         }
         this.prevOnCd[idx] = onCd;
         if (onCd !== sk.lastOnCd) {
@@ -724,9 +781,9 @@ export class TouchControlsView {
           sk.btn.style.setProperty('--awk-pct', awkPctStr);
         }
       }
-      if (sk.sweepEl && cdPctStr !== sk.lastCdPct) {
-        sk.lastCdPct = cdPctStr;
-        sk.sweepEl.style.setProperty('--cd-pct', cdPctStr);
+      if (sk.sweepEl && cdPct !== sk.lastCdPct) {
+        sk.lastCdPct = cdPct;
+        sk.sweepEl.style.setProperty('--cd-pct', `${cdPct}%`);
       }
       if (sk.costEl && sk.isAwk) {
         const wantCost = onCd
@@ -757,6 +814,7 @@ export class TouchControlsView {
 
   destroy(): void {
     window.removeEventListener('blur', this.onWindowBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.resetInput();
     this.root.innerHTML = '';
   }
