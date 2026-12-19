@@ -16,12 +16,16 @@ import {
 } from '../systems/meta-save.ts';
 import { INPUT_BINDINGS_STORAGE_KEY } from './input-bindings.ts';
 import { ACCESSIBILITY_STORAGE_KEY } from './accessibility.ts';
+import { LOCALE_STORAGE_KEY } from './i18n.ts';
+import { TELEMETRY_STORAGE_KEY } from './telemetry.ts';
 import { ENGAGEMENT_STORAGE_KEY } from '../systems/engagement.ts';
 
 export type SaveSlotId = 1 | 2 | 3;
 
 export const SAVE_SLOTS: readonly SaveSlotId[] = [1, 2, 3];
 export const ACTIVE_SLOT_KEY = `${SAVE_STORAGE_KEY}:active_slot`;
+/** Matches `BATTLEPASS_STORAGE_KEY` in `src/systems/battlepass.ts` without introducing a circular import. */
+export const BATTLEPASS_SLOT_BASE_KEY = `${SAVE_STORAGE_KEY}:battlepass`;
 
 export function slotStorageKey(slot: SaveSlotId): string {
   return slot === 1 ? SAVE_STORAGE_KEY : `${SAVE_STORAGE_KEY}:slot${slot}`;
@@ -39,6 +43,10 @@ export function slotEngagementKey(slot: SaveSlotId): string {
   return slot === 1 ? ENGAGEMENT_STORAGE_KEY : `${SAVE_STORAGE_KEY}:slot${slot}:engagement`;
 }
 
+export function slotBattlePassKey(slot: SaveSlotId): string {
+  return slot === 1 ? BATTLEPASS_SLOT_BASE_KEY : `${SAVE_STORAGE_KEY}:slot${slot}:battlepass`;
+}
+
 /**
  * Every key that should be hydrated & mirrored to native desktop / mobile / Steam Auto-Cloud storage.
  */
@@ -48,9 +56,17 @@ export function getAllCommercialPersistentKeys(): string[] {
     PROFILE_STORAGE_KEY,
     INPUT_BINDINGS_STORAGE_KEY,
     ACCESSIBILITY_STORAGE_KEY,
+    LOCALE_STORAGE_KEY,
+    TELEMETRY_STORAGE_KEY,
   ];
   for (const slot of SAVE_SLOTS) {
-    keys.push(slotStorageKey(slot), slotBackupKey(slot), slotRunKey(slot), slotEngagementKey(slot));
+    keys.push(
+      slotStorageKey(slot),
+      slotBackupKey(slot),
+      slotRunKey(slot),
+      slotEngagementKey(slot),
+      slotBattlePassKey(slot),
+    );
   }
   return keys;
 }
@@ -181,7 +197,13 @@ export function listSaveSlots(storage: StorageLike | null): SaveSlotSummary[] {
 
 export function deleteSaveSlot(storage: StorageLike | null, slot: SaveSlotId): void {
   if (!storage || !isValidSlotId(slot)) return;
-  const keys = [slotStorageKey(slot), slotBackupKey(slot), slotRunKey(slot), slotEngagementKey(slot)];
+  const keys = [
+    slotStorageKey(slot),
+    slotBackupKey(slot),
+    slotRunKey(slot),
+    slotEngagementKey(slot),
+    slotBattlePassKey(slot),
+  ];
   for (const k of keys) {
     if (storage.removeItem) storage.removeItem(k);
     else storage.setItem(k, '');
@@ -200,6 +222,9 @@ export function copySaveSlot(storage: StorageLike | null, from: SaveSlotId, to: 
   const eng = storage.getItem(slotEngagementKey(from));
   if (eng) storage.setItem(slotEngagementKey(to), eng);
   else if (storage.removeItem) storage.removeItem(slotEngagementKey(to));
+  const bp = storage.getItem(slotBattlePassKey(from));
+  if (bp) storage.setItem(slotBattlePassKey(to), bp);
+  else if (storage.removeItem) storage.removeItem(slotBattlePassKey(to));
   return true;
 }
 
@@ -238,6 +263,7 @@ export class SlotAwareStorage implements StorageLike {
     if (key === SAVE_BACKUP_KEY) return slotBackupKey(this.activeSlot);
     if (key === RUN_STORAGE_KEY) return slotRunKey(this.activeSlot);
     if (key === ENGAGEMENT_STORAGE_KEY) return slotEngagementKey(this.activeSlot);
+    if (key === BATTLEPASS_SLOT_BASE_KEY) return slotBattlePassKey(this.activeSlot);
     return key;
   }
 

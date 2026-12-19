@@ -33,6 +33,38 @@ import {
   saveGame,
   setStorageBackend,
 } from '../src/systems/meta-save.ts';
+import {
+  LOCALE_STORAGE_KEY,
+  getI18nDictionary,
+  getI18nKeys,
+  getLocale,
+  initLocale,
+  onLocaleChange,
+  setI18nStorage,
+  setLocale,
+  t,
+} from '../src/platform/i18n.ts';
+import {
+  TELEMETRY_MAX_EVENTS,
+  TELEMETRY_STORAGE_KEY,
+  clearTelemetry,
+  configureTelemetry,
+  exportTelemetryJson,
+  getTelemetryEvents,
+  getTelemetrySummary,
+  telemetry,
+  trackTelemetry,
+} from '../src/platform/telemetry.ts';
+import {
+  BATTLEPASS_SLOT_BASE_KEY,
+  SlotAwareStorage,
+  copySaveSlot,
+  deleteSaveSlot,
+  getAllCommercialPersistentKeys,
+  slotBattlePassKey,
+  slotStorageKey,
+} from '../src/platform/save-slots.ts';
+import { resolveDemoStoreUrl } from '../src/ui/demo-ui.ts';
 
 /** In-memory native store that records calls and can be told to fail. */
 class FakeDurable {
@@ -321,6 +353,202 @@ function testAndroidReleasePipelineConfig() {
   console.log('ok android release pipeline & version consistency config');
 }
 
+function testI18n() {
+  const storage = new MemoryStorage();
+  setI18nStorage(storage);
+  try {
+    assert.equal(LOCALE_STORAGE_KEY, 'abyss_covenant_v1:locale');
+    assert.equal(initLocale(storage), 'zh-CN', 'defaults to zh-CN when storage is empty');
+    assert.equal(getLocale(), 'zh-CN');
+    assert.equal(t('app.title'), '深渊契约：破晓回响');
+    assert.equal(t('title.stats', { clears: 4, depth: 18 }), '已通关 4 次 · 无尽最高 18 层');
+
+    const observed = [];
+    const unsub = onLocaleChange((loc) => observed.push(loc));
+    assert.equal(setLocale('en-US'), 'en-US');
+    assert.equal(storage.getItem(LOCALE_STORAGE_KEY), 'en-US');
+    assert.deepEqual(observed, ['en-US']);
+
+    // Spot-check required natural English game copy
+    assert.equal(t('app.title'), 'Abyss Covenant: Echoes of Dawn');
+    assert.ok(t('hub.nav.expedition').includes('Expedition'));
+    assert.ok(t('hub.nav.battlepass').includes('Dawn Pass'));
+    assert.ok(t('hub.nav.forge').includes('Blacksmith'));
+    assert.ok(t('hub.nav.camp').includes('Camp'));
+    assert.ok(t('hub.nav.chronicle').includes('Chronicle'));
+    assert.ok(t('hub.nav.wardrobe').includes('Wardrobe'));
+    assert.equal(t('title.stats', { clears: 4, depth: 18 }), '4 Clears · Endless Depth 18');
+
+    // Safe fallback for missing key & missing interpolation parameter
+    assert.equal(t('nonexistent.i18n.key'), 'nonexistent.i18n.key');
+    assert.equal(t('title.stats', { clears: 2 }), '2 Clears · Endless Depth {depth}');
+
+    // Invalid locale is ignored
+    assert.equal(setLocale('fr-FR'), 'en-US');
+
+    // Persistence round-trip + unsubscribe behavior
+    unsub();
+    assert.equal(initLocale(storage), 'en-US');
+    setLocale('zh-CN');
+    assert.deepEqual(observed, ['en-US'], 'unsubscribed listener does not fire again');
+
+    // Full key parity between zh-CN and en-US dictionaries
+    const zh = getI18nDictionary('zh-CN');
+    const en = getI18nDictionary('en-US');
+    const zhKeys = getI18nKeys();
+    const enKeys = Object.keys(en);
+    assert.ok(zhKeys.length >= 90, 'dictionary covers core UI surfaces');
+    assert.deepEqual([...enKeys].sort(), [...zhKeys].sort(), 'en-US and zh-CN have identical key sets');
+    for (const k of zhKeys) {
+      assert.ok(zh[k].trim().length > 0, `zh-CN key ${k} is non-empty`);
+      assert.ok(en[k].trim().length > 0, `en-US key ${k} is non-empty`);
+    }
+  } finally {
+    setLocale('zh-CN');
+    setI18nStorage(null);
+  }
+  console.log('ok i18n bilingual localization & parity');
+}
+
+function testTelemetry() {
+  const storage = new MemoryStorage();
+  const sent = [];
+  let fakeNow = Date.UTC(2026, 11, 19, 12, 0, 0);
+  configureTelemetry({
+    storage,
+    endpoint: null,
+    transport: (ep, ev) => sent.push([ep, ev.event]),
+    now: () => (fakeNow += 1000),
+  });
+
+  try {
+    assert.equal(TELEMETRY_STORAGE_KEY, 'abyss_covenant_v1:telemetry');
+    clearTelemetry(storage);
+
+    // Track full commercial funnel with NO endpoint configured (zero network leak)
+    telemetry.track('session_start', { runtime: 'desktop', locale: 'zh-CN' });
+    telemetry.track('run_start', { classId: 'blademaster', difficultyId: 'normal' });
+    telemetry.track('room_clear', { act: 1, layer: 0 });
+    telemetry.track('boss_kill', { act: 1, bossId: 'boss_tau' });
+    telemetry.track('run_end', { classId: 'blademaster', victory: true, durationSec: 120 });
+    telemetry.track('run_start', { classId: 'blademaster', difficultyId: 'expert' });
+    telemetry.track('run_end', { classId: 'blademaster', victory: false, durationSec: 180 });
+    telemetry.track('run_start', { classId: 'berserker', difficultyId: 'normal' });
+    telemetry.track('run_end', { classId: 'berserker', victory: true, durationSec: 150 });
+    telemetry.track('bounty_claim', { bountyId: 'b1' });
+    telemetry.track('battlepass_claim', { tier: 1, track: 'free' });
+    telemetry.track('battlepass_claim', { tier: 2, track: 'all', claimedCount: 2 });
+    telemetry.track('store_view', { tab: 'wardrobe' });
+    telemetry.track('store_view', { tab: 'battlepass' });
+    telemetry.track('cosmetic_equip', { cosmeticKind: 'trail', cosmeticId: 'trail_meteor' });
+    telemetry.track('demo_complete', { classId: 'blademaster', act: 1, demoMode: true });
+    telemetry.track('demo_cta_click', { classId: 'blademaster', ctaTarget: 'store_url', demoMode: true });
+    telemetry.track('iap_intent', { productId: 'battlepass_premium' });
+
+    assert.equal(sent.length, 0, 'zero outbound network calls when endpoint is unset');
+
+    const summary = getTelemetrySummary(storage);
+    assert.equal(summary.totalSessions, 1);
+    assert.equal(summary.totalRuns, 3);
+    assert.equal(summary.runsCleared, 2);
+    assert.equal(summary.clearRatePct, 66.7);
+    assert.equal(summary.avgRunDurationSec, 150);
+    assert.equal(summary.favoriteClass, 'blademaster');
+    assert.equal(summary.bountiesClaimed, 1);
+    assert.equal(summary.battlePassClaims, 3);
+    assert.equal(summary.storeViews, 2);
+    assert.equal(summary.cosmeticsEquipped, 1);
+    assert.equal(summary.demoCompletions, 1);
+    assert.equal(summary.demoCtaClicks, 1);
+    assert.equal(summary.demoConversionPct, 100);
+    assert.equal(summary.iapIntents, 1);
+    assert.equal(summary.endpointConfigured, false);
+    assert.ok(summary.recentEvents.length > 0 && summary.recentEvents.length <= 20);
+
+    // JSON export validity
+    const exported = JSON.parse(exportTelemetryJson(storage));
+    assert.equal(exported.schema, 'abyss-covenant-telemetry-v1');
+    assert.equal(exported.summary.totalRuns, 3);
+    assert.ok(Array.isArray(exported.events) && exported.events.length === 18);
+
+    // Ring buffer eviction at TELEMETRY_MAX_EVENTS (250) while preserving lifetime KPIs
+    for (let i = 0; i < 270; i += 1) {
+      trackTelemetry('room_clear', { act: 1, layer: i % 5 });
+    }
+    const buffered = getTelemetryEvents(storage);
+    assert.equal(buffered.length, TELEMETRY_MAX_EVENTS, 'ring buffer strictly caps at 250 events');
+    const afterBurst = getTelemetrySummary(storage);
+    assert.equal(afterBurst.totalSessions, 1, 'lifetime session counter survives ring buffer rollover');
+    assert.equal(afterBurst.roomsCleared, 271);
+
+    // Explicit endpoint activates optional transport and isolates transport failures
+    configureTelemetry({
+      endpoint: 'https://telemetry.example.com/v1/events',
+      transport: (ep, ev) => {
+        sent.push([ep, ev.event]);
+        if (ev.event === 'iap_intent') throw new Error('network down');
+      },
+    });
+    trackTelemetry('store_view', { tab: 'store' });
+    trackTelemetry('iap_intent', { productId: 'supporter_pack' });
+    assert.deepEqual(sent, [
+      ['https://telemetry.example.com/v1/events', 'store_view'],
+      ['https://telemetry.example.com/v1/events', 'iap_intent'],
+    ]);
+
+    // Clearing telemetry wipes both storage and KPI summary
+    clearTelemetry(storage);
+    const cleared = getTelemetrySummary(storage);
+    assert.equal(cleared.totalSessions, 0);
+    assert.equal(cleared.totalRuns, 0);
+    assert.equal(cleared.totalEventsBuffered, 0);
+  } finally {
+    configureTelemetry({ storage: null, endpoint: null, transport: null });
+  }
+  console.log('ok telemetry funnel KPIs, ring buffer & optional transport');
+}
+
+function testCommercialPersistentKeysAndSlots() {
+  const keys = getAllCommercialPersistentKeys();
+  assert.equal(BATTLEPASS_SLOT_BASE_KEY, 'abyss_covenant_v1:battlepass');
+  assert.ok(keys.includes(LOCALE_STORAGE_KEY), 'persistent keys include locale');
+  assert.ok(keys.includes(TELEMETRY_STORAGE_KEY), 'persistent keys include telemetry');
+  assert.ok(keys.includes('abyss_covenant_v1:battlepass'), 'persistent keys include slot 1 battlepass');
+  assert.ok(keys.includes(slotBattlePassKey(2)), 'persistent keys include slot 2 battlepass');
+  assert.ok(keys.includes(slotBattlePassKey(3)), 'persistent keys include slot 3 battlepass');
+
+  const backing = new MemoryStorage();
+  const slotted = new SlotAwareStorage(backing, 1);
+  slotted.setItem(SAVE_STORAGE_KEY, JSON.stringify({ gold: 500 }));
+  slotted.setItem(BATTLEPASS_SLOT_BASE_KEY, '{"xp":400}');
+  slotted.setItem(LOCALE_STORAGE_KEY, 'en-US');
+  slotted.setItem(TELEMETRY_STORAGE_KEY, '{"version":1,"events":[]}');
+
+  slotted.switchSlot(2);
+  assert.equal(slotted.getItem(BATTLEPASS_SLOT_BASE_KEY), null, 'slot 2 has independent battlepass storage');
+  assert.equal(slotted.getItem(LOCALE_STORAGE_KEY), 'en-US', 'locale stays global across slots');
+  assert.equal(slotted.getItem(TELEMETRY_STORAGE_KEY), '{"version":1,"events":[]}', 'telemetry stays global across slots');
+
+  slotted.setItem(BATTLEPASS_SLOT_BASE_KEY, '{"xp":950}');
+  assert.equal(backing.getItem(slotBattlePassKey(1)), '{"xp":400}');
+  assert.equal(backing.getItem(slotBattlePassKey(2)), '{"xp":950}');
+
+  // Copy slot 1 -> slot 3 preserves battlepass progress
+  assert.equal(copySaveSlot(backing, 1, 3), true);
+  assert.equal(backing.getItem(slotBattlePassKey(3)), '{"xp":400}');
+  assert.equal(backing.getItem(slotStorageKey(3)), JSON.stringify({ gold: 500 }));
+
+  // Delete slot 3 clears slot 3 battlepass without affecting slot 1
+  deleteSaveSlot(backing, 3);
+  assert.equal(backing.getItem(slotBattlePassKey(3)), null);
+  assert.equal(backing.getItem(slotBattlePassKey(1)), '{"xp":400}');
+
+  // Demo store URL sanitizer
+  assert.equal(resolveDemoStoreUrl('https://store.steampowered.com/app/123456'), 'https://store.steampowered.com/app/123456');
+  assert.equal(resolveDemoStoreUrl('javascript:alert(1)'), '');
+  console.log('ok commercial persistent keys, per-slot battlepass & demo URL validation');
+}
+
 testEnvelope();
 await testMirrorWrites();
 await testHydrate();
@@ -330,4 +558,7 @@ testRuntime();
 testPlatformHelpers();
 await testLocalServices();
 testAndroidReleasePipelineConfig();
+testI18n();
+testTelemetry();
+testCommercialPersistentKeysAndSlots();
 console.log('platform tests passed');

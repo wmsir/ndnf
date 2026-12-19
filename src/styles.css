@@ -454,13 +454,22 @@ body {
   grid-template-columns: 270px 1fr 310px;
 }
 
-.hok-hero-roster {
+.hok-hero-roster,
+.hok-hero-roster.class-cards-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  padding: 12px;
+  gap: 8px;
+  padding: 10px;
   min-height: 0;
+  overflow: hidden;
+}
+
+.hok-hero-tile .class-name {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hok-hero-tile {
@@ -515,8 +524,9 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   min-height: 0;
+  overflow: hidden;
   background: radial-gradient(circle at 28% 32%, color-mix(in srgb, var(--hero-accent, #ffd35c) 16%, transparent) 0%, rgba(14, 12, 22, 0.92) 72%);
 }
 
@@ -718,11 +728,13 @@ body {
 }
 
 .hok-console-scroll {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-height: 0;
   overflow-y: auto;
+  padding-right: 2px;
 }
 
 .hok-sec-label {
@@ -874,11 +886,13 @@ body {
 }
 
 .expedition-side {
-  padding: 16px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .diff-grid {
@@ -4534,24 +4548,21 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
 
 .stage-shell.is-portrait .hub-nav {
   display: flex;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  overflow: visible;
+  gap: 4px;
   width: 100%;
-  padding-bottom: 2px;
-}
-
-.stage-shell.is-portrait .hub-nav::-webkit-scrollbar {
-  display: none;
+  padding-bottom: 0;
 }
 
 .stage-shell.is-portrait .hub-tab-btn {
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: nowrap;
-  padding: 6px 10px;
-  font-size: 12px;
+  padding: 5px 7px;
+  font-size: 11px;
+  text-align: center;
 }
 
 .stage-shell.is-portrait .hub-body {
@@ -4561,7 +4572,14 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
   flex: 1;
 }
 
-.stage-shell.is-portrait .hok-stage-console {
+.stage-shell.is-portrait .expedition-side,
+.stage-shell.is-portrait .hok-stage-console,
+.stage-shell.is-portrait .hok-hero-showcase {
+  overflow: visible;
+}
+
+.stage-shell.is-portrait .hok-hero-roster.class-cards-row {
+  grid-template-rows: auto;
   overflow: visible;
 }
 
@@ -4582,17 +4600,20 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
 /* Desktop Hub Expedition balanced layout (fills center showcase richly) */
 @media (min-width: 1024px) {
   .hok-lobby-grid {
-    grid-template-columns: 205px minmax(360px, 1.18fr) minmax(350px, 1fr) !important;
+    grid-template-columns: 232px minmax(360px, 1.15fr) minmax(355px, 1fr) !important;
     align-items: stretch;
   }
 
-  .hok-hero-roster {
+  .hok-hero-roster,
+  .hok-hero-roster.class-cards-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    grid-template-rows: repeat(2, minmax(0, 1fr)) !important;
     justify-content: space-between;
   }
 
   .hok-showcase-portrait {
-    width: 168px !important;
-    height: 168px !important;
+    width: 156px !important;
+    height: 156px !important;
   }
 }
 
@@ -5027,4 +5048,199 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
   .run-highlights-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* ==========================================================================
+   v1.4.0: Dawn Battle Pass, Demo Mode & Mobile Portrait Zero-Overflow Polish
+   ========================================================================== */
+
+.hub-demo-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, rgba(84, 56, 16, 0.72), rgba(32, 20, 48, 0.88));
+  border: 1px solid rgba(255, 210, 76, 0.55);
+  font-size: 11px;
+  color: #ffeec2;
+  line-height: 1.38;
+}
+
+.hok-hero-tile.is-demo-locked {
+  opacity: 0.62;
+  filter: grayscale(0.55);
+  border-style: dashed;
+}
+
+.hok-hero-tile.is-demo-locked:hover {
+  opacity: 0.78;
+}
+
+.hok-demo-lock-badge {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 11, 24, 0.92);
+  border: 1px solid rgba(255, 210, 76, 0.55);
+  color: #ffd88a;
+  font-size: 9px;
+  font-weight: 800;
+  white-space: nowrap;
+  z-index: 3;
+}
+
+.challenge-card.is-demo-locked {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.hub-bp-entry {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(235, 184, 78, 0.45);
+  background: linear-gradient(110deg, rgba(72, 48, 16, 0.68), rgba(26, 18, 42, 0.88));
+  color: #ffe8b0;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  box-sizing: border-box;
+}
+
+.hub-bp-entry:hover {
+  border-color: #ffd24c;
+  box-shadow: 0 0 14px rgba(255, 210, 76, 0.25);
+  transform: translateY(-1px);
+}
+
+.hub-bp-entry.has-claimable {
+  border-color: #ffd24c;
+  box-shadow: 0 0 16px rgba(255, 210, 76, 0.34);
+}
+
+.hub-bp-entry-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.hub-bp-entry-title {
+  color: #ffe6ab;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-bp-entry-cta {
+  color: #ffd24c;
+  font-size: 11px;
+  font-weight: 900;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hub-bp-entry-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(8, 6, 14, 0.72);
+  overflow: hidden;
+  border: 1px solid rgba(255, 210, 76, 0.22);
+}
+
+.hub-bp-entry-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #d88a28, #ffd24c, #fff1a8);
+}
+
+/* Battle Pass & Wardrobe mobile portrait zero-overflow responsiveness */
+.bp-panel {
+  min-height: 0;
+}
+
+.bp-cell {
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+
+.bp-cell.is-claimable:hover {
+  transform: translateY(-1px);
+}
+
+@media (max-width: 560px) {
+  .bp-lane-header {
+    display: none !important;
+  }
+
+  .bp-tier-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 6px !important;
+    padding: 8px;
+    border-radius: 9px;
+    background: rgba(14, 11, 22, 0.72);
+    border: 1px solid rgba(160, 145, 195, 0.22);
+  }
+
+  .bp-tier-row > div:first-child {
+    flex-direction: row !important;
+    justify-content: space-between !important;
+    padding: 4px 10px !important;
+  }
+
+  .bp-cell {
+    padding: 7px 9px !important;
+  }
+
+  .bp-banner {
+    padding: 10px !important;
+  }
+}
+
+.stage-shell.is-portrait .hub-group-wrap {
+  min-height: auto;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.stage-shell.is-portrait .hub-subnav {
+  padding: 6px 8px;
+  flex-wrap: wrap;
+}
+
+.stage-shell.is-portrait .bp-panel,
+.stage-shell.is-portrait .store-grid,
+.stage-shell.is-portrait .store-wardrobe {
+  max-width: 100%;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+
+.stage-shell.is-portrait .wardrobe-row {
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)) !important;
+}
+
+/* Keep all 4 element bonds cleanly on a single row at 1280x720 desktop */
+.combat-hud-bottom {
+  gap: 8px;
+}
+
+.hud-bond-desktop .element-bond-strip {
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+
+.hud-bond-desktop .bond-pill {
+  padding: 2px 4px;
+  font-size: 9.5px;
+  letter-spacing: -0.01em;
 }

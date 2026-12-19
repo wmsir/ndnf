@@ -19,12 +19,25 @@ import { composeClassSkin, getTintedSprite, hslHex } from './skins.ts';
 import { getClassDef } from '../data/classes.ts';
 import type { SkinDef } from '../monetization/catalog.ts';
 
+export interface PlayerTrailLook {
+  id: string;
+  primaryColor: string;
+  secondaryColor: string;
+}
+
 /** Player cosmetics chosen in the wardrobe (purely visual). */
-const playerLook: { skin: SkinDef | null; auraColor: string | null; prism: boolean; title: { name: string; color: string } | null } = {
+const playerLook: {
+  skin: SkinDef | null;
+  auraColor: string | null;
+  prism: boolean;
+  title: { name: string; color: string } | null;
+  trail: PlayerTrailLook | null;
+} = {
   skin: null,
   auraColor: null,
   prism: false,
   title: null,
+  trail: null,
 };
 
 export function setPlayerLook(look: {
@@ -32,11 +45,202 @@ export function setPlayerLook(look: {
   auraColor: string | null;
   prism: boolean;
   title: { name: string; color: string } | null;
+  trail?: PlayerTrailLook | null;
 }): void {
   playerLook.skin = look.skin;
   playerLook.auraColor = look.auraColor;
   playerLook.prism = look.prism;
   playerLook.title = look.title;
+  playerLook.trail = look.trail ?? null;
+}
+
+export function getPlayerTrailLook(): PlayerTrailLook | null {
+  return playerLook.trail;
+}
+
+interface TrailSample {
+  x: number;
+  y: number;
+  z: number;
+  time: number;
+  intensity: number;
+}
+
+const MAX_TRAIL_SAMPLES = 14;
+const TRAIL_SAMPLE_LIFE = 0.36;
+let playerTrailSamples: TrailSample[] = [];
+let lastTrailSimTime = -1;
+
+function updatePlayerTrailSamples(
+  player: Actor,
+  simTime: number,
+  comboCount: number,
+  feverTier: number,
+): void {
+  const trail = playerLook.trail;
+  if (!trail || trail.id === 'default' || player.hp <= 0 || player.state === 'dead') {
+    if (playerTrailSamples.length > 0) playerTrailSamples = [];
+    lastTrailSimTime = simTime;
+    return;
+  }
+
+  if (simTime < lastTrailSimTime || simTime - lastTrailSimTime > 0.35) {
+    playerTrailSamples = [];
+  }
+  lastTrailSimTime = simTime;
+
+  // Prune expired points
+  while (
+    playerTrailSamples.length > 0 &&
+    simTime - playerTrailSamples[0].time > TRAIL_SAMPLE_LIFE
+  ) {
+    playerTrailSamples.shift();
+  }
+
+  const speed = Math.hypot(player.vx, player.vy);
+  const isDashOrAir = player.state === 'dash' || player.z > 10 || player.state === 'jump';
+  const isLunge = (player.state === 'attack' || player.state === 'skill') && speed > 165;
+  const isHighCombo = (comboCount >= 10 || feverTier >= 2) && speed > 65;
+
+  if (!isDashOrAir && !isLunge && !isHighCombo) {
+    return;
+  }
+
+  const last = playerTrailSamples[playerTrailSamples.length - 1];
+  if (last) {
+    const jumpDist = Math.hypot(player.x - last.x, player.y - last.y);
+    if (jumpDist > 260) {
+      playerTrailSamples = [];
+    } else if (jumpDist < 10 && Math.abs(player.z - last.z) < 8 && simTime - last.time < 0.025) {
+      return;
+    }
+  }
+
+  const intensity = isDashOrAir ? 1 : isLunge ? 0.9 : 0.72;
+  playerTrailSamples.push({
+    x: player.x,
+    y: player.y,
+    z: player.z,
+    time: simTime,
+    intensity,
+  });
+  if (playerTrailSamples.length > MAX_TRAIL_SAMPLES) {
+    playerTrailSamples.shift();
+  }
+}
+
+function renderPlayerCosmeticTrail(
+  ctx: CanvasRenderingContext2D,
+  camX: number,
+  simTime: number,
+  reduceFlash: boolean,
+): void {
+  const trail = playerLook.trail;
+  if (!trail || trail.id === 'default' || playerTrailSamples.length < 2) return;
+
+  const alphaCap = reduceFlash ? 0.32 : 0.85;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (renderQuality.low) {
+    // Low quality mode: single lightweight tapered ribbon with zero shadows or particles
+    ctx.strokeStyle = trail.primaryColor;
+    ctx.globalAlpha = Math.min(alphaCap, 0.45);
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    for (let i = 0; i < playerTrailSamples.length; i++) {
+      const pt = playerTrailSamples[i];
+      const sx = pt.x - camX;
+      const sy = pt.y - pt.z - 64;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // Dual-tone tapered energy ribbons (upper shoulder ribbon + lower waist ribbon)
+  for (let i = 1; i < playerTrailSamples.length; i++) {
+    const p0 = playerTrailSamples[i - 1];
+    const p1 = playerTrailSamples[i];
+    const ageRatio = 1 - Math.min(1, (simTime - p1.time) / TRAIL_SAMPLE_LIFE);
+    const prog = i / (playerTrailSamples.length - 1);
+    const segAlpha = Math.min(alphaCap, ageRatio * prog * p1.intensity * 0.78);
+    if (segAlpha <= 0.02) continue;
+
+    const x0 = p0.x - camX;
+    const y0 = p0.y - p0.z - 66;
+    const x1 = p1.x - camX;
+    const y1 = p1.y - p1.z - 66;
+
+    // Outer primary glow ribbon
+    ctx.strokeStyle = trail.primaryColor;
+    ctx.globalAlpha = segAlpha * 0.62;
+    ctx.lineWidth = 4 + prog * 16;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+
+    // Inner bright secondary ribbon
+    ctx.strokeStyle = trail.secondaryColor;
+    ctx.globalAlpha = segAlpha * 0.88;
+    ctx.lineWidth = 1.6 + prog * 6;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0 + 12);
+    ctx.lineTo(x1, y1 + 12);
+    ctx.stroke();
+
+    // Motif accents per trail style
+    if (i % 2 === 0 && !reduceFlash) {
+      const wave = Math.sin(simTime * 18 + i * 1.9);
+      if (trail.id === 'trail_meteor') {
+        ctx.fillStyle = i % 4 === 0 ? '#ffffff' : trail.secondaryColor;
+        ctx.globalAlpha = segAlpha;
+        const r = 2.4 + prog * 3.2;
+        ctx.beginPath();
+        ctx.arc(x1, y1 - 8 + wave * 9, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (trail.id === 'trail_frost') {
+        ctx.strokeStyle = '#e8fcff';
+        ctx.fillStyle = trail.secondaryColor;
+        ctx.globalAlpha = segAlpha * 0.92;
+        ctx.lineWidth = 1.4;
+        const r = 4 + prog * 3.5;
+        const cy = y1 + wave * 10;
+        ctx.beginPath();
+        ctx.moveTo(x1, cy - r);
+        ctx.lineTo(x1 + r * 0.7, cy);
+        ctx.lineTo(x1, cy + r);
+        ctx.lineTo(x1 - r * 0.7, cy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (trail.id === 'trail_void') {
+        ctx.strokeStyle = trail.secondaryColor;
+        ctx.globalAlpha = segAlpha * 0.9;
+        ctx.lineWidth = 2;
+        const mx = (x0 + x1) * 0.5;
+        const my = (y0 + y1) * 0.5 + wave * 14;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(mx, my);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = trail.secondaryColor;
+        ctx.globalAlpha = segAlpha * 0.85;
+        ctx.beginPath();
+        ctx.arc(x1, y1 + wave * 7, 2.2 + prog * 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  ctx.restore();
 }
 import {
   renderAfterimages,
@@ -531,18 +735,24 @@ function renderActor(
       scaleY = 0.91;
       smearOffsetX = -actor.facing * 14;
       smearAlpha = 0.24;
-      smearTint = clsAccent;
+      smearTint =
+        actor.isPlayer && playerLook.trail && playerLook.trail.id !== 'default'
+          ? playerLook.trail.primaryColor
+          : clsAccent;
       // Streaming sprint wind-ribbons off hero shoulders & feet
       if (actor.isPlayer && !renderQuality.low) {
+        const hasTrail = Boolean(playerLook.trail && playerLook.trail.id !== 'default');
+        const ribbonPrimary = hasTrail ? playerLook.trail!.primaryColor : clsAccent;
+        const ribbonSecondary = hasTrail ? playerLook.trail!.secondaryColor : clsAccent;
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.strokeStyle = clsAccent;
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = hasTrail ? 3.0 : 2.4;
         ctx.lineCap = 'round';
         for (let k = 0; k < 3; k++) {
+          ctx.strokeStyle = k === 1 ? ribbonSecondary : ribbonPrimary;
           const ly = sy - 26 - k * 34 + Math.sin(simTime * 22 + k * 2.1) * 5;
-          const len = 34 + ((k * 17) % 24);
-          ctx.globalAlpha = 0.42 - k * 0.08;
+          const len = (hasTrail ? 46 : 34) + ((k * 17) % 24);
+          ctx.globalAlpha = (reduceFlash ? 0.24 : hasTrail ? 0.56 : 0.42) - k * 0.08;
           ctx.beginPath();
           ctx.moveTo(sx - actor.facing * 18, ly);
           ctx.lineTo(sx - actor.facing * (18 + len), ly + 2);
@@ -804,31 +1014,127 @@ function renderActor(
   const isStaggerBroken = !actor.isPlayer && (actor.staggerBreakTimer ?? 0) > 0;
   const hasPerfectDodgeBuff = actor.isPlayer && (actor.perfectDodgeBuffTimer ?? 0) > 0;
   const isProjectionBoss = !actor.isPlayer && actor.isBoss && actor.bossVariant === 'projection';
+  const isFinaleBoss = !actor.isPlayer && actor.isBoss && actor.bossVariant === 'finale';
   const isShieldWarden = !actor.isPlayer && actor.enemyId === 'shield_warden';
   const isAbyssCaller = !actor.isPlayer && actor.enemyId === 'abyss_caller';
   const isCallerCasting = isAbyssCaller && (actor.state === 'attack' || actor.state === 'skill');
 
-  // Spectral cool-cyan mirage aura for Act 2 Projection Boss
+  // Act 2 Boss (星陨秘影 · 裂隙化身): floating rotating Astral Ring Halo & celestial rift silhouette
   if (isProjectionBoss) {
-    rimColor = '#66e0ff';
+    rimColor = '#66e6ff';
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const pulse = 1 + Math.sin(simTime * 5.2) * 0.1;
-    const rad = 115 * pulse;
-    const grad = ctx.createRadialGradient(sx, sy - 110, 12, sx, sy - 110, rad);
-    grad.addColorStop(0, 'rgba(110, 232, 255, 0.36)');
-    grad.addColorStop(0.55, 'rgba(42, 132, 224, 0.18)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(sx, sy - 110, rad, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(130, 236, 255, 0.65)';
+    const pulse = 1 + Math.sin(simTime * 4.8) * 0.08;
+    const alphaScale = reduceFlash ? 0.55 : 1;
+
+    // Ground dual counter-rotating astral compass rings
+    ctx.globalAlpha = 0.72 * alphaScale;
+    ctx.strokeStyle = '#66e6ff';
     ctx.lineWidth = 2.2;
     ctx.setLineDash([14, 8]);
     ctx.beginPath();
-    ctx.ellipse(sx, groundY - 4, 78 * pulse, 24 * pulse, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx, groundY - 4, 84 * pulse, 25 * pulse, 0, simTime * 1.4, simTime * 1.4 + Math.PI * 2);
     ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (!renderQuality.low) {
+      ctx.strokeStyle = '#c4b5fd';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(sx, groundY - 4, 64 * pulse, 18 * pulse, 0, -simTime * 2.1, -simTime * 2.1 + Math.PI * 1.5);
+      ctx.stroke();
+
+      // Luminous celestial rift backdrop behind upper torso
+      const rad = 118 * pulse;
+      const grad = ctx.createRadialGradient(sx, sy - 122, 12, sx, sy - 122, rad);
+      grad.addColorStop(0, `rgba(110, 236, 255, ${(0.36 * alphaScale).toFixed(3)})`);
+      grad.addColorStop(0.55, `rgba(148, 122, 255, ${(0.2 * alphaScale).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(sx, sy - 122, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Floating Astral Ring Halo behind boss shoulders/crown (distinct silhouette vs Act 3 Finale!)
+    const haloX = sx;
+    const haloY = sy - actor.height * 0.78 + Math.sin(simTime * 3.2) * 5;
+    const haloTilt = -0.2 + Math.sin(simTime * 1.5) * 0.07;
+    ctx.save();
+    ctx.translate(haloX, haloY);
+    ctx.rotate(haloTilt);
+
+    // Outer astral astrolabe ring
+    ctx.globalAlpha = 0.82 * alphaScale;
+    ctx.strokeStyle = '#66e6ff';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 92 * pulse, 32 * pulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Inner counter-rotating starlight violet arc
+    ctx.strokeStyle = '#c4b5fd';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([12, 7]);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 74 * pulse, 23 * pulse, 0, -simTime * 2.6, -simTime * 2.6 + Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 4 orbiting starlight diamond nodes along the halo ring
+    const orbCount = renderQuality.low ? 2 : 4;
+    for (let k = 0; k < orbCount; k++) {
+      const a = simTime * 2.4 + (k * Math.PI * 2) / orbCount;
+      const ox = Math.cos(a) * 92 * pulse;
+      const oy = Math.sin(a) * 32 * pulse;
+      ctx.fillStyle = k % 2 === 0 ? '#ffffff' : '#7ae8ff';
+      ctx.beginPath();
+      ctx.moveTo(ox, oy - 7);
+      ctx.lineTo(ox + 5, oy);
+      ctx.lineTo(ox, oy + 7);
+      ctx.lineTo(ox - 5, oy);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Translucent constellation crown shards floating above head
+    if (!renderQuality.low) {
+      const crownY = sy - actor.height - 6 + Math.sin(simTime * 4) * 3;
+      ctx.globalAlpha = 0.76 * alphaScale;
+      ctx.fillStyle = '#9ceeff';
+      for (const side of [-1, 0, 1]) {
+        const cx = sx + side * 24;
+        const cy = crownY + Math.abs(side) * 8;
+        const h = side === 0 ? 18 : 13;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - h);
+        ctx.lineTo(cx + 5, cy);
+        ctx.lineTo(cx, cy + 5);
+        ctx.lineTo(cx - 5, cy);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  } else if (isFinaleBoss && !renderQuality.low) {
+    // Act 3 Finale Boss (深渊魔君 · 终焉): crimson-violet abyssal throne ground aura contrast
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const pulse = 1 + Math.sin(simTime * 3.8) * 0.08;
+    ctx.globalAlpha = reduceFlash ? 0.35 : 0.62;
+    ctx.strokeStyle = '#ff3b56';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(sx, groundY - 4, 86 * pulse, 25 * pulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#b46bff';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([12, 8]);
+    ctx.beginPath();
+    ctx.ellipse(sx, groundY - 4, 100 * pulse, 30 * pulse, 0, -simTime * 1.4, -simTime * 1.4 + Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
     ctx.restore();
   }
 
@@ -932,6 +1238,11 @@ function renderActor(
       ctx.setLineDash([]);
     }
     ctx.restore();
+  }
+
+  // Render equipped cosmetic Kill/Dash trail ribbon right behind the player sprite
+  if (actor.isPlayer) {
+    renderPlayerCosmeticTrail(ctx, camX, simTime, reduceFlash);
   }
 
   drawSpriteCentered(
@@ -1061,6 +1372,28 @@ function renderActor(
       ctx.fillText('☠ 处决!', sx, labelY);
       ctx.restore();
     }
+  }
+
+  if (actor.isPlayer && (actor.shieldHp ?? 0) > 0 && (actor.shieldMax ?? 0) > 0 && actor.hp > 0) {
+    // Translucent Overheal Blood / Frost Barrier around player
+    const spct = Math.max(0.15, Math.min(1, (actor.shieldHp ?? 0) / Math.max(1, actor.shieldMax ?? 1)));
+    const pulse = 1 + Math.sin(simTime * 7) * 0.04;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = (reduceFlash ? 0.28 : 0.55) * (0.55 + 0.45 * spct);
+    ctx.strokeStyle = '#ff7a90';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy - actor.height * 0.48, 44 * pulse, 64 * pulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    if (!renderQuality.low) {
+      ctx.strokeStyle = '#ffe0b5';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy - actor.height * 0.48, 48 * pulse, 68 * pulse, 0, simTime * 3, simTime * 3 + Math.PI * 1.1);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   if (actor.isPlayer && playerLook.title && actor.hp > 0) {
@@ -1865,6 +2198,7 @@ export function renderCombatWorld(
   list.sort((a, b) => a.y - b.y);
 
   const fever = getComboFeverBonus(world.comboRank);
+  updatePlayerTrailSamples(world.player, world.simTime, world.comboCount, fever.tier);
   for (let i = 0; i < list.length; i++) {
     const entry = list[i];
     if (entry.kind === 'prop') renderProp(ctx, entry.prop, camX, world.simTime, bossAnchor);
@@ -1884,6 +2218,31 @@ export function renderCombatWorld(
   }
 
   renderAfterimages(ctx, world.afterimages, camX);
+  if (
+    playerLook.trail &&
+    playerLook.trail.id !== 'default' &&
+    !renderQuality.low &&
+    world.afterimages.length > 0
+  ) {
+    // Themed cosmetic afterimage shimmer accents on fresh hero ghosts
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < world.afterimages.length; i++) {
+      const g = world.afterimages[i];
+      if (!g.spriteKey.startsWith('hero-')) continue;
+      const ratio = 1 - Math.min(1, g.age / Math.max(0.01, g.maxAge));
+      if (ratio <= 0.1) continue;
+      const gx = g.x - camX;
+      const gy = g.y - g.z - 68;
+      ctx.strokeStyle = playerLook.trail.primaryColor;
+      ctx.globalAlpha = ratio * (reduceFlash ? 0.18 : 0.42);
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(gx, gy, 24 * ratio + 12, 42 * ratio + 18, (g.tiltRad ?? 0) * 0.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   renderVfxEvents(ctx, world.vfxEvents, camX, world.simTime, reduceFlash);
   renderParticles(ctx, world.particles, camX);
   renderFloatingTexts(ctx, world.floatingTexts, camX, showDamageNumbers);

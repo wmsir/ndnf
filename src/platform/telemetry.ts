@@ -1,0 +1,561 @@
+/**
+ * Commercial studio funnel & gameplay KPI telemetry (privacy-first, offline-first).
+ *
+ * - Stores a bounded ring buffer (max 250 events) + lifetime aggregate counters under
+ *   `TELEMETRY_STORAGE_KEY` in local storage (zero PII, zero outbound network traffic by default).
+ * - Optional beacon transport activates ONLY when `VITE_TELEMETRY_ENDPOINT` (or `configure()`)
+ *   supplies an explicit safe HTTPS / localhost endpoint.
+ */
+import type { ClassId, DifficultyId } from '../types.ts';
+import type { StorageLike } from '../systems/meta-save.ts';
+import { APP_VERSION, SAVE_STORAGE_KEY } from '../data/constants.ts';
+
+export const TELEMETRY_STORAGE_KEY = `${SAVE_STORAGE_KEY}:telemetry`;
+export const TELEMETRY_MAX_EVENTS = 250;
+
+export type TelemetryEventName =
+  | 'session_start'
+  | 'run_start'
+  | 'room_clear'
+  | 'boss_kill'
+  | 'run_end'
+  | 'bounty_claim'
+  | 'battlepass_claim'
+  | 'store_view'
+  | 'cosmetic_equip'
+  | 'demo_complete'
+  | 'demo_cta_click'
+  | 'iap_intent';
+
+export const TELEMETRY_EVENT_NAMES: readonly TelemetryEventName[] = [
+  'session_start',
+  'run_start',
+  'room_clear',
+  'boss_kill',
+  'run_end',
+  'bounty_claim',
+  'battlepass_claim',
+  'store_view',
+  'cosmetic_equip',
+  'demo_complete',
+  'demo_cta_click',
+  'iap_intent',
+];
+
+export interface TelemetryEventPayload {
+  classId?: ClassId | string;
+  difficultyId?: DifficultyId | string;
+  act?: number;
+  layer?: number;
+  roomMode?: string;
+  bossId?: string;
+  victory?: boolean;
+  fullClear?: boolean;
+  durationSec?: number;
+  maxCombo?: number;
+  kills?: number;
+  bountyId?: string;
+  tier?: number;
+  track?: string;
+  claimedCount?: number;
+  tab?: string;
+  cosmeticKind?: string;
+  cosmeticId?: string;
+  channel?: string;
+  demoMode?: boolean;
+  ctaTarget?: string;
+  productId?: string;
+  locale?: string;
+  runtime?: string;
+  [key: string]: string | number | boolean | null | undefined;
+}
+
+export interface TelemetryEvent {
+  id: string;
+  event: TelemetryEventName;
+  ts: number;
+  iso: string;
+  sessionId: string;
+  version: string;
+  payload: TelemetryEventPayload;
+}
+
+interface TelemetryCounters {
+  sessions: number;
+  runsStarted: number;
+  runsEnded: number;
+  runsCleared: number;
+  totalRunDurationSec: number;
+  runDurationSamples: number;
+  classStarts: Record<string, number>;
+  classEnds: Record<string, number>;
+  roomsCleared: number;
+  bossKills: number;
+  bountiesClaimed: number;
+  battlePassClaims: number;
+  storeViews: number;
+  cosmeticsEquipped: number;
+  demoCompletions: number;
+  demoCtaClicks: number;
+  iapIntents: number;
+}
+
+interface TelemetryStoreData {
+  version: 1;
+  counters: TelemetryCounters;
+  events: TelemetryEvent[];
+}
+
+export interface TelemetrySummary {
+  totalSessions: number;
+  totalRuns: number;
+  runsCompleted: number;
+  runsCleared: number;
+  clearRatePct: number;
+  avgRunDurationSec: number;
+  favoriteClass: ClassId | null;
+  roomsCleared: number;
+  bossKills: number;
+  bountiesClaimed: number;
+  battlePassClaims: number;
+  storeViews: number;
+  cosmeticsEquipped: number;
+  demoCompletions: number;
+  demoCtaClicks: number;
+  demoConversionPct: number;
+  iapIntents: number;
+  totalEventsBuffered: number;
+  endpointConfigured: boolean;
+  recentEvents: TelemetryEvent[];
+}
+
+export type TelemetryTransport = (endpoint: string, event: TelemetryEvent) => void;
+
+export interface TelemetryConfigureOptions {
+  storage?: StorageLike | null;
+  endpoint?: string | null;
+  transport?: TelemetryTransport | null;
+  now?: () => number;
+}
+
+const VALID_CLASSES = new Set<ClassId>(['berserker', 'blademaster', 'elementalist', 'warden']);
+const VALID_EVENTS = new Set<string>(TELEMETRY_EVENT_NAMES);
+
+function createEmptyCounters(): TelemetryCounters {
+  return {
+    sessions: 0,
+    runsStarted: 0,
+    runsEnded: 0,
+    runsCleared: 0,
+    totalRunDurationSec: 0,
+    runDurationSamples: 0,
+    classStarts: {},
+    classEnds: {},
+    roomsCleared: 0,
+    bossKills: 0,
+    bountiesClaimed: 0,
+    battlePassClaims: 0,
+    storeViews: 0,
+    cosmeticsEquipped: 0,
+    demoCompletions: 0,
+    demoCtaClicks: 0,
+    iapIntents: 0,
+  };
+}
+
+function createEmptyStore(): TelemetryStoreData {
+  return {
+    version: 1,
+    counters: createEmptyCounters(),
+    events: [],
+  };
+}
+
+function safeEndpointUrl(raw: string | undefined | null): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1'
+      ? u.toString()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+function envTelemetryEndpoint(): string {
+  const env = (import.meta as unknown as { env?: { VITE_TELEMETRY_ENDPOINT?: string } }).env;
+  return safeEndpointUrl(env?.VITE_TELEMETRY_ENDPOINT);
+}
+
+function makeSessionId(): string {
+  return `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+let customStorage: StorageLike | null | undefined = undefined;
+let configuredEndpoint: string | null | undefined = undefined;
+let customTransport: TelemetryTransport | null = null;
+let clockFn: () => number = () => Date.now();
+let eventSeq = 0;
+const sessionId = makeSessionId();
+
+function resolveStorage(override?: StorageLike | null): StorageLike | null {
+  if (override !== undefined) return override;
+  if (customStorage !== undefined) return customStorage;
+  try {
+    return typeof globalThis !== 'undefined' && 'localStorage' in globalThis
+      ? (globalThis.localStorage ?? null)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveEndpoint(): string {
+  if (configuredEndpoint !== undefined) return safeEndpointUrl(configuredEndpoint);
+  return envTelemetryEndpoint();
+}
+
+function sanitizePayload(payload?: TelemetryEventPayload): TelemetryEventPayload {
+  if (!payload || typeof payload !== 'object') return {};
+  const clean: TelemetryEventPayload = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (v === undefined) continue;
+    if (typeof v === 'number') {
+      if (Number.isFinite(v)) clean[k] = v;
+    } else if (typeof v === 'string') {
+      clean[k] = v.length > 160 ? v.slice(0, 160) : v;
+    } else if (typeof v === 'boolean' || v === null) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+function applyEventToCounters(c: TelemetryCounters, ev: TelemetryEvent): void {
+  const p = ev.payload;
+  switch (ev.event) {
+    case 'session_start':
+      c.sessions += 1;
+      break;
+    case 'run_start':
+      c.runsStarted += 1;
+      if (typeof p.classId === 'string' && VALID_CLASSES.has(p.classId as ClassId)) {
+        c.classStarts[p.classId] = (c.classStarts[p.classId] ?? 0) + 1;
+      }
+      break;
+    case 'room_clear':
+      c.roomsCleared += 1;
+      break;
+    case 'boss_kill':
+      c.bossKills += 1;
+      break;
+    case 'run_end':
+      c.runsEnded += 1;
+      if (p.victory === true || p.fullClear === true) {
+        c.runsCleared += 1;
+      }
+      if (typeof p.durationSec === 'number' && Number.isFinite(p.durationSec) && p.durationSec >= 0) {
+        c.totalRunDurationSec += p.durationSec;
+        c.runDurationSamples += 1;
+      }
+      if (typeof p.classId === 'string' && VALID_CLASSES.has(p.classId as ClassId)) {
+        c.classEnds[p.classId] = (c.classEnds[p.classId] ?? 0) + 1;
+      }
+      break;
+    case 'bounty_claim':
+      c.bountiesClaimed += 1;
+      break;
+    case 'battlepass_claim': {
+      const count =
+        typeof p.claimedCount === 'number' && Number.isFinite(p.claimedCount) && p.claimedCount >= 1
+          ? Math.floor(p.claimedCount)
+          : 1;
+      c.battlePassClaims += count;
+      break;
+    }
+    case 'store_view':
+      c.storeViews += 1;
+      break;
+    case 'cosmetic_equip':
+      c.cosmeticsEquipped += 1;
+      break;
+    case 'demo_complete':
+      c.demoCompletions += 1;
+      break;
+    case 'demo_cta_click':
+      c.demoCtaClicks += 1;
+      break;
+    case 'iap_intent':
+      c.iapIntents += 1;
+      break;
+  }
+}
+
+function normalizeStore(raw: unknown): TelemetryStoreData {
+  if (!raw || typeof raw !== 'object') return createEmptyStore();
+  const obj = raw as Partial<TelemetryStoreData>;
+  const rawEvents = Array.isArray(obj.events) ? obj.events : [];
+  const validEvents: TelemetryEvent[] = [];
+  for (const item of rawEvents) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<TelemetryEvent>;
+    if (typeof e.event !== 'string' || !VALID_EVENTS.has(e.event)) continue;
+    const ts = typeof e.ts === 'number' && Number.isFinite(e.ts) ? e.ts : 0;
+    validEvents.push({
+      id: typeof e.id === 'string' ? e.id : `ev_${validEvents.length}`,
+      event: e.event as TelemetryEventName,
+      ts,
+      iso: typeof e.iso === 'string' ? e.iso : new Date(ts).toISOString(),
+      sessionId: typeof e.sessionId === 'string' ? e.sessionId : 'legacy',
+      version: typeof e.version === 'string' ? e.version : APP_VERSION,
+      payload: sanitizePayload(e.payload),
+    });
+  }
+  const boundedEvents =
+    validEvents.length > TELEMETRY_MAX_EVENTS
+      ? validEvents.slice(validEvents.length - TELEMETRY_MAX_EVENTS)
+      : validEvents;
+
+  const baseCounters = createEmptyCounters();
+  if (obj.counters && typeof obj.counters === 'object') {
+    const src = obj.counters as Partial<TelemetryCounters>;
+    const num = (v: unknown): number =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
+    baseCounters.sessions = num(src.sessions);
+    baseCounters.runsStarted = num(src.runsStarted);
+    baseCounters.runsEnded = num(src.runsEnded);
+    baseCounters.runsCleared = num(src.runsCleared);
+    baseCounters.totalRunDurationSec = num(src.totalRunDurationSec);
+    baseCounters.runDurationSamples = num(src.runDurationSamples);
+    baseCounters.roomsCleared = num(src.roomsCleared);
+    baseCounters.bossKills = num(src.bossKills);
+    baseCounters.bountiesClaimed = num(src.bountiesClaimed);
+    baseCounters.battlePassClaims = num(src.battlePassClaims);
+    baseCounters.storeViews = num(src.storeViews);
+    baseCounters.cosmeticsEquipped = num(src.cosmeticsEquipped);
+    baseCounters.demoCompletions = num(src.demoCompletions);
+    baseCounters.demoCtaClicks = num(src.demoCtaClicks);
+    baseCounters.iapIntents = num(src.iapIntents);
+    if (src.classStarts && typeof src.classStarts === 'object') {
+      for (const [k, v] of Object.entries(src.classStarts)) {
+        if (VALID_CLASSES.has(k as ClassId) && typeof v === 'number' && v > 0) {
+          baseCounters.classStarts[k] = v;
+        }
+      }
+    }
+    if (src.classEnds && typeof src.classEnds === 'object') {
+      for (const [k, v] of Object.entries(src.classEnds)) {
+        if (VALID_CLASSES.has(k as ClassId) && typeof v === 'number' && v > 0) {
+          baseCounters.classEnds[k] = v;
+        }
+      }
+    }
+  } else {
+    for (const ev of boundedEvents) applyEventToCounters(baseCounters, ev);
+  }
+
+  return {
+    version: 1,
+    counters: baseCounters,
+    events: boundedEvents,
+  };
+}
+
+let inMemoryFallback: TelemetryStoreData = createEmptyStore();
+
+function readStore(storage?: StorageLike | null): TelemetryStoreData {
+  const store = resolveStorage(storage);
+  if (!store) return inMemoryFallback;
+  try {
+    const raw = store.getItem(TELEMETRY_STORAGE_KEY);
+    if (!raw) return createEmptyStore();
+    return normalizeStore(JSON.parse(raw) as unknown);
+  } catch {
+    return createEmptyStore();
+  }
+}
+
+function writeStore(data: TelemetryStoreData, storage?: StorageLike | null): void {
+  const store = resolveStorage(storage);
+  if (!store) {
+    inMemoryFallback = data;
+    return;
+  }
+  try {
+    store.setItem(TELEMETRY_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    inMemoryFallback = data;
+  }
+}
+
+function sendBeaconDefault(endpoint: string, ev: TelemetryEvent): void {
+  const body = JSON.stringify(ev);
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob =
+        typeof Blob !== 'undefined'
+          ? new Blob([body], { type: 'application/json' })
+          : body;
+      if (navigator.sendBeacon(endpoint, blob)) return;
+    }
+    if (typeof fetch === 'function') {
+      void fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+  } catch {
+    /* telemetry transport never throws into gameplay */
+  }
+}
+
+function pickFavoriteClass(counts: Record<string, number>): ClassId | null {
+  let best: ClassId | null = null;
+  let bestCount = 0;
+  for (const [cid, count] of Object.entries(counts)) {
+    if (VALID_CLASSES.has(cid as ClassId) && count > bestCount) {
+      bestCount = count;
+      best = cid as ClassId;
+    }
+  }
+  return best;
+}
+
+/** Configures storage, optional endpoint, custom transport, or clock (useful for integration & tests). */
+export function configureTelemetry(opts: TelemetryConfigureOptions): void {
+  if ('storage' in opts) customStorage = opts.storage;
+  if ('endpoint' in opts) configuredEndpoint = opts.endpoint;
+  if ('transport' in opts) customTransport = opts.transport ?? null;
+  if (opts.now) clockFn = opts.now;
+}
+
+export function setTelemetryStorage(storage: StorageLike | null): void {
+  customStorage = storage;
+}
+
+/** Records a typed commercial funnel event into the bounded local ring buffer (and optional beacon). */
+export function trackTelemetry(
+  event: TelemetryEventName,
+  payload?: TelemetryEventPayload,
+  storage?: StorageLike | null,
+): TelemetryEvent {
+  const ts = clockFn();
+  eventSeq += 1;
+  const entry: TelemetryEvent = {
+    id: `${ts.toString(36)}_${eventSeq.toString(36)}`,
+    event,
+    ts,
+    iso: new Date(ts).toISOString(),
+    sessionId,
+    version: APP_VERSION,
+    payload: sanitizePayload(payload),
+  };
+
+  const data = readStore(storage);
+  applyEventToCounters(data.counters, entry);
+  data.events.push(entry);
+  if (data.events.length > TELEMETRY_MAX_EVENTS) {
+    data.events = data.events.slice(data.events.length - TELEMETRY_MAX_EVENTS);
+  }
+  writeStore(data, storage);
+
+  const endpoint = resolveEndpoint();
+  if (endpoint) {
+    try {
+      (customTransport ?? sendBeaconDefault)(endpoint, entry);
+    } catch {
+      /* never propagate transport errors */
+    }
+  }
+
+  return entry;
+}
+
+export function getTelemetryEvents(storage?: StorageLike | null): TelemetryEvent[] {
+  return readStore(storage).events.slice();
+}
+
+export function getTelemetrySummary(storage?: StorageLike | null): TelemetrySummary {
+  const data = readStore(storage);
+  const c = data.counters;
+  const totalRuns = Math.max(c.runsStarted, c.runsEnded);
+  const clearDenom = c.runsEnded > 0 ? c.runsEnded : totalRuns;
+  const clearRatePct =
+    clearDenom > 0 ? Math.round((c.runsCleared / clearDenom) * 1000) / 10 : 0;
+  const avgRunDurationSec =
+    c.runDurationSamples > 0
+      ? Math.round((c.totalRunDurationSec / c.runDurationSamples) * 10) / 10
+      : 0;
+  const favoriteClass = pickFavoriteClass(c.classStarts) ?? pickFavoriteClass(c.classEnds);
+  const demoConversionPct =
+    c.demoCompletions > 0
+      ? Math.round((c.demoCtaClicks / c.demoCompletions) * 1000) / 10
+      : 0;
+
+  return {
+    totalSessions: c.sessions,
+    totalRuns,
+    runsCompleted: c.runsEnded,
+    runsCleared: c.runsCleared,
+    clearRatePct,
+    avgRunDurationSec,
+    favoriteClass,
+    roomsCleared: c.roomsCleared,
+    bossKills: c.bossKills,
+    bountiesClaimed: c.bountiesClaimed,
+    battlePassClaims: c.battlePassClaims,
+    storeViews: c.storeViews,
+    cosmeticsEquipped: c.cosmeticsEquipped,
+    demoCompletions: c.demoCompletions,
+    demoCtaClicks: c.demoCtaClicks,
+    demoConversionPct,
+    iapIntents: c.iapIntents,
+    totalEventsBuffered: data.events.length,
+    endpointConfigured: resolveEndpoint().length > 0,
+    recentEvents: data.events.slice(-20),
+  };
+}
+
+export function exportTelemetryJson(storage?: StorageLike | null): string {
+  const data = readStore(storage);
+  const summary = getTelemetrySummary(storage);
+  return JSON.stringify(
+    {
+      schema: 'abyss-covenant-telemetry-v1',
+      appVersion: APP_VERSION,
+      exportedAt: new Date(clockFn()).toISOString(),
+      summary,
+      events: data.events,
+    },
+    null,
+    2,
+  );
+}
+
+export function clearTelemetry(storage?: StorageLike | null): void {
+  inMemoryFallback = createEmptyStore();
+  const store = resolveStorage(storage);
+  if (!store) return;
+  try {
+    if (store.removeItem) store.removeItem(TELEMETRY_STORAGE_KEY);
+    else store.setItem(TELEMETRY_STORAGE_KEY, JSON.stringify(createEmptyStore()));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Ergonomic facade object for call sites (`telemetry.track(...)`, `telemetry.getSummary()`). */
+export const telemetry = {
+  track: trackTelemetry,
+  getEvents: getTelemetryEvents,
+  getSummary: getTelemetrySummary,
+  exportJson: exportTelemetryJson,
+  clear: clearTelemetry,
+  configure: configureTelemetry,
+  setStorage: setTelemetryStorage,
+};

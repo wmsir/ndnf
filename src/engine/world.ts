@@ -20,7 +20,7 @@ import {
   createDefaultBoonMods,
 } from '../data/constants.ts';
 import { getClassDef } from '../data/classes.ts';
-import { getEnemyDef } from '../data/enemies.ts';
+import { BOSS_VARIANT_META, getEnemyDef } from '../data/enemies.ts';
 import { generateEquipmentDrop } from '../data/equipment.ts';
 import { updateEnemiesAi } from './ai.ts';
 import {
@@ -56,6 +56,7 @@ import {
   clamp,
   computeComboRank,
   getAnyMoveDef,
+  getKillHasteAtkSpeedBonus,
   resolveAttackHit,
   absorbWithManaBarrier,
   sanitizeNumber,
@@ -64,6 +65,7 @@ import {
   tickActorStatuses,
   tickVoidRifts,
   triggerChainLightning,
+  triggerDodgeLightningArc,
 } from './combat.ts';
 import type { CombatContext } from './combat.ts';
 import type {
@@ -138,6 +140,8 @@ export interface CombatWorldOptions {
   timeTrial?: boolean;
   /** Optional explicit enemy HP multiplier override for challenge stages */
   enemyHpMult?: number;
+  /** Equipped cosmetic dash/kill VFX trail colors (purely visual). */
+  cosmeticTrail?: { id: string; primaryColor: string; secondaryColor: string } | null;
   audio?: AudioEngine;
   callbacks: CombatCallbacks;
 }
@@ -194,6 +198,7 @@ export class CombatWorld {
   public elementCounts: Record<ElementTag, number>;
   public aspectId: string | null = null;
   public roomTheme: 'explosive' | 'frost' | 'blitz' | 'trial' = 'explosive';
+  public cosmeticTrail: { id: string; primaryColor: string; secondaryColor: string } | null = null;
   private timeTrialHpMult = 1;
 
   public roomCleared = false;
@@ -363,6 +368,7 @@ export class CombatWorld {
       ? { ...opts.elementCounts }
       : { blood: 0, thunder: 0, frost: 0, void: 0 };
     this.aspectId = opts.aspectId ?? null;
+    this.cosmeticTrail = opts.cosmeticTrail ?? null;
 
     // Calibrate zero-boon Time Trial stages cleanly in both live runs and headless playtest
     const inferredTimeTrial =
@@ -891,9 +897,7 @@ export class CombatWorld {
         : undefined;
     const displayName =
       enemyId === 'boss_abyss_lord'
-        ? bossVariant === 'projection'
-          ? '深渊魔君·投影'
-          : '深渊魔君·终焉'
+        ? BOSS_VARIANT_META[bossVariant ?? 'finale'].name
         : def.name;
     const initToughness = def.isBoss
       ? 180 + this.act * 55
@@ -1433,7 +1437,15 @@ export class CombatWorld {
           });
         },
         onBossPhaseChange: (boss, phase, bannerText) => {
-          this.announceWave(bannerText, 2.3);
+          const resolvedBanner =
+            boss.enemyId === 'boss_abyss_lord' && boss.bossVariant === 'projection'
+              ? phase === 2
+                ? BOSS_VARIANT_META.projection.phase2Banner
+                : phase === 3
+                  ? BOSS_VARIANT_META.projection.phase3Banner
+                  : bannerText
+              : bannerText;
+          this.announceWave(resolvedBanner, 2.3);
           this.shakeTimer = Math.max(this.shakeTimer, 0.35);
           const leftAnchor = clamp(boss.x - 280, ROOM_LEFT_PAD + 160, WORLD_ROOM_W - ROOM_RIGHT_PAD - 360);
           const rightAnchor = clamp(boss.x + 280, ROOM_LEFT_PAD + 360, WORLD_ROOM_W - ROOM_RIGHT_PAD - 160);
@@ -1623,7 +1635,8 @@ export class CombatWorld {
       if (inMove && p.moveId) {
         const currMove = getAnyMoveDef(p.moveId);
         const feverAtkSpd = getComboFeverBonus(this.comboRank).atkSpeedPct;
-        const atkSpeedScale = 1 + clamp(this.mods.atkSpeedPct + feverAtkSpd, 0, 1.35);
+        const killHasteSpd = getKillHasteAtkSpeedBonus(p, this.mods);
+        const atkSpeedScale = 1 + clamp(this.mods.atkSpeedPct + feverAtkSpd + killHasteSpd, 0, 1.35);
         const scaledCancel = currMove?.cancelAfter
           ? currMove.cancelAfter / atkSpeedScale
           : undefined;
@@ -1982,7 +1995,8 @@ export class CombatWorld {
           ? (dirX === 0 ? dirY * classDef.moveSpeedY * 2.1 : rawY * classDef.moveSpeedY * 1.25) * speedMult
           : rawY * classDef.moveSpeedY * speedMult;
       p.state = p.z > 2 ? 'jump' : 'dash';
-      this.emitAfterimage(p, isPerfect ? '#5ef2ff' : classDef.accent);
+      const activeTrail = this.cosmeticTrail && this.cosmeticTrail.id !== 'default' ? this.cosmeticTrail : null;
+      this.emitAfterimage(p, isPerfect ? '#5ef2ff' : (activeTrail ? activeTrail.primaryColor : classDef.accent));
       this.emitVfx({
         kind: 'evade_burst',
         x: originX,
@@ -1990,7 +2004,7 @@ export class CombatWorld {
         z: p.z + 44,
         facing: p.facing,
         radius: 62,
-        color: isPerfect ? '#5ef2ff' : classDef.accent,
+        color: isPerfect ? '#5ef2ff' : (activeTrail ? activeTrail.primaryColor : classDef.accent),
         duration: 0.28,
       });
       if (!isPerfect) {
@@ -2003,6 +2017,15 @@ export class CombatWorld {
         p.invulnTimer = Math.max(p.invulnTimer, isPerfect ? 0.34 : 0.24);
       }
     }
+
+    // Equipped cosmetic trail dash burst particles (purely visual)
+    if (this.cosmeticTrail && this.cosmeticTrail.id !== 'default') {
+      this.emitParticles(originX, originY, p.z + 44, this.cosmeticTrail.primaryColor, 10, 210, true);
+      this.emitParticles(originX, originY, p.z + 36, this.cosmeticTrail.secondaryColor, 6, 150, true);
+    }
+
+    // Thunder boon (踏雷瞬步): shock arc toward nearest foe on dodge
+    triggerDodgeLightningArc(combatCtx, p, originX, originY);
 
     // Youhun 2pc+ shadow explosion on any dodge
     if ((this.mods.activeSets.youhun ?? 0) >= 2) {
@@ -2395,8 +2418,9 @@ export class CombatWorld {
             ? 0.22
             : 0;
         const feverAtkBoost = actor.isPlayer ? getComboFeverBonus(this.comboRank).atkSpeedPct : 0;
+        const killHasteBoost = actor.isPlayer ? getKillHasteAtkSpeedBonus(actor, this.mods) : 0;
         const atkSpeedScale = actor.isPlayer
-          ? 1 + clamp(this.mods.atkSpeedPct + lowHpAspectBoost + feverAtkBoost, 0, 1.45)
+          ? 1 + clamp(this.mods.atkSpeedPct + lowHpAspectBoost + feverAtkBoost + killHasteBoost, 0, 1.45)
           : 1;
         const prevT = actor.moveTimer;
         actor.moveTimer += dt * atkSpeedScale;
@@ -3708,6 +3732,10 @@ export class CombatWorld {
 
     this.kills += 1;
     if (victim.isElite || victim.isBoss) this.elitesKilled += 1;
+    if (this.cosmeticTrail && this.cosmeticTrail.id !== 'default' && !this.sweepingBossAdds) {
+      this.emitParticles(victim.x, victim.y, victim.z + 48, this.cosmeticTrail.primaryColor, 12, 225, true);
+      this.emitParticles(victim.x, victim.y, victim.z + 40, this.cosmeticTrail.secondaryColor, 7, 160, true);
+    }
     if (!this.sweepingBossAdds) {
       this.multiKillCount = this.multiKillTimer > 0 ? this.multiKillCount + 1 : 1;
       this.multiKillTimer = 3.2;

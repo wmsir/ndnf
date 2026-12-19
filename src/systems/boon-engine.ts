@@ -176,6 +176,9 @@ export function aggregateBoonMods(params: {
   mods.chillSlowPct = Math.min(0.65, Math.max(0, mods.chillSlowPct));
   mods.frostShatterCdrSec = Math.min(3.0, Math.max(0, mods.frostShatterCdrSec ?? 0));
   mods.voidRiftImplodeMult = Math.min(3.2, Math.max(0, mods.voidRiftImplodeMult ?? 0));
+  mods.overhealShieldPct = Math.min(1.2, Math.max(0, mods.overhealShieldPct ?? 0));
+  mods.critBleedBurstPct = Math.min(0.65, Math.max(0, mods.critBleedBurstPct ?? 0));
+  mods.killAttackSpeedStack = Math.min(0.14, Math.max(0, mods.killAttackSpeedStack ?? 0));
 
   return mods;
 }
@@ -236,6 +239,10 @@ export function rollBoonDraft(opts: RollBoonDraftOptions): BoonDraftOption[] {
     const synergyDepth =
       tagCounts[duo.elements[0]] + tagCounts[duo.elements[1]];
     let weight = 44 + synergyDepth * 6 + rarityBonus * 60;
+    if ((duo.minPerElement ?? 1) >= 2) {
+      // Apex 2+2 Duos earn an exciting late-run priority boost once requirements are met
+      weight *= 1.35;
+    }
     if (opts.focusElement && duo.elements.includes(opts.focusElement)) {
       weight *= 1.8;
     }

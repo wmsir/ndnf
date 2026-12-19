@@ -16,11 +16,17 @@ export type MapEventId =
   | 'blood_pact'
   | 'chest'
   | 'lost_adventurer'
-  | 'abyss_spring';
+  | 'abyss_spring'
+  | 'black_market_box'
+  | 'blood_trial_stele'
+  | 'shattered_star_forge'
+  | 'chrono_traveler';
 
 export interface EventContext {
   act: number;
   gold: number;
+  /** Optional current run crystals for crystal-trading events (falls back to gold if omitted). */
+  crystals?: number;
   hpRatio: number;
   potions: { hp: number; mp: number };
   potionMax: number;
@@ -54,6 +60,12 @@ export interface EventOutcome {
   hpRatio: number;
   potions: { hp: number; mp: number };
   reviveCoins: number;
+  /** Optional fate reroll dice delta granted by special events */
+  rerolls?: number;
+  /** Optional permanent in-run attack bonus delta granted by forge events */
+  campBonusAtkPct?: number;
+  /** Optional boon rarity boost hint when followUp === 'boon_draft' */
+  boonRarityBonus?: number;
   followUp: 'boon_draft' | 'equipment' | null;
   equipmentRarity?: Rarity;
   message: string;
@@ -67,6 +79,10 @@ export const MAP_EVENT_IDS: MapEventId[] = [
   'chest',
   'lost_adventurer',
   'abyss_spring',
+  'black_market_box',
+  'blood_trial_stele',
+  'shattered_star_forge',
+  'chrono_traveler',
 ];
 
 const MIN_HP_AFTER = 0.05;
@@ -89,11 +105,17 @@ function prices(ctx: EventContext) {
   return {
     potions: discountedPrice(120, ctx.shopDiscount),
     revive: discountedPrice(200, ctx.shopDiscount),
+    blindBox: discountedPrice(150, ctx.shopDiscount),
+    chronoCrystals: Math.max(10, Math.round(20 * (1 - ctx.shopDiscount))),
+    chronoGoldFallback: discountedPrice(140, ctx.shopDiscount),
   };
 }
 
 function needGold(ctx: EventContext, n: number): string | null {
   return ctx.gold >= n ? null : `金币不足（需要 ${n}）`;
+}
+function needCrystals(ctx: EventContext, n: number): string | null {
+  return (ctx.crystals ?? 0) >= n ? null : `深渊结晶不足（需要 ${n}）`;
 }
 function needHp(ctx: EventContext, cost: number): string | null {
   return ctx.hpRatio - cost >= MIN_HP_AFTER ? null : '生命太低，承受不起';
@@ -182,6 +204,112 @@ export function describeEvent(id: MapEventId, ctx: EventContext): EventView {
           },
         ]),
       };
+    case 'black_market_box': {
+      const freeCrystals = 16 + ctx.act * 6;
+      const highTierName = ctx.act >= 3 ? '太初' : '秘典';
+      return {
+        id,
+        name: '黑市盲盒商',
+        icon: '📦',
+        text: '戴着鸦羽面具的黑市商轻敲紫檀木匣：“一箱定乾坤，敢拆吗？或者拿点结晶就走。”',
+        options: opts([
+          {
+            id: 'mystery_box',
+            label: `开启神秘盲盒（${p.blindBox} 金币）`,
+            desc: `75% 概率开出${highTierName}品质装备，25% 概率开出圣遗装备并返还 60 金币。`,
+            disabled: needGold(ctx, p.blindBox),
+          },
+          {
+            id: 'free_crystals',
+            label: `婉拒盲盒，收下见面礼`,
+            desc: `无损获得 ${freeCrystals} 深渊结晶。`,
+            disabled: null,
+          },
+        ]),
+      };
+    }
+    case 'blood_trial_stele': {
+      const rewardShards = 5 + ctx.act * 2;
+      return {
+        id,
+        name: '染血试炼碑',
+        icon: '🗿',
+        text: '暗红旧血沿石碑纹路渗出，低沉回响在耳畔响起：“献上四分之一生机，换取秘典赐福与古碑残片；或净化碑面疗愈己身。”',
+        options: opts([
+          {
+            id: 'sacrifice',
+            label: '献祭 25% 生命接受试炼',
+            desc: `立即触发高阶祝福选择（含秘典/双神概率提升），并获 ${rewardShards} 个深渊残片。`,
+            disabled: needHp(ctx, 0.25),
+          },
+          {
+            id: 'cleanse',
+            label: '净化碑面汲取微光',
+            desc: '恢复 35% 最大生命，并额外获得 10 深渊结晶。',
+            disabled: null,
+          },
+        ]),
+      };
+    }
+    case 'shattered_star_forge': {
+      const salvageShards = 5 + ctx.act;
+      const salvageGold = 60 + ctx.act * 25;
+      return {
+        id,
+        name: '残破星锻炉',
+        icon: '⚒️',
+        text: '一座仍在跃动星火的古代锻炉矗立于废墟中央，炉膛尚余最后一次重铸的余温。',
+        options: opts([
+          {
+            id: 'star_temper',
+            label: '投入星火强行淬炼（免费）',
+            desc: '70% 概率本局攻击力 +18% 并赠 +1 次命运重骰；30% 概率星火反噬扣 12% 生命（仍获 +8% 攻击力）。',
+            disabled: needHp(ctx, 0.12),
+          },
+          {
+            id: 'salvage',
+            label: '拆解炉芯回收材料',
+            desc: `稳妥获得 ${salvageShards} 个深渊残片与 ${salvageGold} 金币。`,
+            disabled: null,
+          },
+        ]),
+      };
+    }
+    case 'chrono_traveler': {
+      const useCrystals = ctx.crystals !== undefined;
+      const tradeLabel = useCrystals
+        ? `支付 ${p.chronoCrystals} 深渊结晶换取命运筹码`
+        : `支付 ${p.chronoGoldFallback} 金币换取命运筹码`;
+      const tradeDesc = ctx.noRevive
+        ? '获得 +3 次命运重骰与 +5 个深渊残片（绝路之契下不提供复活币）。'
+        : '获得 +3 次命运重骰与 +1 枚深渊复活币。';
+      const fullAll =
+        ctx.hpRatio >= 0.999 &&
+        ctx.potions.hp >= ctx.potionMax + 2 &&
+        ctx.potions.mp >= ctx.potionMax + 2;
+      return {
+        id,
+        name: '时空旅商',
+        icon: '⏳',
+        text: '身披星砂斗篷的旅者自裂隙步出，手中沙漏缓缓倒流：“用结晶换取逆转命运的筹码，或补满你的随身药剂。”',
+        options: opts([
+          {
+            id: 'fate_bundle',
+            label: tradeLabel,
+            desc: tradeDesc,
+            disabled: useCrystals
+              ? needCrystals(ctx, p.chronoCrystals)
+              : needGold(ctx, p.chronoGoldFallback),
+          },
+          {
+            id: 'potion_refill',
+            label: '稳妥补给：灌满随身药剂',
+            desc: '生命药剂 +2、魔力药剂 +2，并恢复 20% 生命。',
+            disabled: fullAll ? '生命与药剂均已带满' : null,
+          },
+        ]),
+      };
+    }
   }
 }
 
@@ -287,6 +415,80 @@ export function resolveEvent(
         out.message = '药瓶灌满了，生命、魔力药剂各 +1';
       }
       return out;
+    case 'black_market_box':
+      if (optionId === 'mystery_box') {
+        out.gold = -p.blindBox;
+        out.followUp = 'equipment';
+        if (rng() < 0.75) {
+          out.equipmentRarity = ctx.act >= 3 ? 'mythic' : 'epic';
+          out.message = `木匣金光冲天！开出一件${ctx.act >= 3 ? '太初' : '秘典'}品质装备`;
+          out.tone = 'epic';
+        } else {
+          out.equipmentRarity = 'unique';
+          out.gold += 60;
+          out.message = '箱底藏着一件圣遗装备，并返还了 60 金币回扣';
+          out.tone = 'boon';
+        }
+      } else {
+        out.crystals = 16 + ctx.act * 6;
+        out.message = `盲盒商笑着递来见面礼：+${out.crystals} 深渊结晶`;
+      }
+      return out;
+    case 'blood_trial_stele':
+      if (optionId === 'sacrifice') {
+        out.hpRatio = -0.25;
+        out.shards = 5 + ctx.act * 2;
+        out.followUp = 'boon_draft';
+        out.boonRarityBonus = 0.28;
+        out.message = `染血试炼通过！获得 +${out.shards} 个深渊残片与高阶祝福选择`;
+        out.tone = 'epic';
+      } else {
+        out.hpRatio = 0.35;
+        out.crystals = 10;
+        out.message = '净化石碑汲取微光，恢复 35% 生命并获得 10 深渊结晶';
+      }
+      return out;
+    case 'shattered_star_forge':
+      if (optionId === 'star_temper') {
+        if (rng() < 0.7) {
+          out.campBonusAtkPct = 0.18;
+          out.rerolls = 1;
+          out.message = '星火贯刃！本局攻击力 +18% 并获得 +1 次命运重骰';
+          out.tone = 'epic';
+        } else {
+          out.hpRatio = -0.12;
+          out.campBonusAtkPct = 0.08;
+          out.message = '星火反噬灼伤了手臂（-12% 生命），武器仍获 +8% 攻击力';
+          out.tone = 'warn';
+        }
+      } else {
+        out.shards = 5 + ctx.act;
+        out.gold = 60 + ctx.act * 25;
+        out.message = `拆解星锻炉芯，获得 ${out.shards} 个深渊残片与 ${out.gold} 金币`;
+      }
+      return out;
+    case 'chrono_traveler':
+      if (optionId === 'fate_bundle') {
+        if (ctx.crystals !== undefined) {
+          out.crystals = -p.chronoCrystals;
+        } else {
+          out.gold = -p.chronoGoldFallback;
+        }
+        out.rerolls = 3;
+        if (ctx.noRevive) {
+          out.shards = 5;
+          out.message = '时空交易达成！获得 +3 次命运重骰与 +5 个深渊残片';
+        } else {
+          out.reviveCoins = 1;
+          out.message = '时空交易达成！获得 +3 次命运重骰与 +1 枚复活币';
+        }
+        out.tone = 'epic';
+      } else {
+        out.potions = { hp: 2, mp: 2 };
+        out.hpRatio = 0.2;
+        out.message = '时空旅商为你补满药剂（HP/MP 药剂各 +2，恢复 20% 生命）';
+      }
+      return out;
   }
 }
 
@@ -299,17 +501,26 @@ export function applyEventOutcome<T extends {
   potions: { hp: number; mp: number };
   potionMax: number;
   reviveCoins: number;
+  rerollsLeft?: number;
+  campBonusAtkPct?: number;
 }>(run: T, out: EventOutcome): T {
-  return {
+  const next: T = {
     ...run,
     gold: Math.max(0, run.gold + out.gold),
-    crystalsEarned: run.crystalsEarned + out.crystals,
-    shardsEarned: (run.shardsEarned ?? 0) + out.shards,
+    crystalsEarned: Math.max(0, run.crystalsEarned + out.crystals),
+    shardsEarned: Math.max(0, (run.shardsEarned ?? 0) + out.shards),
     hpRatio: Math.min(1, Math.max(MIN_HP_AFTER, run.hpRatio + out.hpRatio)),
     potions: {
       hp: Math.max(0, Math.min(run.potionMax + 2, run.potions.hp + out.potions.hp)),
       mp: Math.max(0, Math.min(run.potionMax + 2, run.potions.mp + out.potions.mp)),
     },
-    reviveCoins: run.reviveCoins + out.reviveCoins,
+    reviveCoins: Math.max(0, run.reviveCoins + out.reviveCoins),
   };
+  if (out.rerolls && out.rerolls !== 0) {
+    next.rerollsLeft = Math.max(0, (run.rerollsLeft ?? 0) + out.rerolls);
+  }
+  if (out.campBonusAtkPct && out.campBonusAtkPct !== 0) {
+    next.campBonusAtkPct = Math.max(0, (run.campBonusAtkPct ?? 0) + out.campBonusAtkPct);
+  }
+  return next;
 }

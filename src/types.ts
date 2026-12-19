@@ -167,6 +167,16 @@ export interface BoonCombatMods {
   frostShatterCdrSec?: number;
   voidRiftImplodeMult?: number;
   perfectDodgeCounter?: boolean;
+
+  // v1.4.0 Expanded Boon & Apex Duo Synergy flags (strictly optional for backward compatibility)
+  overhealShieldPct?: number;
+  critBleedBurstPct?: number;
+  dodgeLightningArc?: boolean;
+  shatterSpreadChill?: boolean;
+  executeVoidNova?: boolean;
+  killAttackSpeedStack?: number;
+  duoApexOverload?: boolean;
+  duoApexEclipse?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -421,6 +431,8 @@ export interface CosmeticLoadout {
   aura: string;
   /** Player title id shown in hub/HUD, or null */
   title: string | null;
+  /** Dash / kill VFX trail id (`default` or a trail id from the cosmetics catalog) */
+  trail?: string | null;
 }
 
 export interface SaveData {
@@ -823,6 +835,9 @@ export interface Actor {
   perfectDodgeBuffTimer?: number;
   freezeResistStacks?: number;
   bossVariant?: 'projection' | 'finale';
+  /** Temporary stacking kill-haste buff (from killAttackSpeedStack boons) */
+  killHasteStacks?: number;
+  killHasteTimer?: number;
 }
 
 export interface DestructibleProp {

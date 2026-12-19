@@ -68,7 +68,46 @@ import {
   upgradeTalent,
 } from './systems/meta-save.ts';
 import { AURAS, PRODUCT_MAP, SKINS, TITLES, type EntitlementId } from './monetization/catalog.ts';
-import { equipCosmetic, grantProduct, hasAdFreePerk, resolveActiveCosmetics } from './monetization/entitlements.ts';
+import {
+  equipCosmetic,
+  grantEntitlement,
+  grantProduct,
+  hasAdFreePerk,
+  resolveActiveCosmetics,
+} from './monetization/entitlements.ts';
+import {
+  detectDistributionChannel,
+  getChannelPolicy,
+  isClassAllowedInChannel,
+  type DistributionChannel,
+} from './monetization/channel.ts';
+import {
+  BATTLEPASS_XP_REWARDS,
+  addBattlePassXp,
+  applyBattlePassRewardsToSave,
+  claimAllBattlePassRewards,
+  claimBattlePassReward,
+  hasBattlePassPremium,
+  loadBattlePassState,
+  saveBattlePassState,
+  spendStarlightTokens,
+  type BattlePassState,
+  type BattlePassTrack,
+} from './systems/battlepass.ts';
+import {
+  getLocale,
+  initLocale,
+  onLocaleChange,
+  setLocale,
+  t,
+  type Locale,
+} from './platform/i18n.ts';
+import {
+  clearTelemetry,
+  exportTelemetryJson,
+  telemetry,
+} from './platform/telemetry.ts';
+import { mountDemoCompleteModal } from './ui/demo-ui.ts';
 import { getOnlinePaymentProviders, PAYMENT_PROVIDERS } from './monetization/payment.ts';
 import { createAdProvider, type RewardedPlacement } from './monetization/ads.ts';
 import { monetizationConfig } from './monetization/config.ts';
@@ -229,6 +268,8 @@ class AbyssApp {
   private audio = new AudioEngine();
   private save: SaveData = loadSave();
   private engagement: EngagementState = loadEngagementState();
+  private battlePass: BattlePassState = loadBattlePassState();
+  private channel: DistributionChannel = 'desktop_buyout';
   private scene: SceneId = 'title';
   private hubTab: HubTabId = 'expedition';
   private isDailySelected = false;
@@ -293,6 +334,8 @@ class AbyssApp {
   private adProvider = createAdProvider();
   private redeemBusy = false;
   private redeemMessage: StoreView['redeemMessage'] = null;
+  private restoreBusy = false;
+  private restoreMessage: StoreView['restoreMessage'] = null;
   private wardrobeClass: ClassId = this.save.selectedClass;
   private storagePersisted: boolean | null = null;
   private saveFailureWarned = false;
@@ -306,7 +349,20 @@ class AbyssApp {
     this.appRoot = root;
     this.platform = platform;
     this.slotStorage = slotStorage;
+    this.channel = detectDistributionChannel(this.platform.kind, undefined, undefined, {
+      isSteam: this.platform.isSteam,
+    });
+    if (!isClassAllowedInChannel(this.channel, this.save.selectedClass)) {
+      const allowed = getChannelPolicy(this.channel).demoAllowedClasses?.[0] ?? 'berserker';
+      this.save = autoEquipUsableWeapon({ ...this.save, selectedClass: allowed }, allowed);
+      this.wardrobeClass = allowed;
+    }
     this.services = createGameServices(getBrowserStorage(), () => this.save);
+    this.syncDocumentTitle();
+    onLocaleChange(() => {
+      this.syncDocumentTitle();
+      this.rerenderCurrentUi();
+    });
     this.buildDom();
     this.gamepad = new GamepadManager({
       isInLiveCombat: () => this.scene === 'combat' && Boolean(this.world) && !this.paused,
@@ -881,6 +937,8 @@ class AbyssApp {
           gamepadGlyphStyle: this.gamepad.getGlyphStyle(),
           saveSlots: !inRun ? listSaveSlots(underlying) : undefined,
           canOpenSavesFolder: this.platform.kind === 'desktop',
+          locale: getLocale(),
+          telemetrySummary: telemetry.getSummary(),
         },
         {
           onQuality: (q) => {
@@ -903,6 +961,10 @@ class AbyssApp {
             this.save = { ...this.save, settings: { ...this.save.settings, haptics } };
             this.persist();
             if (haptics) this.vibrate(30);
+            render();
+          },
+          onLocaleChange: (loc: Locale) => {
+            setLocale(loc, underlying);
             render();
           },
           onToggleFullscreen:
@@ -949,6 +1011,7 @@ class AbyssApp {
                 this.slotStorage.switchSlot(slot);
                 this.save = loadSave();
                 this.engagement = loadEngagementState();
+                this.battlePass = loadBattlePassState();
                 this.run = null;
                 this.runEquippedOverrides = {};
                 this.applyQualitySetting(this.save.settings.quality);
@@ -966,6 +1029,7 @@ class AbyssApp {
                 if (this.slotStorage.getSlot() === slot) {
                   this.save = loadSave();
                   this.engagement = loadEngagementState();
+                  this.battlePass = loadBattlePassState();
                   this.persist();
                 }
                 this.showToast(`已清空存档位 ${slot}`, 'info');
@@ -997,6 +1061,15 @@ class AbyssApp {
             onClose();
             this.rerenderCurrentUi();
           },
+          onExportTelemetry: () => exportTelemetryJson(),
+          onClearTelemetry: () => {
+            clearTelemetry();
+            this.showToast(
+              getLocale() === 'en-US' ? 'Local telemetry cleared' : '已清空本地运行统计',
+              'info',
+            );
+            render();
+          },
           onOpenLegal: () => {
             mountLegalModal(this.modalLayer, () => render());
           },
@@ -1005,6 +1078,12 @@ class AbyssApp {
       );
     };
     render();
+  }
+
+  private syncDocumentTitle(): void {
+    if (typeof document === 'undefined') return;
+    const base = t('app.title');
+    document.title = this.channel === 'demo' ? `${base} (Demo)` : base;
   }
 
   private syncPlayerLook(classId: ClassId): void {
@@ -1017,35 +1096,143 @@ class AbyssApp {
       auraColor: aura && aura.id !== 'default' ? aura.color : null,
       prism: aura?.id === 'prism',
       title: title ? { name: title.name, color: title.color } : null,
+      trail: active.trail,
     });
+    if (this.world) {
+      this.world.cosmeticTrail = active.trail;
+    }
   }
 
   // --------------------------------------------------------------------------
-  // Store, wardrobe, rewarded perks
+  // Store, wardrobe, Battle Pass, channel policy & rewarded perks
   // --------------------------------------------------------------------------
 
-  private isDesktopRuntime(): boolean {
-    return this.platform.kind === 'desktop' || this.platform.isSteam;
-  }
-
-  /**
-   * True on Electron/Steam desktop AND non-touch desktop browsers (1280×720 PC / Steam Deck):
-   * switches the UI to pure single-player buyout presentation (Wardrobe Collection Gallery,
-   * zero IAP prices / ads / daily-login red dots).
-   */
-  /**
-   * Channel-based single-player collection mode: active across PC, Steam, Web, Android, and iOS
-   * by default so all platforms share identical fair progression/shard cosmetic unlocks with zero
-   * unpurchasable RMB tags, zero nonexistent ad-free claims, and zero App Store / Google Play
-   * external-billing violations. Only switches to licensed IAP if `VITE_ENABLE_STORE_IAP=1` is
-   * explicitly built for an authorized store channel.
-   */
   private isDesktopBuyoutMode(): boolean {
-    const enableLicensedStore =
-      (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-        ?.VITE_ENABLE_STORE_IAP === '1';
-    if (!enableLicensedStore) return true;
-    return this.isDesktopRuntime() || this.platform.suppressExternalStore;
+    return getChannelPolicy(this.channel).useWardrobeGallery;
+  }
+
+  private hasBattlePassPremiumAccess(): boolean {
+    return hasBattlePassPremium(
+      this.save,
+      getChannelPolicy(this.channel).battlePassBuyoutMilestone,
+    );
+  }
+
+  private awardBattlePassXp(xp: number, notify = true): { tiersGained: number; tier: number; xpAdded: number } {
+    const res = addBattlePassXp(this.battlePass, xp);
+    if (res.xpAdded <= 0) {
+      return { tiersGained: 0, tier: res.after.tier, xpAdded: 0 };
+    }
+    this.battlePass = res.state;
+    saveBattlePassState(this.battlePass);
+    if (notify && res.tiersGained > 0) {
+      this.showToast(
+        `🎖️ 破晓战令升至 Lv.${res.after.tier}！前往「破晓战令」领取赛季奖励`,
+        'epic',
+      );
+    }
+    return { tiersGained: res.tiersGained, tier: res.after.tier, xpAdded: res.xpAdded };
+  }
+
+  private handleClaimBattlePassTier(tier: number, track: BattlePassTrack): void {
+    const res = claimBattlePassReward(this.battlePass, tier, track, this.hasBattlePassPremiumAccess());
+    if (res.claimed.length === 0) return;
+    this.battlePass = res.state;
+    saveBattlePassState(this.battlePass);
+    this.save = applyBattlePassRewardsToSave(this.save, res);
+    this.persist();
+    this.audio.playSfx(res.entitlementsGained.length > 0 ? 'epic_fanfare' : 'boon_pick');
+    telemetry.track('battlepass_claim', {
+      tier,
+      track,
+      claimedCount: res.claimed.length,
+      channel: this.channel,
+    });
+    const labels = res.claimed.map((c) => c.reward.label).join('、');
+    this.showToast(`🎖️ 已领取战令 Lv.${tier} 奖励：${labels}`, 'epic');
+    if (this.scene === 'hub') this.renderHub();
+  }
+
+  private handleClaimAllBattlePass(): void {
+    const res = claimAllBattlePassRewards(this.battlePass, this.hasBattlePassPremiumAccess());
+    if (res.claimed.length === 0) return;
+    this.battlePass = res.state;
+    saveBattlePassState(this.battlePass);
+    this.save = applyBattlePassRewardsToSave(this.save, res);
+    this.persist();
+    this.audio.playSfx('epic_fanfare');
+    telemetry.track('battlepass_claim', {
+      claimedCount: res.claimed.length,
+      channel: this.channel,
+    });
+    const parts: string[] = [];
+    if (res.goldGained > 0) parts.push(`+${res.goldGained} 金币`);
+    if (res.crystalsGained > 0) parts.push(`+${res.crystalsGained} 💎`);
+    if (res.shardsGained > 0) parts.push(`+${res.shardsGained} 残片`);
+    if (res.starlightGained > 0) parts.push(`+${res.starlightGained} ✦星辉币`);
+    if (res.entitlementsGained.length > 0) parts.push(`解锁 ${res.entitlementsGained.length} 项外观`);
+    this.showToast(`✨ 一键领取 ${res.claimed.length} 项战令奖励：${parts.join(' · ')}`, 'epic');
+    if (this.scene === 'hub') this.renderHub();
+  }
+
+  private handleUpgradeBattlePassPremium(): void {
+    const policy = getChannelPolicy(this.channel);
+    if (!policy.showPrices) {
+      this.showToast('通关 1 次或累计击败 3 名首领即可免费激活破晓战令尊享轨！', 'info');
+      return;
+    }
+    const providers = getOnlinePaymentProviders();
+    if (providers.length > 0) {
+      void this.handleBuyOnline('battlepass_premium', providers[0].channel);
+    } else {
+      telemetry.track('iap_intent', { productId: 'battlepass_premium', channel: this.channel });
+      this.showToast('当前环境未配置支付渠道，可通过游玩里程碑或兑换码激活尊享轨', 'info');
+    }
+  }
+
+  private unlockCosmeticWithStarlight(entitlement: EntitlementId, cost: number, label: string): void {
+    if (this.save.entitlements.includes(entitlement)) {
+      this.showToast(`已拥有【${label}】`, 'info');
+      return;
+    }
+    const spend = spendStarlightTokens(this.battlePass, cost);
+    if (!spend.ok) {
+      this.showToast(`星辉币不足（需要 ${cost} ✦，提升破晓战令等级可大量获取）`, 'warn');
+      return;
+    }
+    this.battlePass = spend.state;
+    saveBattlePassState(this.battlePass);
+    this.save = grantEntitlement(this.save, entitlement);
+    this.persist();
+    this.audio.playSfx('epic_fanfare');
+    this.showToast(`✦ 已用 ${cost} 星辉币在外观工坊解锁：【${label}】！`, 'epic');
+    if (this.scene === 'hub') this.renderHub();
+  }
+
+  private async handleRestorePurchases(): Promise<void> {
+    if (this.restoreBusy) return;
+    this.restoreBusy = true;
+    this.restoreMessage = null;
+    if (this.scene === 'hub') this.renderHub();
+    try {
+      const added = await this.services.entitlements.syncExternalEntitlements(this.save);
+      if (added.length > 0) {
+        this.save = {
+          ...this.save,
+          entitlements: Array.from(new Set([...this.save.entitlements, ...added])),
+        };
+        this.persist();
+        this.audio.playSfx('epic_fanfare');
+        this.restoreMessage = { tone: 'ok', text: `已恢复 ${added.length} 项已购外观权益。` };
+      } else {
+        this.restoreMessage = { tone: 'ok', text: '当前账号权益已是最新状态，无需恢复。' };
+      }
+    } catch {
+      this.restoreMessage = { tone: 'err', text: '恢复购买失败，请检查网络或商店账号登录状态后重试。' };
+    } finally {
+      this.restoreBusy = false;
+      if (this.scene === 'hub') this.renderHub();
+    }
   }
 
   /** Grants any single-player milestone cosmetics satisfied by the player's current save stats. */
@@ -1153,23 +1340,29 @@ class AbyssApp {
   }
 
   private buildStoreView(): StoreView {
-    const buyout = this.isDesktopBuyoutMode();
+    const policy = getChannelPolicy(this.channel);
+    const buyout = policy.useWardrobeGallery;
     return {
       save: this.save,
       wardrobeClass: this.wardrobeClass,
-      redeemEnabled: !buyout && this.services.redeem.isEnabled(),
+      redeemEnabled: policy.allowExternalRedeem && this.services.redeem.isEnabled(),
       redeemBusy: this.redeemBusy,
       redeemMessage: this.redeemMessage,
-      // App Store and Steam store rules prohibit linking out to buy digital items externally.
+      // App Store, Steam, and Demo rules prohibit linking out to buy digital items externally.
       storeUrl:
-        this.platform.suppressExternalStore || buyout
+        !policy.allowExternalRedeem || this.platform.suppressExternalStore
           ? ''
           : monetizationConfig.storeUrl,
-      onlineChannels: buyout
-        ? []
-        : getOnlinePaymentProviders().map((p) => ({ channel: p.channel, label: p.label })),
+      onlineChannels: policy.showPrices
+        ? getOnlinePaymentProviders().map((p) => ({ channel: p.channel, label: p.label }))
+        : [],
       daily: this.buildDailySupplyView(),
       isDesktopBuyout: buyout,
+      channel: this.channel,
+      starlightTokens: this.battlePass.starlightTokens,
+      restoreBusy: this.restoreBusy,
+      restoreMessage: this.restoreMessage,
+      showBattlePassLink: true,
     };
   }
 
@@ -1196,6 +1389,7 @@ class AbyssApp {
     const provider = PAYMENT_PROVIDERS.find((p) => p.channel === channel);
     const product = PRODUCT_MAP[productId];
     if (!provider?.purchase || !product) return;
+    telemetry.track('iap_intent', { productId, channel });
     this.purchaseBusy = true;
     this.showToast(`正在打开${provider.label}…`, 'info');
     const res = await provider.purchase(productId);
@@ -1354,6 +1548,7 @@ class AbyssApp {
             }
           : undefined,
         onExit: this.platform.canExit ? () => this.confirmExit() : undefined,
+        isDemo: this.channel === 'demo',
       },
       resumeLabel,
     );
@@ -1454,15 +1649,39 @@ class AbyssApp {
         isDesktop: this.isDesktopBuyoutMode(),
         weeklyEntries: this.weeklyBoardCache,
         engagement: this.engagement,
+        channel: this.channel,
+        battlePass: {
+          save: this.save,
+          battlePass: this.battlePass,
+          hasPremium: this.hasBattlePassPremiumAccess(),
+          channel: this.channel,
+          showWardrobeLink: true,
+        },
       },
       {
         onSelectTab: (tab) => {
           this.hubTab = tab;
           this.lastForgeOutcome = null;
           if (tab === 'covenant') this.refreshWeeklyBoard();
+          if (tab === 'store' || tab === 'battlepass') {
+            telemetry.track('store_view', {
+              tab,
+              channel: this.channel,
+              demoMode: this.channel === 'demo',
+            });
+          }
           this.renderHub();
         },
         onSelectClass: (classId) => {
+          if (!isClassAllowedInChannel(this.channel, classId)) {
+            this.showToast(
+              getLocale() === 'en-US'
+                ? '🔒 Free Demo includes Crimson Blade & Gale Blademaster. Unlock all 4 classes in the Full Version (100% save carry-over)!'
+                : '🔒 免费试玩版开放前 2 职业（猩红断刃 / 流光剑客），完整版解锁全 4 职业且 100% 继承存档！',
+              'warn',
+            );
+            return;
+          }
           this.save = autoEquipUsableWeapon({ ...this.save, selectedClass: classId }, classId);
           this.wardrobeClass = classId;
           this.persist();
@@ -1581,9 +1800,11 @@ class AbyssApp {
           };
           this.persist();
           this.audio.playSfx('bounty_claim');
+          this.awardBattlePassXp(BATTLEPASS_XP_REWARDS.bountyClaim, true);
+          telemetry.track('bounty_claim', { bountyId });
           const nextMsg = res.replacement ? ` · 已刷新新悬赏「${res.replacement.title}」` : '';
           this.showToast(
-            `🎯 悬赏「${res.claimed.title}」领奖：+${res.claimed.rewardGold} 金币 · +${res.claimed.rewardCrystals} 💎 · +${res.claimed.rewardShards} 残片${nextMsg}`,
+            `🎯 悬赏「${res.claimed.title}」领奖：+${res.claimed.rewardGold} 金币 · +${res.claimed.rewardCrystals} 💎 · +${res.claimed.rewardShards} 残片 · +${BATTLEPASS_XP_REWARDS.bountyClaim} 战令XP${nextMsg}`,
             'epic',
           );
           this.renderHub();
@@ -1599,7 +1820,13 @@ class AbyssApp {
           onBuyOnline: (pid, ch) => void this.handleBuyOnline(pid, ch),
           onEquipCosmetic: (kind, id) => {
             this.save = equipCosmetic(this.save, kind, id, this.wardrobeClass);
+            this.syncPlayerLook(this.wardrobeClass);
             this.persist();
+            telemetry.track('cosmetic_equip', {
+              cosmeticKind: kind,
+              cosmeticId: id ?? 'default',
+              classId: this.wardrobeClass,
+            });
             this.renderHub();
           },
           onWardrobeClass: (cid) => {
@@ -1608,6 +1835,31 @@ class AbyssApp {
           },
           onClaimDaily: (double) => void this.claimDailySupply(double),
           onUnlockCosmeticShard: (ent, cost, label) => this.unlockCosmeticWithShards(ent, cost, label),
+          onUnlockCosmeticStarlight: (ent, cost, label) => this.unlockCosmeticWithStarlight(ent, cost, label),
+          onRestorePurchases: () => void this.handleRestorePurchases(),
+          onOpenBattlePass: () => {
+            this.hubTab = 'battlepass';
+            telemetry.track('store_view', {
+              tab: 'battlepass',
+              channel: this.channel,
+              demoMode: this.channel === 'demo',
+            });
+            this.renderHub();
+          },
+        },
+        battlePass: {
+          onClaimTier: (tier, track) => this.handleClaimBattlePassTier(tier, track),
+          onClaimAll: () => this.handleClaimAllBattlePass(),
+          onUpgradePremium: () => this.handleUpgradeBattlePassPremium(),
+          onOpenWardrobe: () => {
+            this.hubTab = 'store';
+            telemetry.track('store_view', {
+              tab: 'store',
+              channel: this.channel,
+              demoMode: this.channel === 'demo',
+            });
+            this.renderHub();
+          },
         },
         abyss: {
           onToggleCovenant: (id) => {
@@ -1673,6 +1925,10 @@ class AbyssApp {
   // --------------------------------------------------------------------------
 
   private startNewRun(): void {
+    if (!isClassAllowedInChannel(this.channel, this.save.selectedClass)) {
+      const allowed = getChannelPolicy(this.channel).demoAllowedClasses?.[0] ?? 'berserker';
+      this.save = autoEquipUsableWeapon({ ...this.save, selectedClass: allowed }, allowed);
+    }
     const talents = computeTalentBonuses(this.save.talents);
     const camp = computeCampBonuses(this.save.camp);
     const weekKey = this.isWeeklySelected && !this.isDailySelected ? getIsoWeekKey() : null;
@@ -1695,6 +1951,14 @@ class AbyssApp {
       },
     };
     this.persist();
+    telemetry.track('run_start', {
+      classId: this.save.selectedClass,
+      difficultyId: weekKey ? 'normal' : this.save.selectedDifficulty,
+      roomMode: weekKey ? 'weekly' : this.isDailySelected ? 'daily' : 'standard',
+      channel: this.channel,
+      demoMode: this.channel === 'demo',
+      locale: getLocale(),
+    });
 
     this.runEquippedOverrides = {};
     this.pendingAspectOffer = false;
@@ -2139,6 +2403,7 @@ class AbyssApp {
     return {
       act: this.run.map.currentAct,
       gold: this.run.gold,
+      crystals: this.run.crystalsEarned,
       hpRatio: this.run.hpRatio,
       potions: { ...this.run.potions },
       potionMax: this.run.potionMax,
@@ -2180,7 +2445,7 @@ class AbyssApp {
         if (out.followUp === 'boon_draft') {
           // Not saved until the draft is picked: a reload re-opens this event, and
           // the seeded roll gives the same result, so nothing is lost or re-rolled.
-          this.openBoonDraft('event');
+          this.openBoonDraft('event', [], out.boonRarityBonus ?? 0);
         } else {
           this.enterMap();
         }
@@ -2260,6 +2525,7 @@ class AbyssApp {
     const mods = this.computeCurrentMods();
     const bonuses = this.computeBuildBonuses();
     const elementCounts = countElementTags(this.run.boonIds);
+    const activeCosmetics = resolveActiveCosmetics(this.save, this.run.classId);
 
     this.world = new CombatWorld({
       classId: this.run.classId,
@@ -2275,6 +2541,7 @@ class AbyssApp {
       aspectId: this.run.aspectId ?? undefined,
       timeTrial: opts.timeTrial,
       enemyHpMult: opts.enemyHpMult,
+      cosmeticTrail: activeCosmetics.trail,
       modifier: this.run.challenge ? undefined : this.currentRoomModifier(),
       mods,
       playerBonuses: bonuses,
@@ -2310,19 +2577,24 @@ class AbyssApp {
       : new TutorialTracker(this.touchLayoutActive());
 
     const classDef = getClassDef(this.run.classId);
-    this.hud = new CombatHudView(this.uiLayer, classDef, {
-      onSkillClick: (key) => {
-        const idx = Number(key) - 1;
-        this.world?.triggerSkill(idx);
+    this.hud = new CombatHudView(
+      this.uiLayer,
+      classDef,
+      {
+        onSkillClick: (key) => {
+          const idx = Number(key) - 1;
+          this.world?.triggerSkill(idx);
+        },
+        onUsePotion: (kind) => {
+          this.world?.usePotion(kind);
+        },
+        onToggleAudio: this.toggleAudioMode,
+        onPause: () => this.openPauseMenu(),
+        onToggleFullscreen: this.toggleFullscreen,
+        onSkipTutorial: () => this.finishTutorial(true),
       },
-      onUsePotion: (kind) => {
-        this.world?.usePotion(kind);
-      },
-      onToggleAudio: this.toggleAudioMode,
-      onPause: () => this.openPauseMenu(),
-      onToggleFullscreen: this.toggleFullscreen,
-      onSkipTutorial: () => this.finishTutorial(true),
-    });
+      { isDemo: this.channel === 'demo' },
+    );
     this.syncHudControlHints();
 
     this.touchControls = new TouchControlsView(this.touchDeck, classDef, {
@@ -2416,7 +2688,34 @@ class AbyssApp {
   private handleRoomCleared(payload: CombatRoomClearPayload, isBoss: boolean): void {
     if (!this.run) return;
     this.syncRunFromWorld(payload);
-    if (isBoss) this.vibrate([30, 40, 60]);
+    if (isBoss) {
+      this.vibrate([30, 40, 60]);
+      this.awardBattlePassXp(BATTLEPASS_XP_REWARDS.bossKill, true);
+      telemetry.track('boss_kill', {
+        classId: this.run.classId,
+        difficultyId: this.run.difficultyId,
+        act: payload.act,
+        layer: payload.layer,
+        roomMode: payload.roomMode,
+        durationSec: Math.round(payload.clearTimeSec),
+        maxCombo: payload.maxCombo,
+        kills: payload.kills,
+        demoMode: this.channel === 'demo',
+      });
+    } else {
+      this.awardBattlePassXp(BATTLEPASS_XP_REWARDS.roomClear, true);
+      telemetry.track('room_clear', {
+        classId: this.run.classId,
+        difficultyId: this.run.difficultyId,
+        act: payload.act,
+        layer: payload.layer,
+        roomMode: payload.roomMode,
+        durationSec: Math.round(payload.clearTimeSec),
+        maxCombo: payload.maxCombo,
+        kills: payload.kills,
+        demoMode: this.channel === 'demo',
+      });
+    }
 
     if (this.run.challenge) {
       if (isBoss) this.run.bossesKilled += 1;
@@ -2440,6 +2739,35 @@ class AbyssApp {
           this.run.fullClear = true;
         }
       }
+      const demoMaxAct = getChannelPolicy(this.channel).demoMaxAct;
+      if (demoMaxAct !== null && this.run.map.currentAct >= demoMaxAct) {
+        const recap = {
+          classId: this.run.classId,
+          durationSec: Math.round(this.run.combatSeconds ?? payload.clearTimeSec),
+          maxCombo: this.run.maxCombo,
+          goldEarned: this.run.gold,
+          crystalsEarned: this.run.crystalsEarned,
+          itemsCount: this.run.itemsLooted.length,
+          kills: this.run.kills,
+          highestRank: this.run.highestRank ?? payload.rank,
+        };
+        this.scene = 'victory_cards';
+        this.resetAllInputs();
+        this.syncViewportMode();
+        this.updatePresence();
+        this.commitRunToSave(true);
+        this.audio.playSfx('epic_fanfare');
+        mountDemoCompleteModal(this.modalLayer, {
+          ...recap,
+          locale: getLocale(),
+          openExternal: (url) => void this.platform.openExternal(url),
+          onReplayAct1: () => {
+            this.modalLayer.innerHTML = '';
+            this.enterHub();
+          },
+        });
+        return;
+      }
       this.openExtractDecision();
     } else {
       this.run.map = markNodeCleared(this.run.map);
@@ -2454,7 +2782,7 @@ class AbyssApp {
   // Boon Draft, Extract Decision, Victory Cards & Game Over
   // --------------------------------------------------------------------------
 
-  private openBoonDraft(origin: BoonOrigin, excludeIds: string[] = []): void {
+  private openBoonDraft(origin: BoonOrigin, excludeIds: string[] = [], bonusRarity = 0): void {
     if (!this.run) return;
     this.scene = 'boon_draft';
     this.aspectDraftOptions = [];
@@ -2475,7 +2803,7 @@ class AbyssApp {
       ownedBoonIds: this.run.boonIds,
       ownedDuoIds: this.run.duoIds,
       count: 3,
-      rarityBonus: tal.boonRarityBonus,
+      rarityBonus: tal.boonRarityBonus + bonusRarity,
       excludeIds,
       focusElement,
     });
@@ -2611,6 +2939,14 @@ class AbyssApp {
         stats: { ...this.save.stats, runsStarted: this.save.stats.runsStarted + 1 },
       };
       this.persist();
+      telemetry.track('run_start', {
+        classId: this.save.selectedClass,
+        difficultyId: 'normal',
+        roomMode: kind,
+        channel: this.channel,
+        demoMode: this.channel === 'demo',
+        locale: getLocale(),
+      });
       this.run = {
         map: generateRunMap({ seed: 1 }),
         classId: this.save.selectedClass,
@@ -3125,6 +3461,35 @@ class AbyssApp {
       notes.push([`🎯 破晓悬赏「${doneBounty.title}」已达成！回营地可领 +${doneBounty.rewardCrystals} 💎`, 'epic']);
     }
 
+    // Settle Battle Pass XP for the expedition
+    const bpXpGain = cleared
+      ? BATTLEPASS_XP_REWARDS.runClearBonus +
+        (dailyBonusCrystals > 0 ? BATTLEPASS_XP_REWARDS.dailyClearBonus : 0)
+      : Math.min(40, Math.max(0, run.kills * 2));
+    if (bpXpGain > 0) {
+      const bpRes = this.awardBattlePassXp(bpXpGain, false);
+      if (bpRes.tiersGained > 0) {
+        notes.push([
+          `🎖️ 破晓战令获得 +${bpRes.xpAdded} XP，晋升至 Lv.${bpRes.tier}！`,
+          'epic',
+        ]);
+      }
+    }
+
+    telemetry.track('run_end', {
+      classId: run.classId,
+      difficultyId: run.difficultyId,
+      act: run.map.currentAct,
+      roomMode: run.challenge ? run.challenge.kind : run.isDaily ? 'daily' : 'standard',
+      victory: cleared,
+      fullClear,
+      durationSec: Math.round(run.combatSeconds ?? 0),
+      maxCombo: run.maxCombo,
+      kills: run.kills,
+      channel: this.channel,
+      demoMode: this.channel === 'demo',
+    });
+
     this.save = this.evaluateAndSyncAchievements(next);
     this.persist();
     this.syncProgressionCosmetics(true);
@@ -3340,6 +3705,18 @@ class AbyssApp {
       get classesAvailable() {
         return Object.keys(CLASSES);
       },
+      get channel() {
+        return self.channel;
+      },
+      get locale() {
+        return getLocale();
+      },
+      get battlePass() {
+        return self.battlePass;
+      },
+      get telemetrySummary() {
+        return telemetry.getSummary();
+      },
     });
     Object.defineProperty(window, '__ABYSS_DEBUG__', {
       value: bridge,
@@ -3380,6 +3757,17 @@ async function boot(root: HTMLElement): Promise<void> {
   setStorageBackend(slotted);
   inputBindings.load(backing);
   accessibilityConfig.load(backing, { isSteamDeck: platform.isSteamDeck });
+  initLocale(backing);
+  telemetry.setStorage(backing);
+  const bootChannel = detectDistributionChannel(platform.kind, undefined, undefined, {
+    isSteam: platform.isSteam,
+  });
+  telemetry.track('session_start', {
+    runtime: platform.kind,
+    channel: bootChannel,
+    demoMode: bootChannel === 'demo',
+    locale: getLocale(),
+  });
 
   const app = new AbyssApp(root, platform, slotted);
   try {

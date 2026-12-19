@@ -570,7 +570,75 @@ export const ENEMY_MOVES: Record<string, MoveDef> = {
     sfx: 'awakening',
     spritePose: 'attack',
   },
+  // ---------------- Act 2 Boss Distinct Signature Move (星陨秘影 · 裂隙化身) ----------------
+  boss_projection_astral_slash: {
+    id: 'boss_projection_astral_slash',
+    name: '星陨裂隙斩',
+    kind: 'enemy',
+    duration: 0.84,
+    activeStart: 0.3,
+    activeEnd: 0.58,
+    dmgMult: 1.32,
+    hits: 2,
+    hitInterval: 0.16,
+    rangeX: 215,
+    rangeY: 86,
+    offsetX: 98,
+    knockbackX: 220,
+    launchZ: 170,
+    hitstun: 0.34,
+    hitstop: 0.036,
+    superArmor: true,
+    lungeVx: 360,
+    element: 'frost',
+    vfxKind: 'iaido_flash',
+    sfx: 'slash_heavy',
+    spritePose: 'attack',
+  },
 };
+
+export interface BossVariantMeta {
+  variant: 'projection' | 'finale';
+  name: string;
+  title: string;
+  phase2Banner: string;
+  phase3Banner: string;
+  primaryColor: string;
+  secondaryColor: string;
+  attackPacingMult: number;
+  signatureMoveId: string;
+}
+
+export const BOSS_VARIANT_META: Record<'projection' | 'finale', BossVariantMeta> = {
+  projection: {
+    variant: 'projection',
+    name: '星陨秘影 · 裂隙化身',
+    title: '裂隙星影',
+    phase2Banner: 'PHASE 2 · 星陨秘影 · 裂隙星环展开!',
+    phase3Banner: 'PHASE 3 · 裂隙化身 · 镜像星穹狂潮!',
+    primaryColor: '#5ce6ff',
+    secondaryColor: '#c4b5fd',
+    attackPacingMult: 1.08,
+    signatureMoveId: 'boss_projection_astral_slash',
+  },
+  finale: {
+    variant: 'finale',
+    name: '深渊魔君 · 终焉',
+    title: '深渊终焉',
+    phase2Banner: 'PHASE 2 · 深渊魔君虚空觉醒!',
+    phase3Banner: 'PHASE 3 · 深渊终焉降临!',
+    primaryColor: '#b46bff',
+    secondaryColor: '#ff3b56',
+    attackPacingMult: 1.0,
+    signatureMoveId: 'boss_lord_meteors',
+  },
+};
+
+export function getBossVariantMeta(
+  variant: 'projection' | 'finale' = 'finale',
+): BossVariantMeta {
+  return BOSS_VARIANT_META[variant];
+}
 
 export function getEnemyDef(id: EnemyId): EnemyDef {
   return ENEMIES[id] ?? ENEMIES.goblin;

@@ -6,6 +6,30 @@ import {
   ELEMENT_BONDS,
 } from '../src/data/boons.ts';
 import {
+  BOSS_VARIANT_META,
+  ENEMY_MOVES,
+} from '../src/data/enemies.ts';
+import {
+  MAP_EVENT_IDS,
+  applyEventOutcome,
+  describeEvent,
+  pickEvent,
+  resolveEvent,
+} from '../src/systems/events.ts';
+import {
+  applyBleed,
+  applyChillStack,
+  getKillHasteAtkSpeedBonus,
+  resolveAttackHit,
+  tickActorStatuses,
+  tickVoidRifts,
+  triggerChainLightning,
+  triggerDodgeLightningArc,
+  triggerFrostShatter,
+} from '../src/engine/combat.ts';
+import { CombatWorld } from '../src/engine/world.ts';
+import { getPlayerTrailLook, setPlayerLook } from '../src/render/renderer.ts';
+import {
   EQUIPMENT_TEMPLATES,
   SET_BONUSES,
   computeEquipmentBonuses,
@@ -74,16 +98,18 @@ import {
   claimAllAchievements,
   evaluateAchievements,
 } from '../src/systems/achievements.ts';
-import { FORGE_CONFIG, SAVE_STORAGE_KEY } from '../src/data/constants.ts';
+import { FIXED_DT, FORGE_CONFIG, SAVE_STORAGE_KEY, createDefaultBoonMods } from '../src/data/constants.ts';
 
 function runTests() {
-  // 1. Boons, Bonds & 6 Duo Synergies
-  assert.ok(BOONS.length >= 18, `Expected >= 18 boons, got ${BOONS.length}`);
+  // 1. Boons (40 total, 10 per element), Bonds & 8 Duo Synergies (6 Core + 2 Apex)
+  assert.equal(BOONS.length, 40, `Expected 40 boons, got ${BOONS.length}`);
+  assert.equal(new Set(BOONS.map((b) => b.id)).size, 40, 'All 40 boon IDs are unique');
   const elements = ['blood', 'thunder', 'frost', 'void'];
   for (const el of elements) {
-    assert.ok(
-      BOONS.filter((b) => b.element === el).length >= 4,
-      `Expected >= 4 boons for ${el}`,
+    assert.equal(
+      BOONS.filter((b) => b.element === el).length,
+      10,
+      `Expected 10 boons for ${el}`,
     );
     assert.ok(ELEMENT_BONDS[el], `Missing element bond for ${el}`);
   }
@@ -94,14 +120,31 @@ function runTests() {
     '雷霆虚空',
     '血影穿心',
     '极寒雷暴',
+    '天渊过载',
+    '赤冬蚀月',
   ];
-  assert.equal(DUO_SYNERGIES.length, 6);
+  assert.equal(DUO_SYNERGIES.length, 8);
   for (const name of expectedDuoNames) {
     assert.ok(
       DUO_SYNERGIES.some((d) => d.name === name),
       `Missing Duo Synergy: ${name}`,
     );
   }
+  // Verify Apex Duos require 2+2 elements (not unlocked by 1+1)
+  const onePlusOne = ['thunder_arc_spark', 'void_gravity_well', 'blood_crimson_edge', 'frost_biting_chill'];
+  const eligible11 = getEligibleDuos(onePlusOne, []);
+  assert.equal(eligible11.some((d) => d.id === 'duo_apex_overload'), false, 'Apex Overload requires 2+2');
+  assert.equal(eligible11.some((d) => d.id === 'duo_apex_eclipse'), false, 'Apex Eclipse requires 2+2');
+  const twoPlusTwo = [
+    ...onePlusOne,
+    'thunder_flash_step',
+    'void_execute_collapse',
+    'blood_overheal_aegis',
+    'frost_winter_spread',
+  ];
+  const eligible22 = getEligibleDuos(twoPlusTwo, []);
+  assert.equal(eligible22.some((d) => d.id === 'duo_apex_overload'), true, 'Apex Overload unlocks at Thunder 2 + Void 2');
+  assert.equal(eligible22.some((d) => d.id === 'duo_apex_eclipse'), true, 'Apex Eclipse unlocks at Blood 2 + Frost 2');
 
   // 2. Equipment, Affixes & 3 Epic Sets
   assert.equal(Object.keys(SET_BONUSES).length, 3);
@@ -598,8 +641,192 @@ function runTests() {
   assert.equal(buildRunHighlights(runEngInput).length, 4);
   assert.ok(buildNextGoalNudge(claimed.state, 'berserker', '猩红断刃').length > 8);
 
+  // 10. Expanded 10 Branching Roguelite Events
+  assert.equal(MAP_EVENT_IDS.length, 10, `Expected 10 events, got ${MAP_EVENT_IDS.length}`);
+  const evCtx = {
+    act: 2,
+    gold: 300,
+    crystals: 40,
+    hpRatio: 0.9,
+    potions: { hp: 2, mp: 2 },
+    potionMax: 3,
+    shopDiscount: 0.1,
+  };
+  const newEvents = ['black_market_box', 'blood_trial_stele', 'shattered_star_forge', 'chrono_traveler'];
+  for (const eid of newEvents) {
+    assert.ok(MAP_EVENT_IDS.includes(eid), `Missing new event ${eid}`);
+    const view = describeEvent(eid, evCtx);
+    assert.ok(view.name && view.text && view.options.length >= 3, `${eid} renders cleanly`);
+    for (const opt of view.options) {
+      if (opt.disabled) continue;
+      const o1 = resolveEvent(eid, opt.id, evCtx, 2026, 'a2_l3_c1');
+      const o2 = resolveEvent(eid, opt.id, evCtx, 2026, 'a2_l3_c1');
+      assert.deepEqual(o1, o2, `${eid}/${opt.id} is deterministic`);
+      const afterRun = applyEventOutcome(
+        {
+          gold: 300,
+          crystalsEarned: 40,
+          shardsEarned: 0,
+          hpRatio: 0.9,
+          potions: { hp: 2, mp: 2 },
+          potionMax: 3,
+          reviveCoins: 1,
+          rerollsLeft: 1,
+          campBonusAtkPct: 0,
+        },
+        o1,
+      );
+      assert.ok(afterRun.hpRatio >= 0.05 && afterRun.hpRatio <= 1, `${eid}/${opt.id} clamps HP safely`);
+    }
+  }
+  // Verify Chrono Traveler crystal trade + noRevive covenant guard + Star Forge ATK buff
+  const chronoRes = resolveEvent('chrono_traveler', 'fate_bundle', evCtx, 7, 'n1');
+  assert.ok(chronoRes && chronoRes.crystals < 0 && chronoRes.rerolls === 3 && chronoRes.reviveCoins === 1);
+  const chronoNoRev = resolveEvent('chrono_traveler', 'fate_bundle', { ...evCtx, noRevive: true }, 7, 'n1');
+  assert.ok(chronoNoRev && chronoNoRev.reviveCoins === 0 && chronoNoRev.rerolls === 3 && chronoNoRev.shards >= 5);
+  const steleLowHp = resolveEvent('blood_trial_stele', 'sacrifice', { ...evCtx, hpRatio: 0.25 }, 7, 'n1');
+  assert.equal(steleLowHp, null, 'blood_trial_stele refuses lethal sacrifice');
+  // Verify all 10 events reachable across seeds
+  const seenEvents = new Set();
+  for (let s = 0; s < 500; s++) seenEvents.add(pickEvent(s, 'a2_l2_c0'));
+  assert.equal(seenEvents.size, 10, 'All 10 events appear across seeds');
+
+  // 11. Act 2 Boss Distinct Identity & Trail Look API
+  assert.equal(BOSS_VARIANT_META.projection.name, '星陨秘影 · 裂隙化身');
+  assert.ok(ENEMY_MOVES.boss_projection_astral_slash, 'Act 2 projection astral slash move exists');
+  setPlayerLook({ skin: null, auraColor: null, prism: false, title: null });
+  assert.equal(getPlayerTrailLook(), null, 'setPlayerLook remains backward-compatible without trail');
+  setPlayerLook({
+    skin: null,
+    auraColor: null,
+    prism: false,
+    title: null,
+    trail: { id: 'trail_meteor', primaryColor: '#ff7b36', secondaryColor: '#ffe066' },
+  });
+  assert.equal(getPlayerTrailLook()?.id, 'trail_meteor', 'setPlayerLook stores optional cosmetic trail');
+  setPlayerLook({ skin: null, auraColor: null, prism: false, title: null, trail: null });
+
+  // 12. New v1.4.0 Boon & Apex Duo Combat Procs
+  {
+    const procMods = aggregateBoonMods({
+      boonIds: [
+        'blood_thirst_pact',
+        'blood_overheal_aegis',
+        'blood_artery_burst',
+        'thunder_flash_step',
+        'thunder_hunter_tempo',
+        'frost_winter_spread',
+        'void_execute_collapse',
+      ],
+      duoIds: ['duo_apex_overload', 'duo_apex_eclipse'],
+    });
+    assert.ok((procMods.overhealShieldPct ?? 0) > 0);
+    assert.ok((procMods.critBleedBurstPct ?? 0) > 0);
+    assert.equal(procMods.dodgeLightningArc, true);
+    assert.equal(procMods.shatterSpreadChill, true);
+    assert.equal(procMods.executeVoidNova, true);
+    assert.ok((procMods.killAttackSpeedStack ?? 0) > 0);
+    assert.equal(procMods.duoApexOverload, true);
+    assert.equal(procMods.duoApexEclipse, true);
+
+    const w = new CombatWorld({
+      classId: 'berserker',
+      difficultyId: 'normal',
+      roomMode: 'combat',
+      act: 1,
+      layer: 0,
+      seed: 1400,
+      mods: procMods,
+      callbacks: {
+        onRoomCleared: () => {},
+        onBossCleared: () => {},
+        onGameOver: () => {},
+        onToast: () => {},
+      },
+    });
+    const ctx = w['buildCombatContext']();
+    ctx.rng = () => 0.01; // deterministic guaranteed crit & procs
+
+    const e0 = w.enemies[0];
+    const e1 = w.enemies[1];
+    const e2 = w.enemies[2];
+    e0.x = w.player.x + 80; e0.y = w.player.y; e0.hp = 1500; e0.maxHp = 1500;
+    e1.x = w.player.x + 135; e1.y = w.player.y; e1.hp = 1500; e1.maxHp = 1500;
+    e2.x = w.player.x + 190; e2.y = w.player.y; e2.hp = 1500; e2.maxHp = 1500;
+
+    // 12a. Overheal Shield + Crit Bleed Burst
+    w.player.hp = w.player.maxHp;
+    w.player.shieldHp = 0;
+    applyBleed(e0, 24, 3.0);
+    const dummyMove = {
+      id: 'bsk_n1',
+      name: '测试斩',
+      kind: 'normal',
+      duration: 0.3,
+      activeStart: 0.05,
+      activeEnd: 0.2,
+      dmgMult: 1.2,
+      rangeX: 120,
+      rangeY: 60,
+      offsetX: 60,
+      knockbackX: 40,
+      launchZ: 0,
+      hitstun: 0.2,
+      hitstop: 0,
+      element: 'blood',
+      spritePose: 'attack',
+    };
+    resolveAttackHit(ctx, w.player, e0, dummyMove);
+    assert.ok((w.player.shieldHp ?? 0) > 0, 'Overheal lifesteal charges Blood Shield');
+    assert.ok(
+      w.floatingTexts.some((t) => t.text.includes('裂脉暴涌')),
+      'Crit against bleeding foe triggers critBleedBurstPct',
+    );
+
+    // 12b. Shatter Spread Chill + Apex Eclipse Barrier & Bleed
+    e1.chillStacks = 0;
+    e1.freezeTimer = 0;
+    e1.bleedTimer = 0;
+    triggerFrostShatter(ctx, w.player, e0.x, e0.y);
+    assert.ok(e1.chillStacks >= 2 && e1.chillTimer > 0, 'shatterSpreadChill spreads chill to nearby enemy without infinite loop');
+    assert.ok(e1.bleedTimer > 0, 'duoApexEclipse applies bleed on frost shatter');
+    assert.ok(
+      w.floatingTexts.some((t) => t.text.includes('永冬蔓延')),
+      'shatterSpreadChill emits callout',
+    );
+
+    // 12c. Dodge Lightning Arc + Apex Overload + Rift Shock
+    const e1HpBeforeArc = e1.hp;
+    const arced = triggerDodgeLightningArc(ctx, w.player, w.player.x, w.player.y);
+    assert.equal(arced, true, 'triggerDodgeLightningArc zaps nearby foe');
+    assert.ok(e1.hp < e1HpBeforeArc, 'Dodge lightning arc + Apex Overload damages nearby enemies');
+    assert.ok(
+      w.floatingTexts.some((t) => t.text.includes('天渊过载')),
+      'duoApexOverload triggers secondary shockwave',
+    );
+    w.voidRifts.push({ id: 999, x: e2.x, y: e2.y, radius: 160, timer: 1.5, duration: 1.5, dps: 40, tickTimer: 0.01 });
+    e2.shockTimer = 0;
+    tickVoidRifts(ctx, w.player, 0.05);
+    assert.ok(e2.shockTimer > 0, 'duoApexOverload void rift ticks apply shock');
+
+    // 12d. Kill Attack Speed Stack + Execute Void Nova
+    e0.hp = 1;
+    const e2HpBeforeKill = e2.hp;
+    const e2XBeforeKill = e2.x;
+    resolveAttackHit(ctx, w.player, e0, dummyMove);
+    assert.equal(w.player.killHasteStacks, 1, 'Kill grants killAttackSpeedStack stack');
+    assert.ok(getKillHasteAtkSpeedBonus(w.player, procMods) > 0, 'Kill haste computes active atkSpeed bonus');
+    assert.ok(e2.hp < e2HpBeforeKill, 'executeVoidNova deals AoE damage on kill');
+    assert.ok(e2.x < e2XBeforeKill, 'executeVoidNova pulls nearby enemy inward');
+    // Decay kill haste timer cleanly
+    for (let i = 0; i < 320; i++) {
+      tickActorStatuses(ctx, w.player, w.player, FIXED_DT);
+    }
+    assert.equal(w.player.killHasteStacks, 0, 'Kill haste stacks reset cleanly after duration');
+  }
+
   console.log(
-    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, 3-act map, +12 pity forge, ${ACHIEVEMENTS.length} achievements, engagement loops, and stage director verified.`,
+    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${MAP_EVENT_IDS.length} events, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, 3-act map, +12 pity forge, ${ACHIEVEMENTS.length} achievements, engagement loops, stage director, and v1.4.0 combat procs verified.`,
   );
 }
 

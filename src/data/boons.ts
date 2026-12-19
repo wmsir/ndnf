@@ -6,7 +6,7 @@ import type {
 } from '../types.ts';
 
 // ============================================================================
-// 20 Elemental Boons (5 per element across Blood / Thunder / Frost / Void)
+// 40 Elemental Boons (10 per element across Blood / Thunder / Frost / Void)
 // ============================================================================
 
 export const BOONS: BoonDef[] = [
@@ -88,6 +88,60 @@ export const BOONS: BoonDef[] = [
       bleedDps: 32,
       bleedDuration: 1.5,
       bleedChance: 0.35,
+    },
+  },
+  {
+    id: 'blood_overheal_aegis',
+    name: '血战护体',
+    element: 'blood',
+    rarity: 'rare',
+    icon: '🛡️',
+    desc: '【质变】溢出的吸血与治疗按 80% 转化为血气护盾（最高 22% 最大生命），最大生命值 +110，吸血 +1.5%。',
+    mods: {
+      overhealShieldPct: 0.8,
+      maxHpBonus: 110,
+      lifestealPct: 0.015,
+    },
+  },
+  {
+    id: 'blood_artery_burst',
+    name: '裂脉暴涌',
+    element: 'blood',
+    rarity: 'rare',
+    icon: '💢',
+    desc: '【质变】暴击命中流血目标时引爆伤口，额外造成 32% 撕裂爆发伤害，暴击率 +7%，流血概率 +20%。',
+    mods: {
+      critBleedBurstPct: 0.32,
+      critRateBonus: 0.07,
+      bleedChance: 0.2,
+    },
+  },
+  {
+    id: 'blood_sanguine_carapace',
+    name: '猩红战甲',
+    element: 'blood',
+    rarity: 'common',
+    icon: '🩸',
+    desc: '最大生命值 +160，受到伤害降低 8%，鲜血新星爆裂范围 +35。',
+    mods: {
+      maxHpBonus: 160,
+      dmgReductionPct: 0.08,
+      bloodNovaRadius: 35,
+    },
+  },
+  {
+    id: 'blood_crimson_execute',
+    name: '血怒斩首',
+    element: 'blood',
+    rarity: 'epic',
+    icon: '🪓',
+    desc: '攻击力 +18%，暴击伤害 +26%，低血狂暴增伤 +25%，裂脉暴涌额外 +20% 伤害。',
+    mods: {
+      atkPct: 0.18,
+      critDmgBonus: 0.26,
+      lowHpAtkPct: 0.25,
+      critBleedBurstPct: 0.2,
+      bleedDps: 18,
     },
   },
 
@@ -172,6 +226,60 @@ export const BOONS: BoonDef[] = [
       skillDmgPct: 0.18,
     },
   },
+  {
+    id: 'thunder_flash_step',
+    name: '踏雷瞬步',
+    element: 'thunder',
+    rarity: 'rare',
+    icon: '⚡',
+    desc: '【质变】闪避瞬间自动向附近敌人劈出感电雷弧并削韧，移速 +10%，连锁闪电概率 +18%。',
+    mods: {
+      dodgeLightningArc: true,
+      moveSpeedPct: 0.1,
+      chainLightningChance: 0.18,
+    },
+  },
+  {
+    id: 'thunder_hunter_tempo',
+    name: '雷鸣猎杀',
+    element: 'thunder',
+    rarity: 'rare',
+    icon: '🌪️',
+    desc: '【质变】每次击杀叠加 1 层猎杀疾速（每层攻速 +8%，最多 5 层，持续 5 秒），攻速 +8%，暴击率 +6%。',
+    mods: {
+      killAttackSpeedStack: 0.08,
+      atkSpeedPct: 0.08,
+      critRateBonus: 0.06,
+    },
+  },
+  {
+    id: 'thunder_static_surge',
+    name: '静电蓄能',
+    element: 'thunder',
+    rarity: 'common',
+    icon: '🔋',
+    desc: '觉醒充能效率 +28%，技能冷却缩减 +8%，感电目标受到伤害额外 +8%。',
+    mods: {
+      awakeningGainMult: 0.28,
+      cdrPct: 0.08,
+      shockDmgAmp: 0.08,
+    },
+  },
+  {
+    id: 'thunder_stormcaller_seal',
+    name: '雷神御印',
+    element: 'thunder',
+    rarity: 'epic',
+    icon: '🌩️',
+    desc: '连锁闪电弹射 +2、伤害倍率 +22%，破招增伤 +30%，击杀猎杀疾速每层再 +4%。',
+    mods: {
+      chainLightningBounces: 2,
+      chainLightningDmgMult: 0.22,
+      counterBonus: 0.3,
+      killAttackSpeedStack: 0.04,
+      shockDuration: 1.0,
+    },
+  },
 
   // --- Frost (极寒冰霜) ---
   {
@@ -254,6 +362,61 @@ export const BOONS: BoonDef[] = [
       dmgReductionPct: 0.08,
     },
   },
+  {
+    id: 'frost_winter_spread',
+    name: '永冬蔓延',
+    element: 'frost',
+    rarity: 'rare',
+    icon: '🌨️',
+    desc: '【质变】碎冰爆裂向周围受波及敌人扩散 2 层寒意并延长减速，寒意概率 +25%，碎冰范围 +30。',
+    mods: {
+      shatterSpreadChill: true,
+      chillChance: 0.25,
+      shatterRadius: 30,
+      chillDuration: 0.8,
+    },
+  },
+  {
+    id: 'frost_glacier_barrier',
+    name: '霜晶壁垒',
+    element: 'frost',
+    rarity: 'common',
+    icon: '🧊',
+    desc: '受到伤害降低 8%，寒意减速额外 +10%，溢出治疗按 50% 转化为护盾，最大生命 +80。',
+    mods: {
+      dmgReductionPct: 0.08,
+      chillSlowPct: 0.1,
+      overhealShieldPct: 0.5,
+      maxHpBonus: 80,
+    },
+  },
+  {
+    id: 'frost_rime_pierce',
+    name: '寒锋穿刺',
+    element: 'frost',
+    rarity: 'rare',
+    icon: '🗡️',
+    desc: '对冻结目标伤害 +28%，无视目标 14% 防御力，暴击率 +7%。',
+    mods: {
+      bonusDmgVsFrozen: 0.28,
+      armorPiercePct: 0.14,
+      critRateBonus: 0.07,
+    },
+  },
+  {
+    id: 'frost_polar_crown',
+    name: '极北冰冠',
+    element: 'frost',
+    rarity: 'epic',
+    icon: '❄️',
+    desc: '碎冰伤害倍率 +38%，碎冰额外缩减冷却 0.6 秒，技能伤害 +18%，最大魔法值 +80。',
+    mods: {
+      shatterDmgMult: 0.38,
+      frostShatterCdrSec: 0.6,
+      skillDmgPct: 0.18,
+      maxMpBonus: 80,
+    },
+  },
 
   // --- Void (深渊虚空) ---
   {
@@ -334,6 +497,62 @@ export const BOONS: BoonDef[] = [
       voidRiftOnSkillChance: 0.5,
     },
   },
+  {
+    id: 'void_execute_collapse',
+    name: '寂灭坍缩',
+    element: 'void',
+    rarity: 'rare',
+    icon: '🌀',
+    desc: '【质变】破防处决或击杀敌人时引发微型虚空坍缩牵引周围敌人并造成范围虚空伤与削韧，冷却缩减 +8%。',
+    mods: {
+      executeVoidNova: true,
+      cdrPct: 0.08,
+      voidPullRadius: 30,
+    },
+  },
+  {
+    id: 'void_astral_conduit',
+    name: '星穹导流',
+    element: 'void',
+    rarity: 'common',
+    icon: '✨',
+    desc: '最大魔法值 +90，每秒自动回复 2.0 点 MP，施放技能返还 12% 魔法消耗，技能伤害 +10%。',
+    mods: {
+      maxMpBonus: 90,
+      mpRegenPerSec: 2.0,
+      mpRefundOnSkillPct: 0.12,
+      skillDmgPct: 0.1,
+    },
+  },
+  {
+    id: 'void_shadow_ambush',
+    name: '暗域背刺',
+    element: 'void',
+    rarity: 'rare',
+    icon: '🌘',
+    desc: '背击额外伤害 +30%，无视目标 15% 防御力，移速 +10%，暴击率 +6%。',
+    mods: {
+      backAttackBonus: 0.3,
+      armorPiercePct: 0.15,
+      moveSpeedPct: 0.1,
+      critRateBonus: 0.06,
+    },
+  },
+  {
+    id: 'void_entropy_horizon',
+    name: '熵寂视界',
+    element: 'void',
+    rarity: 'epic',
+    icon: '🌌',
+    desc: '虚空裂隙持续 +0.9 秒、持续伤害 +40%，奇点聚爆伤害倍率 +75%，冷却缩减 +10%。',
+    mods: {
+      voidRiftDuration: 0.9,
+      voidRiftDpsMult: 0.4,
+      voidRiftImplodeMult: 0.75,
+      cdrPct: 0.1,
+      voidRiftOnSkillChance: 0.25,
+    },
+  },
 ];
 
 // ============================================================================
@@ -412,7 +631,7 @@ export const ELEMENT_BONDS: Record<ElementTag, ElementBondDef> = {
 };
 
 // ============================================================================
-// 6 Cross-Element Duo Synergies
+// 8 Cross-Element Duo Synergies (6 Core 1+1 Duos + 2 Apex 2+2 Duos)
 // ============================================================================
 
 export const DUO_SYNERGIES: DuoSynergyDef[] = [
@@ -499,6 +718,38 @@ export const DUO_SYNERGIES: DuoSynergyDef[] = [
       critDmgBonus: 0.45,
       chainLightningBounces: 2,
       chillChance: 0.35,
+    },
+  },
+  {
+    id: 'duo_apex_overload',
+    name: '天渊过载',
+    elements: ['thunder', 'void'],
+    icon: '⚡🌌',
+    desc: '【终阶双神 · 需雷2+虚2】连锁闪电额外引动虚空落雷爆震，虚空裂隙持续施加感电；技能伤害 +26%，暴击伤害 +32%，冷却缩减 +10%。',
+    minPerElement: 2,
+    mods: {
+      duoApexOverload: true,
+      skillDmgPct: 0.26,
+      critDmgBonus: 0.32,
+      cdrPct: 0.1,
+      chainLightningBounces: 1,
+      voidRiftDpsMult: 0.3,
+    },
+  },
+  {
+    id: 'duo_apex_eclipse',
+    name: '赤冬蚀月',
+    elements: ['blood', 'frost'],
+    icon: '🩸❄️',
+    desc: '【终阶双神 · 需血2+冰2】碎冰爆裂附带流血、扩散寒意并凝聚蚀月护盾，攻击同时流血与受寒目标伤害 +28%；攻击力 +22%，减伤 +8%。',
+    minPerElement: 2,
+    mods: {
+      duoApexEclipse: true,
+      atkPct: 0.22,
+      dmgReductionPct: 0.08,
+      overhealShieldPct: 0.6,
+      critBleedBurstPct: 0.25,
+      shatterSpreadChill: true,
     },
   },
 ];

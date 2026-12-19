@@ -73,8 +73,163 @@ const frostCdrIcdTimers = new WeakMap<Actor, number>();
 const lifestealBudgets = new WeakMap<Actor, { timer: number; healed: number }>();
 /** Short ICD for Elementalist skill/finisher MP flow recovery. */
 const eleMpFlowIcds = new WeakMap<Actor, number>();
+/** Internal cooldown for Blood crit-bleed burst procs (seconds). */
+const critBleedBurstIcdTimers = new WeakMap<Actor, number>();
+/** Internal cooldown for Thunder dodge lightning arc procs (seconds). */
+const dodgeArcIcdTimers = new WeakMap<Actor, number>();
+/** Internal cooldown for Void kill/execute void nova procs (seconds). */
+const voidNovaIcdTimers = new WeakMap<Actor, number>();
+/** Internal cooldown for Apex Duo: Overload (Thunder + Void) shockwaves (seconds). */
+const apexOverloadIcdTimers = new WeakMap<Actor, number>();
+/** Internal cooldown for Apex Duo: Eclipse (Blood + Frost) barrier procs (seconds). */
+const apexEclipseShieldIcdTimers = new WeakMap<Actor, number>();
+/** Re-entrancy guards so AoE kill/chain procs never recurse infinitely. */
+let inExecuteVoidNova = false;
+let inApexOverload = false;
 
 export const GLOBAL_LIFESTEAL_CAP = 0.045;
+export const OVERHEAL_SHIELD_MAX_HP_RATIO = 0.22;
+
+/** Converts excess healing into a bounded protective shield on the player (capped at 22% maxHp). */
+export function grantOverhealShield(
+  ctx: CombatContext,
+  actor: Actor,
+  overhealAmount: number,
+  callout?: string,
+): number {
+  const pct = clamp(ctx.mods.overhealShieldPct ?? 0, 0, 1.2);
+  if (!actor.isPlayer || pct <= 0 || overhealAmount <= 0 || actor.hp <= 0) return 0;
+  const maxShield = Math.max(20, Math.round(actor.maxHp * OVERHEAL_SHIELD_MAX_HP_RATIO));
+  const gain = Math.max(1, Math.round(overhealAmount * pct));
+  const prev = actor.shieldHp ?? 0;
+  const next = Math.min(maxShield, prev + gain);
+  actor.shieldMax = maxShield;
+  actor.shieldHp = next;
+  const added = next - prev;
+  if (added > 0 && callout) {
+    ctx.emitText(
+      actor.x,
+      actor.y,
+      actor.z + actor.height + 24,
+      `${callout} +${added}`,
+      '#ff7a90',
+      false,
+    );
+  }
+  return added;
+}
+
+/** Returns current active attack speed bonus from Thunder Kill Haste stacks (0..0.45). */
+export function getKillHasteAtkSpeedBonus(actor: Actor, mods: BoonCombatMods): number {
+  if ((actor.killHasteTimer ?? 0) <= 0 || (actor.killHasteStacks ?? 0) <= 0) return 0;
+  const perStack = clamp(mods.killAttackSpeedStack ?? 0, 0, 0.14);
+  if (perStack <= 0) return 0;
+  return clamp((actor.killHasteStacks ?? 0) * perStack, 0, 0.45);
+}
+
+/** Grants/refreshes a Thunder Kill Haste stack on kill (max 5 stacks, 5.0s duration). */
+export function grantKillHasteStack(ctx: CombatContext, attacker: Actor): number {
+  if (!attacker.isPlayer || (ctx.mods.killAttackSpeedStack ?? 0) <= 0) return 0;
+  const prev = attacker.killHasteStacks ?? 0;
+  const next = Math.min(5, prev + 1);
+  attacker.killHasteStacks = next;
+  attacker.killHasteTimer = 5.0;
+  if (next > prev) {
+    ctx.emitText(
+      attacker.x,
+      attacker.y,
+      attacker.z + attacker.height + 22,
+      `⚡ 猎杀疾速 ×${next}`,
+      '#4fd2ff',
+      next === 5,
+    );
+  }
+  return next;
+}
+
+/** Thunder boon (踏雷瞬步): unleashes a shock lightning arc toward the nearest foe on dodge. */
+export function triggerDodgeLightningArc(
+  ctx: CombatContext,
+  attacker: Actor,
+  originX: number,
+  originY: number,
+): boolean {
+  if (!attacker.isPlayer || !ctx.mods.dodgeLightningArc) return false;
+  if ((dodgeArcIcdTimers.get(attacker) ?? 0) > 0) return false;
+
+  let nearest: Actor | null = null;
+  let nearestDist = 320;
+  for (const enemy of ctx.actors) {
+    if (enemy.isPlayer || enemy.state === 'dead' || enemy.hp <= 0) continue;
+    const d = Math.hypot(enemy.x - originX, (enemy.y - originY) * 1.35);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearest = enemy;
+    }
+  }
+  if (!nearest) return false;
+
+  dodgeArcIcdTimers.set(attacker, 0.45);
+  triggerChainLightning(ctx, attacker, nearest);
+  applyToughnessDamage(ctx, nearest, 18);
+  ctx.emitText(
+    originX,
+    originY,
+    attacker.z + attacker.height + 24,
+    '⚡ 踏雷瞬步!',
+    '#4fd2ff',
+    true,
+  );
+  return true;
+}
+
+/** Void boon (寂灭坍缩): triggers a compact pulling void implosion on stagger execute or kill. */
+export function triggerExecuteVoidNova(
+  ctx: CombatContext,
+  attacker: Actor,
+  centerX: number,
+  centerY: number,
+  isExecute = false,
+): boolean {
+  if (!attacker.isPlayer || !ctx.mods.executeVoidNova || inExecuteVoidNova) return false;
+  if (!isExecute && (voidNovaIcdTimers.get(attacker) ?? 0) > 0) return false;
+
+  voidNovaIcdTimers.set(attacker, 0.6);
+  inExecuteVoidNova = true;
+  try {
+    const radius = isExecute ? 210 : 165;
+    const dmgMult = isExecute ? 1.45 : 1.05;
+    const dmg = Math.max(16, Math.round(attacker.atk * (1 + ctx.mods.atkPct) * dmgMult));
+    const shred = isExecute ? 26 : 16;
+
+    ctx.emitVfx({
+      kind: 'void_singularity',
+      x: centerX,
+      y: centerY,
+      z: 24,
+      radius,
+      color: '#c97dff',
+      duration: 0.38,
+    });
+    ctx.emitParticles(centerX, centerY, 28, '#c97dff', isExecute ? 20 : 14, 250, true);
+    ctx.playSfx('void_pull');
+    ctx.addShake(isExecute ? 0.14 : 0.08);
+    ctx.emitText(centerX, centerY, 124, '🌀 寂灭坍缩!', '#d88aff', true);
+
+    for (const enemy of ctx.actors) {
+      if (enemy.isPlayer || enemy.state === 'dead' || enemy.hp <= 0) continue;
+      const dist = Math.hypot(enemy.x - centerX, (enemy.y - centerY) * 1.35);
+      if (dist <= radius + enemy.width * 0.4) {
+        applyPullForce(enemy, centerX, centerY, radius * 1.15, 950, 0.14);
+        applyRawElementDamage(ctx, attacker, enemy, dmg, '#d88aff');
+        applyToughnessDamage(ctx, enemy, shred);
+      }
+    }
+    return true;
+  } finally {
+    inExecuteVoidNova = false;
+  }
+}
 
 /**
  * Returns true when an elite or boss is currently Stagger-Broken and within
@@ -332,8 +487,12 @@ export function resolveAttackHit(
   // Crit calculation & Perfect Dodge counter buff
   const usedPerfectDodgeBuff =
     isPlayerAttack && (attacker.perfectDodgeBuffTimer ?? 0) > 0;
+  const killHasteCrit =
+    isPlayerAttack && (attacker.killHasteTimer ?? 0) > 0
+      ? Math.min(0.075, (attacker.killHasteStacks ?? 0) * 0.015)
+      : 0;
   const effectiveCritRate = isPlayerAttack
-    ? clamp(attacker.critRate + mods.critRateBonus + (ctx.feverCritBonus ?? 0), 0, 0.95)
+    ? clamp(attacker.critRate + mods.critRateBonus + (ctx.feverCritBonus ?? 0) + killHasteCrit, 0, 0.95)
     : clamp(attacker.critRate, 0, 0.5);
   const isCrit = usedPerfectDodgeBuff || ctx.rng() < effectiveCritRate;
   const effectiveCritDmg = isPlayerAttack
@@ -366,6 +525,14 @@ export function resolveAttackHit(
   }
   if ((defender.staggerBreakTimer ?? 0) > 0 && isPlayerAttack) {
     rawDmg *= 1.5;
+  }
+  if (
+    isPlayerAttack &&
+    mods.duoApexEclipse &&
+    defender.bleedTimer > 0 &&
+    (defender.chillTimer > 0 || defender.freezeTimer > 0)
+  ) {
+    rawDmg *= 1.28;
   }
 
   // Frontal shield armor (e.g. Shield Warden): reduced from front, bypassed by back-attack or stagger break
@@ -530,7 +697,15 @@ export function resolveAttackHit(
       if (roomLeft > 0) {
         const rawHeal = Math.max(1, Math.round(finalDmg * effectiveLifesteal));
         const heal = Math.min(roomLeft, rawHeal);
-        attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+        const missingHp = Math.max(0, attacker.maxHp - attacker.hp);
+        const actualHpHeal = Math.min(missingHp, heal);
+        const overheal = Math.max(0, heal - actualHpHeal);
+        if (actualHpHeal > 0) {
+          attacker.hp = Math.min(attacker.maxHp, attacker.hp + actualHpHeal);
+        }
+        if (overheal > 0 && (mods.overhealShieldPct ?? 0) > 0) {
+          grantOverhealShield(ctx, attacker, overheal);
+        }
         budget.healed += heal;
         if (budget.timer <= 0) budget.timer = 1.2;
         lifestealBudgets.set(attacker, budget);
@@ -648,6 +823,43 @@ export function resolveAttackHit(
       triggeredBleed = true;
     }
 
+    // 1b. Blood Crit-Bleed Burst (裂脉暴涌): crits on bleeding targets detonate bonus rend burst
+    const critBleedPct = clamp(mods.critBleedBurstPct ?? 0, 0, 0.65);
+    if (
+      isCrit &&
+      critBleedPct > 0 &&
+      defender.bleedTimer > 0 &&
+      defender.hp > 0 &&
+      (critBleedBurstIcdTimers.get(attacker) ?? 0) <= 0
+    ) {
+      critBleedBurstIcdTimers.set(attacker, 0.45);
+      const burstDmg = Math.max(8, Math.round(finalDmg * critBleedPct));
+      ctx.emitVfx({
+        kind: 'blood_nova',
+        x: defender.x,
+        y: defender.y,
+        z: defender.z + defender.height * 0.45,
+        radius: 78,
+        color: '#ff3b56',
+        duration: 0.26,
+      });
+      ctx.emitParticles(defender.x, defender.y, defender.z + 40, '#ff3b56', 10, 220, true);
+      ctx.emitText(
+        defender.x,
+        defender.y,
+        defender.z + defender.height + 26,
+        '💢 裂脉暴涌!',
+        '#ff4f6d',
+        true,
+      );
+      applyRawElementDamage(ctx, attacker, defender, burstDmg, '#ff3b56');
+    }
+
+    // 1c. Thunder Dodge Arc counter bonus when attacking out of Perfect Dodge
+    if (usedPerfectDodgeBuff && mods.dodgeLightningArc && defender.hp > 0) {
+      triggerDodgeLightningArc(ctx, attacker, attacker.x, attacker.y);
+    }
+
     // 2. Frost Chill -> Freeze -> Shatter (plus ele_frost_overload extra chill)
     const innateChill = elem === 'frost' ? 0.55 : 0;
     const chillProb = clamp(mods.chillChance + innateChill, 0, 1);
@@ -757,7 +969,19 @@ export function resolveAttackHit(
       triggerChainLightning(ctx, attacker, defender);
     }
 
+    // Thunder Kill Haste stack (雷鸣猎杀)
+    if (isPlayerAttack && (mods.killAttackSpeedStack ?? 0) > 0) {
+      grantKillHasteStack(ctx, attacker);
+    }
+
+    // Void Execute / Kill Mini Collapse (寂灭坍缩)
+    if (isPlayerAttack && mods.executeVoidNova) {
+      triggerExecuteVoidNova(ctx, attacker, defender.x, defender.y, executed);
+    }
+
     ctx.onActorKilled(defender, attacker);
+  } else if (defender.hp <= 0 && defender.state === 'dead') {
+    killed = true;
   }
 
   return {
@@ -846,13 +1070,33 @@ export function triggerFrostShatter(
   ctx.playSfx('frost_shatter');
   ctx.addShake(0.08);
 
+  let spreadCount = 0;
   for (const enemy of ctx.actors) {
     if (enemy.isPlayer || enemy.state === 'dead' || enemy.hp <= 0) continue;
     const dist = Math.hypot(enemy.x - centerX, (enemy.y - centerY) * 1.4);
     if (dist <= radius + enemy.width * 0.4) {
       applyRawElementDamage(ctx, attacker, enemy, shatterDmg, '#8ce9ff');
       applyToughnessDamage(ctx, enemy, 14);
+      if (mods.duoApexEclipse && enemy.hp > 0) {
+        applyBleed(enemy, mods.bleedDps, mods.bleedDuration);
+      }
+      // Transformative Frost boon (永冬蔓延): spread chill stacks to nearby foes without recursive shatter loops
+      if (mods.shatterSpreadChill && enemy.hp > 0 && enemy.freezeTimer <= 0) {
+        const bossResist = enemy.isBoss ? (enemy.freezeResistStacks ?? 0) : 0;
+        const threshold = Math.max(
+          3,
+          (mods.freezeStacksThreshold || 5) + (enemy.isBoss ? Math.min(4, bossResist) : 0),
+        );
+        const maxSpreadStacks = Math.max(2, threshold - 1);
+        enemy.chillStacks = Math.min(maxSpreadStacks, (enemy.chillStacks || 0) + 2);
+        enemy.chillTimer = Math.max(enemy.chillTimer || 0, mods.chillDuration);
+        spreadCount += 1;
+      }
     }
+  }
+  if (spreadCount > 0) {
+    ctx.emitParticles(centerX, centerY, 28, '#bff4ff', 10, 230, true);
+    ctx.emitText(centerX, centerY, 148, '🌨️ 永冬蔓延!', '#a8f0ff', false);
   }
 
   // Transformative Frost boon: shatter reduces all active skill cooldowns (1.5s ICD)
@@ -891,7 +1135,7 @@ export function triggerFrostShatter(
     );
   }
 
-  // Duo: Blood + Frost -> Blood Nova + Heal
+  // Duo: Blood + Frost -> Blood Nova + Heal (with Overheal Shield overflow)
   if (mods.duoBloodFrost) {
     triggerBloodNova(
       ctx,
@@ -902,8 +1146,26 @@ export function triggerFrostShatter(
       attacker.atk * mods.bloodNovaDmgMult,
     );
     const heal = Math.round(attacker.maxHp * 0.022);
-    attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
-    ctx.emitText(attacker.x, attacker.y, attacker.height + 10, `+${heal} HP`, '#52e088', false);
+    const missingHp = Math.max(0, attacker.maxHp - attacker.hp);
+    const actualHeal = Math.min(missingHp, heal);
+    const overheal = Math.max(0, heal - actualHeal);
+    if (actualHeal > 0) {
+      attacker.hp = Math.min(attacker.maxHp, attacker.hp + actualHeal);
+      ctx.emitText(attacker.x, attacker.y, attacker.height + 10, `+${actualHeal} HP`, '#52e088', false);
+    }
+    if (overheal > 0 && (mods.overhealShieldPct ?? 0) > 0) {
+      grantOverhealShield(ctx, attacker, overheal, '🛡️ 血盾');
+    }
+  }
+
+  // Apex Duo: Eclipse (Blood 2 + Frost 2) -> bounded eclipse barrier on shatter (2.0s ICD)
+  if (
+    mods.duoApexEclipse &&
+    attacker.isPlayer &&
+    (apexEclipseShieldIcdTimers.get(attacker) ?? 0) <= 0
+  ) {
+    apexEclipseShieldIcdTimers.set(attacker, 2.0);
+    grantOverhealShield(ctx, attacker, Math.max(12, Math.round(attacker.maxHp * 0.05)), '🌘 蚀月护体');
   }
 }
 
@@ -975,10 +1237,46 @@ export function triggerChainLightning(
     y: firstTarget.y,
     z: firstTarget.height * 0.55,
     points,
-    color: mods.duoBloodThunder ? '#ff62d9' : '#4fd2ff',
+    color: mods.duoApexOverload ? '#c084fc' : mods.duoBloodThunder ? '#ff62d9' : '#4fd2ff',
     duration: 0.28,
   });
   ctx.playSfx('lightning');
+
+  // Apex Duo: Overload (Thunder 2 + Void 2) -> secondary void-thunder shockwave (0.55s ICD)
+  if (
+    mods.duoApexOverload &&
+    !inApexOverload &&
+    attacker.isPlayer &&
+    (apexOverloadIcdTimers.get(attacker) ?? 0) <= 0
+  ) {
+    apexOverloadIcdTimers.set(attacker, 0.55);
+    inApexOverload = true;
+    try {
+      const ovRadius = 145;
+      const ovDmg = Math.max(14, Math.round(attacker.atk * (1 + mods.atkPct) * 0.85));
+      ctx.emitVfx({
+        kind: 'sky_thunder',
+        x: firstTarget.x,
+        y: firstTarget.y,
+        z: 22,
+        radius: ovRadius,
+        color: '#c084fc',
+        duration: 0.34,
+      });
+      ctx.emitParticles(firstTarget.x, firstTarget.y, 40, '#c084fc', 14, 240, true);
+      ctx.emitText(firstTarget.x, firstTarget.y, firstTarget.height + 30, '⚡ 天渊过载!', '#d8a6ff', true);
+      for (const enemy of ctx.actors) {
+        if (enemy.isPlayer || enemy.state === 'dead' || enemy.hp <= 0) continue;
+        const d = Math.hypot(enemy.x - firstTarget.x, (enemy.y - firstTarget.y) * 1.35);
+        if (d <= ovRadius + enemy.width * 0.4) {
+          applyRawElementDamage(ctx, attacker, enemy, ovDmg, '#c084fc');
+          applyToughnessDamage(ctx, enemy, 14);
+        }
+      }
+    } finally {
+      inApexOverload = false;
+    }
+  }
 }
 
 export function triggerBloodNova(
@@ -1129,6 +1427,14 @@ export function applyRawElementDamage(
   if (defender.hp <= 0) {
     defender.state = 'dead';
     defender.hp = 0;
+    if (attacker.isPlayer && !defender.isPlayer) {
+      if ((ctx.mods.killAttackSpeedStack ?? 0) > 0) {
+        grantKillHasteStack(ctx, attacker);
+      }
+      if (ctx.mods.executeVoidNova) {
+        triggerExecuteVoidNova(ctx, attacker, defender.x, defender.y, false);
+      }
+    }
     ctx.onActorKilled(defender, attacker);
   }
 }
@@ -1192,6 +1498,26 @@ export function tickActorStatuses(
     if (nextMp === 0) eleMpFlowIcds.delete(actor);
     else eleMpFlowIcds.set(actor, nextMp);
   }
+  const decayIcd = (map: WeakMap<Actor, number>) => {
+    const v = map.get(actor) ?? 0;
+    if (v > 0) {
+      const next = Math.max(0, v - dt);
+      if (next === 0) map.delete(actor);
+      else map.set(actor, next);
+    }
+  };
+  decayIcd(critBleedBurstIcdTimers);
+  decayIcd(dodgeArcIcdTimers);
+  decayIcd(voidNovaIcdTimers);
+  decayIcd(apexOverloadIcdTimers);
+  decayIcd(apexEclipseShieldIcdTimers);
+
+  if ((actor.killHasteTimer ?? 0) > 0) {
+    actor.killHasteTimer = Math.max(0, (actor.killHasteTimer ?? 0) - dt);
+    if (actor.killHasteTimer === 0) {
+      actor.killHasteStacks = 0;
+    }
+  }
 
   if (actor.freezeTimer > 0) {
     actor.freezeTimer = Math.max(0, actor.freezeTimer - dt);
@@ -1242,6 +1568,9 @@ export function tickVoidRifts(
         if (enemy.isPlayer || enemy.state === 'dead' || enemy.hp <= 0) continue;
         const dist = Math.hypot(enemy.x - rift.x, (enemy.y - rift.y) * 1.35);
         if (dist <= rift.radius + enemy.width * 0.35) {
+          if (ctx.mods.duoApexOverload) {
+            enemy.shockTimer = Math.max(enemy.shockTimer, 2.2);
+          }
           applyRawElementDamage(ctx, playerOwner, enemy, tickDmg, '#b46bff');
         }
       }

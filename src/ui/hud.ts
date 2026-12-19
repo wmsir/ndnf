@@ -23,6 +23,7 @@ import {
   ICON_REVIVE,
   ICON_SOUL,
 } from './icons.ts';
+import { getLocale, t } from '../platform/i18n.ts';
 
 const ROOM_THEME_TAG: Record<NonNullable<GameSnapshot['roomTheme']>, string> = {
   explosive: '🧨爆破阵地',
@@ -72,15 +73,18 @@ export class CombatHudView {
   private lastBondSig = '';
   private lastObjSig = '';
   private tutorialActive = false;
+  private isDemo = false;
 
   constructor(
     root: HTMLElement,
     classDef: ClassDef,
     handlers: CombatHudHandlers,
+    opts?: { isDemo?: boolean },
   ) {
     this.root = root;
     this.classDef = classDef;
     this.handlers = handlers;
+    this.isDemo = Boolean(opts?.isDemo);
     this.renderShell();
   }
 
@@ -179,7 +183,7 @@ export class CombatHudView {
                 </div>
                 <div style="flex:1;min-width:0">
                   <div style="display:flex;align-items:center;gap:6px;">
-                    <span id="hud-player-name" style="font-size:13px;font-weight:800;color:#ffe6aa;white-space:nowrap">${esc(this.classDef.name)}</span>
+                    <span id="hud-player-name" style="font-size:13px;font-weight:800;color:#ffe6aa;white-space:nowrap">${esc(getLocale() === 'en-US' ? t(`class.${this.classDef.id}`) : this.classDef.name)}</span>
                     <span id="hud-enhance-badge" class="badge-pill" style="padding:1px 6px;font-size:10px">+0</span>
                   </div>
                   <div style="font-size:10px;color:var(--text-secondary);margin-top:2px" id="hud-atk-line">ATK 0 · 暴击 0%</div>
@@ -199,17 +203,18 @@ export class CombatHudView {
 
             <div class="hud-right-col">
               <div class="hud-minimap-bar">
-                <span id="hud-room-badge" style="font-weight:800;color:#ffe4a6">第 1 幕 · 1/${LAYERS_PER_ACT}</span>
-                <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">第 1/1 波</span>
-                <span id="hud-enemy-badge" style="color:#ff8699;font-weight:800">魔物 0</span>
+                ${this.isDemo ? `<span class="badge-pill" id="hud-demo-badge" style="border-color:#ffd24c;color:#ffe69b;font-size:10px;padding:1px 6px">${esc(t('hud.demoTag'))}</span>` : ''}
+                <span id="hud-room-badge" style="font-weight:800;color:#ffe4a6">${esc(t('hud.actRoom', { act: 1, layer: 1 }))}</span>
+                <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">${esc(t('hud.wave', { current: 1, total: 1 }))}</span>
+                <span id="hud-enemy-badge" style="color:#ff8699;font-weight:800">${esc(t('hud.enemiesLeft', { count: 0 }))}</span>
                 <span id="hud-mult-badge" style="color:#ff9d3b;font-weight:700">×1.0</span>
-                <button class="audio-toggle-btn" id="hud-audio-btn" type="button">🎵 原声</button>
-                <button class="iron-btn mobile-only-btn" id="hud-fullscreen-btn" style="padding:3px 8px;font-size:11px" type="button">⛶ 全屏</button>
-                <button class="iron-btn" id="hud-pause-btn" style="padding:3px 8px;font-size:11px" type="button" title="暂停 [Esc / P]">⏸ 暂停</button>
+                <button class="audio-toggle-btn" id="hud-audio-btn" type="button">${esc(t('title.audioFlow'))}</button>
+                <button class="iron-btn mobile-only-btn" id="hud-fullscreen-btn" style="padding:3px 8px;font-size:11px" type="button">⛶ ${esc(t('hud.fullscreen'))}</button>
+                <button class="iron-btn" id="hud-pause-btn" style="padding:3px 8px;font-size:11px" type="button" title="${esc(t('hud.pause'))} [Esc / P]">⏸ ${esc(t('hud.pause'))}</button>
               </div>
               <div class="combo-badge-box" id="hud-combo-box" data-fever-tier="0">
                 <div class="combo-rank-letter" id="hud-rank-letter" style="color:#6b7280">F</div>
-                <div id="hud-combo-count" style="font-size:12px;font-weight:800;color:#ffe8b8">0 连击</div>
+                <div id="hud-combo-count" style="font-size:12px;font-weight:800;color:#ffe8b8">${esc(t('hud.combo', { count: 0 }))}</div>
                 <div class="hud-fever-pill ui-hidden" id="hud-fever-pill"></div>
               </div>
             </div>
@@ -388,23 +393,32 @@ export class CombatHudView {
     }
 
     // Room, wave, enemies & audio toggle
+    const isEn = getLocale() === 'en-US';
     const roomBadge = this.root.querySelector<HTMLElement>('#hud-room-badge');
     if (roomBadge) {
       const base =
         snap.endlessDepth > 0
-          ? `无尽深潜 第${snap.endlessDepth}层`
-          : `第 ${snap.act} 幕 · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
+          ? isEn
+            ? t('hud.endlessDepth', { depth: snap.endlessDepth })
+            : `无尽深潜 第${snap.endlessDepth}层`
+          : isEn
+            ? t('hud.actRoom', { act: snap.act, layer: snap.layer + 1 })
+            : `第 ${snap.act} 幕 · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
       const themeSuffix = snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
       const want = `${base}${themeSuffix}`;
       if (roomBadge.textContent !== want) roomBadge.textContent = want;
     }
     const waveBadge = this.root.querySelector<HTMLElement>('#hud-wave-badge');
     if (waveBadge) {
-      waveBadge.textContent = `第 ${snap.waveIndex}/${snap.totalWaves} 波`;
+      waveBadge.textContent = isEn
+        ? t('hud.wave', { current: snap.waveIndex, total: snap.totalWaves })
+        : `第 ${snap.waveIndex}/${snap.totalWaves} 波`;
     }
     const enemyBadge = this.root.querySelector<HTMLElement>('#hud-enemy-badge');
     if (enemyBadge) {
-      enemyBadge.textContent = `魔物 ${snap.enemiesAlive}`;
+      enemyBadge.textContent = isEn
+        ? t('hud.enemiesLeft', { count: snap.enemiesAlive })
+        : `魔物 ${snap.enemiesAlive}`;
     }
     const waveBanner = this.root.querySelector<HTMLElement>('#hud-wave-banner');
     if (waveBanner) {
@@ -479,8 +493,18 @@ export class CombatHudView {
 
     const audioBtn = this.root.querySelector<HTMLButtonElement>('#hud-audio-btn');
     if (audioBtn) {
-      audioBtn.textContent = snap.audioMode === 'flow' ? '🎵 原声' : '🎹 合成';
+      audioBtn.textContent = snap.audioMode === 'flow' ? t('title.audioFlow') : t('title.audioSynth');
       audioBtn.classList.toggle('is-synth', snap.audioMode === 'synth');
+    }
+    const pauseBtn = this.root.querySelector<HTMLButtonElement>('#hud-pause-btn');
+    if (pauseBtn) {
+      const wantPause = `⏸ ${t('hud.pause')}`;
+      if (pauseBtn.textContent !== wantPause) pauseBtn.textContent = wantPause;
+    }
+    const fsBtn = this.root.querySelector<HTMLButtonElement>('#hud-fullscreen-btn');
+    if (fsBtn) {
+      const wantFs = `⛶ ${t('hud.fullscreen')}`;
+      if (fsBtn.textContent !== wantFs) fsBtn.textContent = wantFs;
     }
 
     // Combo, Rank & Live Fever Indicator
@@ -492,7 +516,7 @@ export class CombatHudView {
       rankLetter.textContent = snap.comboRank;
       rankLetter.style.color = getRankColor(snap.comboRank);
     }
-    if (comboCount) comboCount.textContent = `${snap.comboCount} 连击`;
+    if (comboCount) comboCount.textContent = t('hud.combo', { count: snap.comboCount });
     const fever = snap.fever;
     if (comboBox) {
       comboBox.dataset.feverTier = String(fever?.tier ?? 0);
@@ -632,9 +656,9 @@ export class CombatHudView {
       if (costEl && isAwk) {
         const wantCost =
           cd > 0.05
-            ? `冷却 ${Math.ceil(cd)}s`
+            ? t('hud.awakeningCd', { sec: Math.ceil(cd) })
             : p.awakeningCharge >= 100
-              ? '觉醒就绪'
+              ? t('hud.awakeningReady')
               : `${Math.floor(p.awakeningCharge)}%`;
         if (costEl.textContent !== wantCost) costEl.textContent = wantCost;
       }

@@ -16,6 +16,13 @@ import {
   type GamepadGlyphStyle,
 } from '../platform/input-bindings.ts';
 import type { SaveSlotId, SaveSlotSummary } from '../platform/save-slots.ts';
+import { getLocale, setLocale, t, type Locale } from '../platform/i18n.ts';
+import {
+  clearTelemetry,
+  exportTelemetryJson,
+  getTelemetrySummary,
+  type TelemetrySummary,
+} from '../platform/telemetry.ts';
 
 function esc(s: string): string {
   return s
@@ -25,16 +32,15 @@ function esc(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-const CLASS_LABELS: Record<ClassId, string> = {
-  berserker: '猩红断刃',
-  blademaster: '流光剑客',
-  elementalist: '虚咒术士',
-  warden: '霜戟守望',
-};
+function classLabel(cid: ClassId | null, loc: Locale): string {
+  if (!cid) return t('settings.saves.empty', undefined, loc);
+  return t(`class.${cid}`, undefined, loc);
+}
 
 let activeRebindCleanup: (() => void) | null = null;
 type SettingsTabId = 'av' | 'a11y' | 'controls' | 'saves';
 let activeSettingsTab: SettingsTabId = 'av';
+let modalRenderSeq = 0;
 
 function clearActiveRebind(): void {
   if (activeRebindCleanup) {
@@ -73,6 +79,10 @@ export interface SettingsView {
   saveSlots?: SaveSlotSummary[];
   /** Whether the local saves folder shortcut button should appear (Electron desktop). */
   canOpenSavesFolder?: boolean;
+  /** Active display locale (`zh-CN` / `en-US`). Defaults to `getLocale()`. */
+  locale?: Locale;
+  /** Optional pre-computed studio telemetry KPI summary for Tab 4. */
+  telemetrySummary?: TelemetrySummary;
 }
 
 export interface SettingsHandlers {
@@ -80,6 +90,7 @@ export interface SettingsHandlers {
   onVolumes: (bgm: number, sfx: number) => void;
   onToggleAudioMode: () => void;
   onToggleHaptics: () => void;
+  onLocaleChange?: (locale: Locale) => void;
   onToggleFullscreen?: () => void;
   onWindowMode?: (mode: WindowMode) => void;
   onUpdateAccessibility?: (patch: Partial<AccessibilityConfig>) => void;
@@ -90,6 +101,8 @@ export interface SettingsHandlers {
   onOpenSavesFolder?: () => void;
   onExportSave: () => string;
   onImportSave: (code: string) => void;
+  onExportTelemetry?: () => string;
+  onClearTelemetry?: () => void;
   onOpenLegal?: () => void;
   onClose: () => void;
 }
@@ -101,279 +114,357 @@ export function mountSettingsModal(
 ): void {
   clearActiveRebind();
 
-  const qBtn = (q: QualitySetting, label: string) =>
-    `<button class="diff-btn ${view.quality === q ? 'active' : ''}" data-quality="${q}" type="button" style="flex:1;padding:8px">${label}</button>`;
+  modalRenderSeq += 1;
+  const myToken = String(modalRenderSeq);
+  container.dataset.settingsToken = myToken;
 
-  const a11y = view.accessibility;
-  const intensityGroup = (
-    attr: string,
-    current: IntensityLevel,
-    labels: [string, string, string] = ['关闭', '50%', '100%'],
-  ) => {
-    const vals: IntensityLevel[] = [0, 0.5, 1];
-    return vals
-      .map(
-        (v, idx) =>
-          `<button class="diff-btn ${current === v ? 'active' : ''}" data-a11y-num="${attr}" data-val="${v}" type="button">${labels[idx]}</button>`,
-      )
-      .join('');
-  };
+  let currentLoc: Locale = view.locale ?? getLocale();
+  let telemetryClearedLocally = false;
 
-  const displaySection =
-    view.windowMode !== undefined && handlers.onWindowMode
-      ? `
-        <section class="settings-section">
-          <div class="settings-label">显示模式（快捷键 F11 / Alt+Enter）</div>
-          <div class="settings-seg-row">
-            <button class="diff-btn ${view.windowMode === 'windowed' ? 'active' : ''}" data-window-mode="windowed" type="button">🪟 窗口</button>
-            <button class="diff-btn ${view.windowMode === 'borderless' ? 'active' : ''}" data-window-mode="borderless" type="button">🖥️ 无边框全屏</button>
-            <button class="diff-btn ${view.windowMode === 'fullscreen' ? 'active' : ''}" data-window-mode="fullscreen" type="button">⛶ 独占全屏</button>
+  const renderTabContent = (): void => {
+    clearActiveRebind();
+    const loc = currentLoc;
+    const tr = (key: string, params?: Record<string, string | number>) => t(key, params, loc);
+    const a11y = view.accessibility;
+    const glyphStyle: GamepadGlyphStyle = view.gamepadGlyphStyle ?? 'xbox';
+    const summary: TelemetrySummary =
+      view.telemetrySummary && !telemetryClearedLocally
+        ? view.telemetrySummary
+        : getTelemetrySummary();
+
+    const qBtn = (q: QualitySetting, label: string) =>
+      `<button class="diff-btn ${view.quality === q ? 'active' : ''}" data-quality="${q}" type="button" style="flex:1;padding:8px">${esc(label)}</button>`;
+
+    const intensityGroup = (
+      attr: string,
+      current: IntensityLevel,
+      labels: [string, string, string],
+    ) => {
+      const vals: IntensityLevel[] = [0, 0.5, 1];
+      return vals
+        .map(
+          (v, idx) =>
+            `<button class="diff-btn ${current === v ? 'active' : ''}" data-a11y-num="${attr}" data-val="${v}" type="button">${esc(labels[idx])}</button>`,
+        )
+        .join('');
+    };
+
+    const languageSection = `
+      <section class="settings-section" data-section="language">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="flex:1;min-width:160px">
+            <div class="settings-label">${esc(tr('settings.language.label'))}</div>
+            <div class="settings-hint" style="margin-top:2px">${esc(tr('settings.language.hint'))}</div>
           </div>
-        </section>`
-      : view.fullscreen !== undefined && handlers.onToggleFullscreen
-        ? `
-        <section class="settings-section">
-          <div class="settings-label">显示</div>
-          <button class="audio-toggle-btn" id="settings-fullscreen" type="button">
-            ${view.fullscreen ? '🖥️ 当前：全屏（点此切换为窗口，快捷键 F11 / Alt+Enter）' : '🪟 当前：窗口（点此切换为全屏，快捷键 F11 / Alt+Enter）'}
-          </button>
-        </section>`
-        : '';
-
-  const a11ySection =
-    a11y && handlers.onUpdateAccessibility
-      ? `
-        <section class="settings-section">
-          <div class="settings-label">战斗手感与无障碍</div>
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div>
-              <div class="settings-hint" style="margin-bottom:4px">震屏强度</div>
-              <div class="settings-seg-row">${intensityGroup('screenShake', a11y.screenShake, ['关闭', '柔和 50%', '标准 100%'])}</div>
-            </div>
-            <div>
-              <div class="settings-hint" style="margin-bottom:4px">打击顿帧强度</div>
-              <div class="settings-seg-row">${intensityGroup('hitstop', a11y.hitstop, ['关闭', '轻度 50%', '标准 100%'])}</div>
-            </div>
-            <div>
-              <div class="settings-hint" style="margin-bottom:4px">手柄震动强度</div>
-              <div class="settings-seg-row">${intensityGroup('gamepadRumble', a11y.gamepadRumble, ['关闭', '柔和 50%', '标准 100%'])}</div>
-            </div>
-            <div>
-              <div class="settings-hint" style="margin-bottom:4px">HUD 界面与文字缩放（掌机 / 手机推荐 115%~140%）</div>
-              <div class="settings-seg-row">
-                ${([1, 1.15, 1.25, 1.4, 1.5] as HudScaleLevel[])
-                  .map(
-                    (sc) =>
-                      `<button class="diff-btn ${a11y.hudScale === sc ? 'active' : ''}" data-a11y-hud="${sc}" type="button">${Math.round(sc * 100)}%</button>`,
-                  )
-                  .join('')}
-              </div>
-            </div>
-            <div>
-              <div class="settings-hint" style="margin-bottom:4px">手柄按键图示</div>
-              <div class="settings-seg-row">
-                ${(
-                  [
-                    ['auto', '自动识别'],
-                    ['xbox', 'Xbox'],
-                    ['playstation', 'DualSense'],
-                    ['steamdeck', 'Steam Deck'],
-                  ] as Array<[GamepadGlyphPref, string]>
-                )
-                  .map(
-                    ([pref, label]) =>
-                      `<button class="diff-btn ${a11y.gamepadGlyph === pref ? 'active' : ''}" data-a11y-glyph="${pref}" type="button">${label}</button>`,
-                  )
-                  .join('')}
-              </div>
-            </div>
-            <div class="settings-toggle-grid">
-              <button class="audio-toggle-btn ${a11y.showDamageNumbers ? '' : 'is-synth'}" data-a11y-bool="showDamageNumbers" type="button">
-                ${a11y.showDamageNumbers ? '🔢 伤害跳字：开' : '🔢 伤害跳字：关'}
-              </button>
-              <button class="audio-toggle-btn ${a11y.reduceFlash ? 'is-synth' : ''}" data-a11y-bool="reduceFlash" type="button">
-                ${a11y.reduceFlash ? '🌙 光敏减弱：开' : '☀️ 光敏减弱：关'}
-              </button>
-              <button class="audio-toggle-btn ${a11y.colorblindMode ? 'is-synth' : ''}" data-a11y-bool="colorblindMode" type="button">
-                ${a11y.colorblindMode ? '👁️ 色盲高对比：开' : '👁️ 色盲高对比：关'}
-              </button>
-              <button class="audio-toggle-btn ${a11y.assistMode ? 'is-synth' : ''}" data-a11y-bool="assistMode" type="button" title="开启后受到伤害降低 30%，闪避无敌帧延长 +0.10 秒">
-                ${a11y.assistMode ? '🛡️ 辅助模式：开 (-30%伤)' : '🛡️ 辅助模式：关'}
-              </button>
-            </div>
+          <div class="settings-seg-row" style="min-width:184px;flex:0 0 auto">
+            <button class="diff-btn ${loc === 'zh-CN' ? 'active' : ''}" data-locale="zh-CN" type="button">${esc(tr('settings.language.zh'))}</button>
+            <button class="diff-btn ${loc === 'en-US' ? 'active' : ''}" data-locale="en-US" type="button">${esc(tr('settings.language.en'))}</button>
           </div>
-        </section>`
-      : '';
-
-  const glyphStyle: GamepadGlyphStyle = view.gamepadGlyphStyle ?? 'xbox';
-  const keybindSection =
-    view.keyBindings && handlers.onRebindKey
-      ? `
-        <section class="settings-section">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <div class="settings-label">键位设置（键盘 / 手柄对照）</div>
-            ${handlers.onResetBindings ? '<button class="iron-btn" id="settings-reset-keys" type="button" style="padding:3px 9px;font-size:11px">恢复默认键位</button>' : ''}
-          </div>
-          <div class="settings-hint">点击右侧键位按钮后按下新键即可改键（冲突键位自动互换，按 Esc 取消）。</div>
-          <div class="settings-keybind-list">
-            ${ACTION_IDS.map((action) => {
-              const meta = ACTION_META[action];
-              const codes = view.keyBindings?.[action] ?? [];
-              const primaryLabel = codes.length > 0 ? formatKeyCode(codes[0]) : '-';
-              const gpLabel = GAMEPAD_ACTION_LABELS[glyphStyle][action];
-              return `
-                <div class="keybind-row">
-                  <span class="keybind-row-label" title="${esc(meta.label)}">${esc(meta.label)}</span>
-                  <div class="keybind-row-actions">
-                    <span class="keybind-gp-badge" title="手柄按键">${esc(gpLabel)}</span>
-                    <button
-                      class="iron-btn keybind-btn"
-                      data-rebind-action="${action}"
-                      type="button"
-                      ${meta.rebindable ? '' : 'disabled'}
-                      title="${meta.rebindable ? '点击后按下新按键改键' : '系统保留按键'}"
-                    >${esc(primaryLabel)}</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        </section>`
-      : '';
-
-  const saveSlotsSection =
-    view.allowSaveTransfer && view.saveSlots && view.saveSlots.length > 0 && handlers.onSwitchSlot
-      ? `
-        <section class="settings-section">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div class="settings-label">存档位管理（3 槽位独立存档）</div>
-            ${view.canOpenSavesFolder && handlers.onOpenSavesFolder ? '<button class="iron-btn" id="settings-open-saves-dir" type="button" style="padding:4px 10px;font-size:11px">📂 打开存档文件夹</button>' : ''}
-          </div>
-          <div class="save-slots-grid">
-            ${view.saveSlots
-              .map((s) => {
-                const clsName = s.selectedClass ? CLASS_LABELS[s.selectedClass] ?? s.selectedClass : '空存档';
-                const metaText = s.empty
-                  ? '尚未创建冒险记录'
-                  : s.corrupted
-                    ? '存档损坏（可清空重建）'
-                    : `${clsName} · 通关 ${s.runsCleared} 次<br/>金币 ${s.gold} · 结晶 ${s.abyssCrystals}${s.hasActiveRun ? ' · <span style="color:#8effb5">探索中</span>' : ''}`;
-                return `
-                  <div class="save-slot-card ${s.isActive ? 'is-active' : ''}">
-                    <div class="save-slot-head">
-                      <span>存档位 ${s.slot}</span>
-                      ${s.isActive ? '<span class="badge-pill" style="font-size:9px;padding:0 5px;border-color:#ffd35c;color:#ffe6ab">当前</span>' : ''}
-                    </div>
-                    <div class="save-slot-meta">${metaText}</div>
-                    <div class="save-slot-actions">
-                      <button class="bronze-btn ${s.isActive ? '' : 'primary'}" data-slot-switch="${s.slot}" ${s.isActive ? 'disabled' : ''} type="button">${s.isActive ? '使用中' : '切换'}</button>
-                      ${!s.empty && handlers.onDeleteSlot ? `<button class="iron-btn" data-slot-delete="${s.slot}" style="color:#ff8ea0" type="button">清空</button>` : ''}
-                    </div>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-        </section>`
-      : '';
-
-  const avTabHtml = `
-    <section class="settings-section">
-      <div class="settings-label">画面质量</div>
-      <div style="display:flex;gap:8px">
-        ${qBtn('auto', '自动')}
-        ${qBtn('high', '高画质')}
-        ${qBtn('low', '流畅（省电）')}
-      </div>
-      <div class="settings-hint">
-        自动模式会在帧率持续偏低时切到流畅画质${view.quality === 'auto' ? `，当前为「${view.effectiveLow ? '流畅' : '高画质'}」` : ''}。${view.isDesktop ? '高刷桌面与 Steam Deck 推荐使用高画质或自动。' : '低配设备建议选流畅。'}
-      </div>
-    </section>
-
-    ${displaySection}
-
-    <section class="settings-section">
-      <div class="settings-label">声音与震动</div>
-      <label class="settings-slider">音乐 <input type="range" min="0" max="100" step="5" id="settings-bgm" value="${Math.round(view.bgmVolume * 100)}" /></label>
-      <label class="settings-slider">音效 <input type="range" min="0" max="100" step="5" id="settings-sfx" value="${Math.round(view.sfxVolume * 100)}" /></label>
-      <div class="settings-toggle-grid">
-        <button class="audio-toggle-btn ${view.audioMode === 'synth' ? 'is-synth' : ''}" id="settings-audio-mode" type="button">
-          ${view.audioMode === 'flow' ? '🎵 录制原声（点此切合成）' : '🎹 合成音轨（点此切原声）'}
-        </button>
-        <button class="audio-toggle-btn" id="settings-haptics" type="button">
-          ${view.haptics ? '📳 震动反馈：开' : '📴 震动反馈：关'}
-        </button>
-      </div>
-    </section>
-  `;
-
-  const savesTabHtml = view.allowSaveTransfer
-    ? `
-      ${saveSlotsSection}
-      <section class="settings-section">
-        <div class="settings-label">存档转移 / 备份</div>
-        <div class="settings-hint">
-          ${esc(view.saveLocationHint ?? (view.isDesktop ? '存档保存在本机游戏数据目录。如需跨设备迁移，可生成并复制存档码备份。' : '存档保存在本浏览器里。更换设备或清理缓存前，先复制存档码保存好，到新设备粘贴导入即可。'))}
-          ${view.storagePersisted === false && !view.isDesktop ? '<br/><span style="color:#ffb86b">提示：本浏览器可能会在长期不玩时清理存档，建议定期备份存档码。</span>' : ''}
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="bronze-btn" id="settings-export" type="button">生成存档码</button>
-          <button class="iron-btn" id="settings-copy" type="button" disabled>复制</button>
-          ${view.canOpenSavesFolder && handlers.onOpenSavesFolder && (!view.saveSlots || view.saveSlots.length === 0) ? '<button class="iron-btn" id="settings-open-saves-dir" type="button">📂 打开存档文件夹</button>' : ''}
-        </div>
-        <textarea class="code-input" id="settings-export-box" rows="2" readonly placeholder="点「生成存档码」后会出现在这里"></textarea>
-        <textarea class="code-input" id="settings-import-box" rows="2" placeholder="在这里粘贴其他设备的存档码"></textarea>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="iron-btn" id="settings-import" type="button">导入存档码（会覆盖当前进度）</button>
-          ${handlers.onOpenLegal ? '<button class="iron-btn" id="settings-legal-btn" type="button">📜 隐私政策与用户协议</button>' : ''}
-        </div>
-      </section>
-    `
-    : `
-      <section class="settings-section">
-        <div class="settings-label">存档管理</div>
-        <div class="settings-hint">当前正在深渊探索中，进度已自动保存。返回标题界面或破晓营地后，即可切换 3 个独立存档位或导入/导出存档码。</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          ${view.canOpenSavesFolder && handlers.onOpenSavesFolder ? '<button class="iron-btn" id="settings-open-saves-dir" type="button">📂 打开本地存档文件夹</button>' : ''}
-          ${handlers.onOpenLegal ? '<button class="iron-btn" id="settings-legal-btn" type="button">📜 隐私政策与用户协议</button>' : ''}
         </div>
       </section>
     `;
 
-  const tabDefs: Array<{ id: SettingsTabId; label: string; body: string }> = [
-    { id: 'av', label: '🖥️ 画面与声音', body: avTabHtml },
-    {
-      id: 'a11y',
-      label: '✨ 手感与无障碍',
-      body: a11ySection || '<section class="settings-section"><div class="settings-hint">当前环境使用默认手感配置。</div></section>',
-    },
-    {
-      id: 'controls',
-      label: '🎮 键位与手柄',
-      body: keybindSection || '<section class="settings-section"><div class="settings-hint">当前环境使用默认键位配置。</div></section>',
-    },
-    { id: 'saves', label: '💾 存档管理', body: savesTabHtml },
-  ];
+    const displaySection =
+      view.windowMode !== undefined && handlers.onWindowMode
+        ? `
+          <section class="settings-section">
+            <div class="settings-label">${esc(tr('settings.display.modeLabel'))}</div>
+            <div class="settings-seg-row">
+              <button class="diff-btn ${view.windowMode === 'windowed' ? 'active' : ''}" data-window-mode="windowed" type="button">${esc(tr('settings.display.windowed'))}</button>
+              <button class="diff-btn ${view.windowMode === 'borderless' ? 'active' : ''}" data-window-mode="borderless" type="button">${esc(tr('settings.display.borderless'))}</button>
+              <button class="diff-btn ${view.windowMode === 'fullscreen' ? 'active' : ''}" data-window-mode="fullscreen" type="button">${esc(tr('settings.display.fullscreen'))}</button>
+            </div>
+          </section>`
+        : view.fullscreen !== undefined && handlers.onToggleFullscreen
+          ? `
+          <section class="settings-section">
+            <div class="settings-label">${esc(tr('settings.display.simpleLabel'))}</div>
+            <button class="audio-toggle-btn" id="settings-fullscreen" type="button">
+              ${esc(view.fullscreen ? tr('settings.display.toggleFsOn') : tr('settings.display.toggleFsOff'))}
+            </button>
+          </section>`
+          : '';
 
-  const renderTabContent = (): void => {
-    clearActiveRebind();
-    const activeDef = tabDefs.find((t) => t.id === activeSettingsTab) ?? tabDefs[0];
+    const currentModeText =
+      view.quality === 'auto'
+        ? tr('settings.quality.currentSuffix', {
+            mode: view.effectiveLow
+              ? tr('settings.quality.effectiveLow')
+              : tr('settings.quality.effectiveHigh'),
+          })
+        : '';
+
+    const avTabHtml = `
+      ${languageSection}
+
+      <section class="settings-section">
+        <div class="settings-label">${esc(tr('settings.quality.label'))}</div>
+        <div style="display:flex;gap:8px">
+          ${qBtn('auto', tr('settings.quality.auto'))}
+          ${qBtn('high', tr('settings.quality.high'))}
+          ${qBtn('low', tr('settings.quality.low'))}
+        </div>
+        <div class="settings-hint">
+          ${esc(tr(view.isDesktop ? 'settings.quality.hintDesktop' : 'settings.quality.hintMobile', { current: currentModeText }))}
+        </div>
+      </section>
+
+      ${displaySection}
+
+      <section class="settings-section">
+        <div class="settings-label">${esc(tr('settings.audio.label'))}</div>
+        <label class="settings-slider">${esc(tr('settings.audio.bgm'))} <input type="range" min="0" max="100" step="5" id="settings-bgm" value="${Math.round(view.bgmVolume * 100)}" /></label>
+        <label class="settings-slider">${esc(tr('settings.audio.sfx'))} <input type="range" min="0" max="100" step="5" id="settings-sfx" value="${Math.round(view.sfxVolume * 100)}" /></label>
+        <div class="settings-toggle-grid">
+          <button class="audio-toggle-btn ${view.audioMode === 'synth' ? 'is-synth' : ''}" id="settings-audio-mode" type="button">
+            ${esc(view.audioMode === 'flow' ? tr('settings.audio.modeFlow') : tr('settings.audio.modeSynth'))}
+          </button>
+          <button class="audio-toggle-btn" id="settings-haptics" type="button">
+            ${esc(view.haptics ? tr('settings.audio.hapticsOn') : tr('settings.audio.hapticsOff'))}
+          </button>
+        </div>
+      </section>
+    `;
+
+    const a11ySection =
+      a11y && handlers.onUpdateAccessibility
+        ? `
+          <section class="settings-section">
+            <div class="settings-label">${esc(tr('settings.a11y.label'))}</div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div>
+                <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.screenShake'))}</div>
+                <div class="settings-seg-row">${intensityGroup('screenShake', a11y.screenShake, [tr('settings.a11y.off'), tr('settings.a11y.mild'), tr('settings.a11y.full')])}</div>
+              </div>
+              <div>
+                <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.hitstop'))}</div>
+                <div class="settings-seg-row">${intensityGroup('hitstop', a11y.hitstop, [tr('settings.a11y.off'), tr('settings.a11y.light'), tr('settings.a11y.full')])}</div>
+              </div>
+              <div>
+                <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.rumble'))}</div>
+                <div class="settings-seg-row">${intensityGroup('gamepadRumble', a11y.gamepadRumble, [tr('settings.a11y.off'), tr('settings.a11y.mild'), tr('settings.a11y.full')])}</div>
+              </div>
+              <div>
+                <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.hudScale'))}</div>
+                <div class="settings-seg-row">
+                  ${([1, 1.15, 1.25, 1.4, 1.5] as HudScaleLevel[])
+                    .map(
+                      (sc) =>
+                        `<button class="diff-btn ${a11y.hudScale === sc ? 'active' : ''}" data-a11y-hud="${sc}" type="button">${Math.round(sc * 100)}%</button>`,
+                    )
+                    .join('')}
+                </div>
+              </div>
+              <div>
+                <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.glyph'))}</div>
+                <div class="settings-seg-row">
+                  ${(
+                    [
+                      ['auto', tr('settings.a11y.glyphAuto')],
+                      ['xbox', 'Xbox'],
+                      ['playstation', 'DualSense'],
+                      ['steamdeck', 'Steam Deck'],
+                    ] as Array<[GamepadGlyphPref, string]>
+                  )
+                    .map(
+                      ([pref, label]) =>
+                        `<button class="diff-btn ${a11y.gamepadGlyph === pref ? 'active' : ''}" data-a11y-glyph="${pref}" type="button">${esc(label)}</button>`,
+                    )
+                    .join('')}
+                </div>
+              </div>
+              <div class="settings-toggle-grid">
+                <button class="audio-toggle-btn ${a11y.showDamageNumbers ? '' : 'is-synth'}" data-a11y-bool="showDamageNumbers" type="button">
+                  ${esc(a11y.showDamageNumbers ? tr('settings.a11y.dmgOn') : tr('settings.a11y.dmgOff'))}
+                </button>
+                <button class="audio-toggle-btn ${a11y.reduceFlash ? 'is-synth' : ''}" data-a11y-bool="reduceFlash" type="button">
+                  ${esc(a11y.reduceFlash ? tr('settings.a11y.flashOn') : tr('settings.a11y.flashOff'))}
+                </button>
+                <button class="audio-toggle-btn ${a11y.colorblindMode ? 'is-synth' : ''}" data-a11y-bool="colorblindMode" type="button">
+                  ${esc(a11y.colorblindMode ? tr('settings.a11y.cbOn') : tr('settings.a11y.cbOff'))}
+                </button>
+                <button class="audio-toggle-btn ${a11y.assistMode ? 'is-synth' : ''}" data-a11y-bool="assistMode" type="button" title="${esc(tr('settings.a11y.assistTip'))}">
+                  ${esc(a11y.assistMode ? tr('settings.a11y.assistOn') : tr('settings.a11y.assistOff'))}
+                </button>
+              </div>
+            </div>
+          </section>`
+        : '';
+
+    const keybindSection =
+      view.keyBindings && handlers.onRebindKey
+        ? `
+          <section class="settings-section">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="settings-label">${esc(tr('settings.controls.label'))}</div>
+              ${handlers.onResetBindings ? `<button class="iron-btn" id="settings-reset-keys" type="button" style="padding:3px 9px;font-size:11px">${esc(tr('settings.controls.reset'))}</button>` : ''}
+            </div>
+            <div class="settings-hint">${esc(tr('settings.controls.hint'))}</div>
+            <div class="settings-keybind-list">
+              ${ACTION_IDS.map((action) => {
+                const meta = ACTION_META[action];
+                const codes = view.keyBindings?.[action] ?? [];
+                const primaryLabel = codes.length > 0 ? formatKeyCode(codes[0]) : '-';
+                const gpLabel = GAMEPAD_ACTION_LABELS[glyphStyle][action];
+                return `
+                  <div class="keybind-row">
+                    <span class="keybind-row-label" title="${esc(meta.label)}">${esc(meta.label)}</span>
+                    <div class="keybind-row-actions">
+                      <span class="keybind-gp-badge" title="${esc(tr('settings.controls.gamepadTip'))}">${esc(gpLabel)}</span>
+                      <button
+                        class="iron-btn keybind-btn"
+                        data-rebind-action="${action}"
+                        type="button"
+                        ${meta.rebindable ? '' : 'disabled'}
+                        title="${esc(meta.rebindable ? tr('settings.controls.rebindTip') : tr('settings.controls.reservedTip'))}"
+                      >${esc(primaryLabel)}</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>`
+        : '';
+
+    const saveSlotsSection =
+      view.allowSaveTransfer && view.saveSlots && view.saveSlots.length > 0 && handlers.onSwitchSlot
+        ? `
+          <section class="settings-section">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="settings-label">${esc(tr('settings.saves.slotsLabel'))}</div>
+              ${view.canOpenSavesFolder && handlers.onOpenSavesFolder ? `<button class="iron-btn" id="settings-open-saves-dir" type="button" style="padding:4px 10px;font-size:11px">${esc(tr('settings.saves.openFolder'))}</button>` : ''}
+            </div>
+            <div class="save-slots-grid">
+              ${view.saveSlots
+                .map((s) => {
+                  const clsName = classLabel(s.selectedClass, loc);
+                  const metaText = s.empty
+                    ? esc(tr('settings.saves.emptyHint'))
+                    : s.corrupted
+                      ? esc(tr('settings.saves.corrupted'))
+                      : `${esc(tr('settings.saves.slotMetaLine1', { cls: clsName, clears: s.runsCleared }))}<br/>${esc(tr('settings.saves.slotMetaLine2', { gold: s.gold, crystals: s.abyssCrystals }))}${s.hasActiveRun ? ` · <span style="color:#8effb5">${esc(tr('settings.saves.inProgress'))}</span>` : ''}`;
+                  return `
+                    <div class="save-slot-card ${s.isActive ? 'is-active' : ''}">
+                      <div class="save-slot-head">
+                        <span>${esc(tr('settings.saves.slotTitle', { slot: s.slot }))}</span>
+                        ${s.isActive ? `<span class="badge-pill" style="font-size:9px;padding:0 5px;border-color:#ffd35c;color:#ffe6ab">${esc(tr('settings.saves.activeBadge'))}</span>` : ''}
+                      </div>
+                      <div class="save-slot-meta">${metaText}</div>
+                      <div class="save-slot-actions">
+                        <button class="bronze-btn ${s.isActive ? '' : 'primary'}" data-slot-switch="${s.slot}" ${s.isActive ? 'disabled' : ''} type="button">${esc(s.isActive ? tr('settings.saves.inUse') : tr('settings.saves.switch'))}</button>
+                        ${!s.empty && handlers.onDeleteSlot ? `<button class="iron-btn" data-slot-delete="${s.slot}" style="color:#ff8ea0" type="button">${esc(tr('settings.saves.clear'))}</button>` : ''}
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </section>`
+        : '';
+
+    const telemetrySection = `
+      <section class="settings-section" data-section="telemetry">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="settings-label">${esc(tr('settings.telemetry.title'))}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="bronze-btn" id="settings-telemetry-export" type="button" style="padding:4px 10px;font-size:11px">${esc(tr('settings.telemetry.exportBtn'))}</button>
+            <button class="iron-btn" id="settings-telemetry-clear" type="button" style="padding:4px 9px;font-size:11px;color:#ffb4c0">${esc(tr('settings.telemetry.clearBtn'))}</button>
+          </div>
+        </div>
+        <div class="settings-hint">${esc(tr('settings.telemetry.hint'))}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:6px">
+          <div data-telemetry-metric="sessions" style="background:rgba(16,13,26,0.78);border:1px solid #3c344f;border-radius:6px;padding:6px 8px">
+            <div style="font-size:10px;color:#b8aecb">${esc(tr('settings.telemetry.sessions'))}</div>
+            <div style="font-size:14px;font-weight:800;color:#ffe6ab">${summary.totalSessions}</div>
+          </div>
+          <div data-telemetry-metric="runs" style="background:rgba(16,13,26,0.78);border:1px solid #3c344f;border-radius:6px;padding:6px 8px">
+            <div style="font-size:10px;color:#b8aecb">${esc(tr('settings.telemetry.runs'))}</div>
+            <div style="font-size:14px;font-weight:800;color:#8ee7ff">${summary.totalRuns}</div>
+          </div>
+          <div data-telemetry-metric="clearRate" style="background:rgba(16,13,26,0.78);border:1px solid #3c344f;border-radius:6px;padding:6px 8px">
+            <div style="font-size:10px;color:#b8aecb">${esc(tr('settings.telemetry.clearRate'))}</div>
+            <div style="font-size:14px;font-weight:800;color:#9df5b6">${summary.clearRatePct}%</div>
+          </div>
+          <div data-telemetry-metric="storeViews" style="background:rgba(16,13,26,0.78);border:1px solid #3c344f;border-radius:6px;padding:6px 8px">
+            <div style="font-size:10px;color:#b8aecb">${esc(tr('settings.telemetry.storeViews'))}</div>
+            <div style="font-size:14px;font-weight:800;color:#d6a9ff">${summary.storeViews}</div>
+          </div>
+        </div>
+        <textarea class="code-input ui-hidden" id="settings-telemetry-json-box" rows="3" readonly></textarea>
+      </section>
+    `;
+
+    const savesTabHtml = view.allowSaveTransfer
+      ? `
+        ${saveSlotsSection}
+        <section class="settings-section">
+          <div class="settings-label">${esc(tr('settings.saves.transferLabel'))}</div>
+          <div class="settings-hint">
+            ${esc(view.saveLocationHint ?? tr(view.isDesktop ? 'settings.saves.hintDesktop' : 'settings.saves.hintWeb'))}
+            ${view.storagePersisted === false && !view.isDesktop ? `<br/><span style="color:#ffb86b">${esc(tr('settings.saves.persistWarn'))}</span>` : ''}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="bronze-btn" id="settings-export" type="button">${esc(tr('settings.saves.exportBtn'))}</button>
+            <button class="iron-btn" id="settings-copy" type="button" disabled>${esc(tr('settings.saves.copyBtn'))}</button>
+            ${view.canOpenSavesFolder && handlers.onOpenSavesFolder && (!view.saveSlots || view.saveSlots.length === 0) ? `<button class="iron-btn" id="settings-open-saves-dir" type="button">${esc(tr('settings.saves.openFolder'))}</button>` : ''}
+          </div>
+          <textarea class="code-input" id="settings-export-box" rows="2" readonly placeholder="${esc(tr('settings.saves.exportPlaceholder'))}"></textarea>
+          <textarea class="code-input" id="settings-import-box" rows="2" placeholder="${esc(tr('settings.saves.importPlaceholder'))}"></textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="iron-btn" id="settings-import" type="button">${esc(tr('settings.saves.importBtn'))}</button>
+            ${handlers.onOpenLegal ? `<button class="iron-btn" id="settings-legal-btn" type="button">${esc(tr('settings.saves.legalBtn'))}</button>` : ''}
+          </div>
+        </section>
+        ${telemetrySection}
+      `
+      : `
+        <section class="settings-section">
+          <div class="settings-label">${esc(tr('settings.saves.inRunLabel'))}</div>
+          <div class="settings-hint">${esc(tr('settings.saves.inRunHint'))}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${view.canOpenSavesFolder && handlers.onOpenSavesFolder ? `<button class="iron-btn" id="settings-open-saves-dir" type="button">${esc(tr('settings.saves.openLocalFolder'))}</button>` : ''}
+            ${handlers.onOpenLegal ? `<button class="iron-btn" id="settings-legal-btn" type="button">${esc(tr('settings.saves.legalBtn'))}</button>` : ''}
+          </div>
+        </section>
+        ${telemetrySection}
+      `;
+
+    const tabDefs: Array<{ id: SettingsTabId; label: string; body: string }> = [
+      { id: 'av', label: tr('settings.tab.av'), body: avTabHtml },
+      {
+        id: 'a11y',
+        label: tr('settings.tab.a11y'),
+        body:
+          a11ySection ||
+          `<section class="settings-section"><div class="settings-hint">${esc(tr('settings.a11y.fallback'))}</div></section>`,
+      },
+      {
+        id: 'controls',
+        label: tr('settings.tab.controls'),
+        body:
+          keybindSection ||
+          `<section class="settings-section"><div class="settings-hint">${esc(tr('settings.controls.fallback'))}</div></section>`,
+      },
+      { id: 'saves', label: tr('settings.tab.saves'), body: savesTabHtml },
+    ];
+
+    const activeDef = tabDefs.find((tab) => tab.id === activeSettingsTab) ?? tabDefs[0];
     container.innerHTML = `
       <div class="modal-overlay" data-modal="settings">
         <div class="gothic-panel settings-panel">
           <div class="settings-head">
             <div style="display:flex;align-items:center;gap:10px;font-size:20px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">
-              <span>⚙️ 系统设置</span>
+              <span>${esc(tr('settings.title'))}</span>
               <span class="badge-pill" style="font-size:12px;font-weight:700">v${esc(APP_VERSION)}</span>
             </div>
-            <button class="iron-btn" id="settings-close" type="button" data-back="1">关闭</button>
+            <button class="iron-btn" id="settings-close" type="button" data-back="1">${esc(tr('settings.close'))}</button>
           </div>
 
           <div class="hub-nav settings-tabs" role="tablist">
             ${tabDefs
               .map(
-                (t) =>
-                  `<button class="hub-tab-btn ${t.id === activeDef.id ? 'active' : ''}" data-settings-tab="${t.id}" type="button" role="tab">${t.label}</button>`,
+                (tab) =>
+                  `<button class="hub-tab-btn ${tab.id === activeDef.id ? 'active' : ''}" data-settings-tab="${tab.id}" type="button" role="tab">${esc(tab.label)}</button>`,
               )
               .join('')}
           </div>
@@ -395,14 +486,31 @@ export function mountSettingsModal(
       });
     });
 
-    wireCurrentTab();
+    wireCurrentTab(loc);
   };
 
-  const wireCurrentTab = (): void => {
+  const wireCurrentTab = (loc: Locale): void => {
+    const tr = (key: string, params?: Record<string, string | number>) => t(key, params, loc);
+    const a11y = view.accessibility;
+
     container.querySelector('#settings-close')?.addEventListener('click', () => {
       clearActiveRebind();
       handlers.onClose();
     });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-locale]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.locale as Locale;
+        if (next !== 'zh-CN' && next !== 'en-US') return;
+        if (next === currentLoc && getLocale() === next) return;
+        currentLoc = setLocale(next);
+        handlers.onLocaleChange?.(currentLoc);
+        if (container.dataset.settingsToken === myToken) {
+          renderTabContent();
+        }
+      });
+    });
+
     container.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const q = btn.dataset.quality as QualitySetting;
@@ -465,7 +573,7 @@ export function mountSettingsModal(
           clearActiveRebind();
           const prevText = btn.textContent ?? '';
           btn.classList.add('is-listening');
-          btn.textContent = '请按键…';
+          btn.textContent = tr('settings.controls.listening');
 
           const onKey = (ev: KeyboardEvent): void => {
             ev.preventDefault();
@@ -513,7 +621,7 @@ export function mountSettingsModal(
           if (slot !== 1 && slot !== 2 && slot !== 3) return;
           if (btn.dataset.armed !== '1') {
             btn.dataset.armed = '1';
-            btn.textContent = '确认清空?';
+            btn.textContent = tr('settings.saves.confirmClear');
             return;
           }
           onDeleteSlot(slot);
@@ -549,7 +657,7 @@ export function mountSettingsModal(
     copyBtn?.addEventListener('click', () => {
       if (!exportBox?.value) return;
       const done = () => {
-        copyBtn.textContent = '已复制 ✓';
+        copyBtn.textContent = tr('settings.saves.copiedBtn');
       };
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(exportBox.value).then(done, () => {
@@ -574,6 +682,51 @@ export function mountSettingsModal(
         handlers.onOpenLegal?.();
       });
     }
+
+    const telemetryExportBtn = container.querySelector<HTMLButtonElement>('#settings-telemetry-export');
+    const telemetryJsonBox = container.querySelector<HTMLTextAreaElement>('#settings-telemetry-json-box');
+    telemetryExportBtn?.addEventListener('click', () => {
+      const json = (handlers.onExportTelemetry ?? exportTelemetryJson)();
+      if (telemetryJsonBox) {
+        telemetryJsonBox.value = json;
+        telemetryJsonBox.classList.remove('ui-hidden');
+      }
+      let downloaded = false;
+      try {
+        if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `abyss-covenant-telemetry-${new Date().toISOString().slice(0, 10)}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          downloaded = true;
+        }
+      } catch {
+        downloaded = false;
+      }
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(json).catch(() => undefined);
+      }
+      telemetryExportBtn.textContent = downloaded
+        ? tr('settings.telemetry.exportedBtn')
+        : tr('settings.telemetry.copiedBtn');
+    });
+
+    const telemetryClearBtn = container.querySelector<HTMLButtonElement>('#settings-telemetry-clear');
+    telemetryClearBtn?.addEventListener('click', () => {
+      if (telemetryClearBtn.dataset.armed !== '1') {
+        telemetryClearBtn.dataset.armed = '1';
+        telemetryClearBtn.textContent = tr('settings.telemetry.confirmClear');
+        return;
+      }
+      (handlers.onClearTelemetry ?? clearTelemetry)();
+      telemetryClearedLocally = true;
+      renderTabContent();
+    });
   };
 
   renderTabContent();
@@ -598,28 +751,30 @@ export function mountPauseModal(
   },
   handlers: PauseHandlers,
 ): void {
+  const loc = getLocale();
+  const tr = (key: string, params?: Record<string, string | number>) => t(key, params, loc);
   const boonsHtml =
     info.boonNames && info.boonNames.length > 0
       ? info.boonNames.map((n) => `<span class="badge-pill" style="font-size:11px">${esc(n)}</span>`).join('')
-      : '<span style="color:var(--text-secondary);font-size:11px">本局尚未获得祝福</span>';
+      : `<span style="color:var(--text-secondary);font-size:11px">${esc(tr('pause.noBoons'))}</span>`;
   container.innerHTML = `
     <div class="modal-overlay" data-modal="pause">
       <div class="gothic-panel" style="width:480px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:12px;text-align:center">
-        <div style="font-size:24px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">⏸ 已暂停</div>
+        <div style="font-size:24px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">${esc(tr('pause.title'))}</div>
         <div style="font-size:12px;color:var(--text-secondary)">${esc(info.roomLabel)}${info.aspectName ? ` · ⚒️ ${esc(info.aspectName)}` : ''}</div>
         <div style="text-align:left;background:rgba(16,13,25,0.82);border:1px solid #3c344f;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;">
-          <div style="font-size:11px;font-weight:800;color:#ffe6ab">本局祝福一览（${info.boonNames?.length ?? 0}）</div>
+          <div style="font-size:11px;font-weight:800;color:#ffe6ab">${esc(tr('pause.boonsTitle', { count: info.boonNames?.length ?? 0 }))}</div>
           <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:76px;overflow-y:auto">${boonsHtml}</div>
           ${info.controlsHint ? `<div style="font-size:11px;color:#c9c1d9;border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;margin-top:2px">🎮 ${esc(info.controlsHint)}</div>` : ''}
         </div>
-        <button class="bronze-btn primary" id="pause-resume" type="button" data-back="1">继续战斗</button>
-        <button class="iron-btn" id="pause-settings" type="button">⚙️ 设置</button>
-        <button class="iron-btn" id="pause-abandon" type="button" style="color:#ff8ea0">放弃本局</button>
+        <button class="bronze-btn primary" id="pause-resume" type="button" data-back="1">${esc(tr('pause.resume'))}</button>
+        <button class="iron-btn" id="pause-settings" type="button">${esc(tr('pause.settings'))}</button>
+        <button class="iron-btn" id="pause-abandon" type="button" style="color:#ff8ea0">${esc(tr('pause.abandon'))}</button>
         <div id="pause-confirm" class="ui-hidden" style="font-size:12px;color:#ffd1d8;background:rgba(60,18,28,0.75);border:1px solid #7a2a3a;border-radius:6px;padding:10px;line-height:1.6">
-          放弃后按失败结算：保留 ${info.goldRetained} 金币、${info.crystalsRetained} 结晶，本局拾取的 ${info.itemsCount} 件装备会丢失。
+          ${esc(tr('pause.abandonWarn', { gold: info.goldRetained, crystals: info.crystalsRetained, items: info.itemsCount }))}
           <div style="display:flex;gap:8px;justify-content:center;margin-top:8px">
-            <button class="bronze-btn" id="pause-abandon-yes" type="button">确认放弃</button>
-            <button class="iron-btn" id="pause-abandon-no" type="button" data-back="2">再想想</button>
+            <button class="bronze-btn" id="pause-abandon-yes" type="button">${esc(tr('pause.abandonConfirm'))}</button>
+            <button class="iron-btn" id="pause-abandon-no" type="button" data-back="2">${esc(tr('pause.abandonCancel'))}</button>
           </div>
         </div>
       </div>
@@ -641,28 +796,30 @@ export function mountLegalModal(
   container: HTMLElement,
   onClose: () => void,
 ): void {
+  const loc = getLocale();
+  const tr = (key: string) => t(key, undefined, loc);
   container.innerHTML = `
     <div class="modal-overlay" data-modal="legal">
       <div class="gothic-panel settings-panel" style="width:560px;text-align:left">
         <div class="settings-head">
-          <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">📜 隐私政策、用户协议与适龄提示</div>
-          <button class="iron-btn" id="legal-close" type="button" data-back="1">关闭</button>
+          <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">${esc(tr('legal.title'))}</div>
+          <button class="iron-btn" id="legal-close" type="button" data-back="1">${esc(tr('settings.close'))}</button>
         </div>
         <div style="font-size:12px;color:#dcd4ea;line-height:1.65;display:flex;flex-direction:column;gap:10px;max-height:66vh;overflow-y:auto;padding-right:4px">
           <div style="background:rgba(28,22,42,0.85);border:1px solid #4e3f69;border-radius:8px;padding:10px">
-            <strong style="color:#ffd87a">适龄提示（12+）与《健康游戏忠告》</strong><br/>
-            本游戏适合 12 周岁及以上玩家体验。抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。
+            <strong style="color:#ffd87a">${esc(tr('legal.ageTitle'))}</strong><br/>
+            ${esc(tr('legal.ageBody'))}
           </div>
           <div>
-            <strong style="color:#ffe6ab">一、隐私保护声明（纯单机零收集）</strong><br/>
-            1. 本游戏当前为纯单机离线版本，不收集任何个人身份信息、手机号、地理位置、通讯录或设备广告标识符。<br/>
-            2. 当前版本未接入第三方广告或统计埋点 SDK；所有存档、键位偏好与设置仅保存于您的本地设备中。<br/>
-            3. 您可随时在「设置 → 存档管理」导出存档码、清除或重置本地存档；卸载或清理浏览器缓存即可彻底删除。
+            <strong style="color:#ffe6ab">${esc(tr('legal.privacyTitle'))}</strong><br/>
+            ${esc(tr('legal.privacyBody1'))}<br/>
+            ${esc(tr('legal.privacyBody2'))}<br/>
+            ${esc(tr('legal.privacyBody3'))}
           </div>
           <div>
-            <strong style="color:#ffe6ab">二、用户协议与版权声明</strong><br/>
-            1. 本游戏仅限个人非商业娱乐游玩；全部外观收藏均可通过通关成就与局内深渊残片免费解锁，不提供诱导消费或数值付费。<br/>
-            2. 如未来版本上线联机、云存档或商城功能，将在启用前依法完成合规资质并再次弹窗明示征求您的同意。
+            <strong style="color:#ffe6ab">${esc(tr('legal.termsTitle'))}</strong><br/>
+            ${esc(tr('legal.termsBody1'))}<br/>
+            ${esc(tr('legal.termsBody2'))}
           </div>
         </div>
       </div>
@@ -675,6 +832,7 @@ export function mountConfirmModal(
   container: HTMLElement,
   opts: { title: string; body: string; confirmLabel: string; cancelLabel?: string; onConfirm: () => void; onCancel: () => void },
 ): void {
+  const loc = getLocale();
   container.innerHTML = `
     <div class="modal-overlay" data-modal="confirm">
       <div class="gothic-panel" style="width:420px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:12px;text-align:center">
@@ -682,7 +840,7 @@ export function mountConfirmModal(
         <div style="font-size:13px;color:#d8cfe6;line-height:1.6">${esc(opts.body)}</div>
         <div style="display:flex;gap:10px;justify-content:center">
           <button class="bronze-btn" id="confirm-yes" type="button">${esc(opts.confirmLabel)}</button>
-          <button class="iron-btn" id="confirm-no" type="button" data-back="1">${esc(opts.cancelLabel ?? '取消')}</button>
+          <button class="iron-btn" id="confirm-no" type="button" data-back="1">${esc(opts.cancelLabel ?? t('confirm.cancel', undefined, loc))}</button>
         </div>
       </div>
     </div>

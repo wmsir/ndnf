@@ -111,7 +111,7 @@ export function createDefaultSettings(): SaveSettings {
 }
 
 export function createDefaultCosmetics(): CosmeticLoadout {
-  return { skins: {}, aura: 'default', title: null };
+  return { skins: {}, aura: 'default', title: null, trail: 'default' };
 }
 
 function asStringArray(v: unknown): string[] {
@@ -214,6 +214,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     skins: rawCos.skins && typeof rawCos.skins === 'object' ? { ...rawCos.skins } : {},
     aura: typeof rawCos.aura === 'string' ? rawCos.aura : 'default',
     title: typeof rawCos.title === 'string' ? rawCos.title : null,
+    trail: typeof rawCos.trail === 'string' ? rawCos.trail : 'default',
   };
 
   return {

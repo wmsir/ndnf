@@ -1,14 +1,49 @@
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 
-import { PRODUCTS, PRODUCT_MAP, getProductByCodeIndex } from '../src/monetization/catalog.ts';
+import {
+  AURAS,
+  PRODUCTS,
+  PRODUCT_MAP,
+  SKINS,
+  STARLIGHT_COSMETIC_COSTS,
+  TITLES,
+  TRAILS,
+  getProductByCodeIndex,
+} from '../src/monetization/catalog.ts';
 import {
   equipCosmetic,
+  grantEntitlement,
   grantProduct,
   hasAdFreePerk,
+  hasPremiumPassEntitlement,
   ownsProduct,
   resolveActiveCosmetics,
 } from '../src/monetization/entitlements.ts';
+import {
+  detectDistributionChannel,
+  getChannelPolicy,
+  isClassAllowedInChannel,
+  isDemoMode,
+} from '../src/monetization/channel.ts';
+import {
+  BATTLEPASS_MAX_TIER,
+  BATTLEPASS_STORAGE_KEY,
+  BATTLEPASS_TIERS,
+  addBattlePassXp,
+  applyBattlePassRewardsToSave,
+  claimAllBattlePassRewards,
+  claimBattlePassReward,
+  countClaimableBattlePassRewards,
+  createDefaultBattlePassState,
+  getBattlePassLevelInfo,
+  hasBattlePassPremium,
+  loadBattlePassState,
+  saveBattlePassState,
+  spendStarlightTokens,
+} from '../src/systems/battlepass.ts';
+import { renderBattlePassPanel } from '../src/ui/battlepass-ui.ts';
+import { renderStoreTab } from '../src/ui/store-ui.ts';
 import {
   REDEEM_CODE_VERSION,
   base32Decode,
@@ -240,6 +275,215 @@ const code = await signRedeemCode(payload, pair.privateKey);
   assert.equal(fps.shouldDowngrade(), true);
 }
 
+// ---------------------------------------------------------------- expanded catalog, trails & channel policy
+{
+  assert.equal(SKINS.length, 7, 'catalog has 7 skins');
+  for (const id of ['default', 'dawn', 'frost', 'venom', 'ember', 'eclipse', 'seraph']) {
+    assert.ok(SKINS.some((s) => s.id === id), `skin ${id} exists`);
+  }
+  assert.equal(AURAS.length, 7, 'catalog has default + 6 custom auras');
+  for (const id of ['default', 'dawn', 'frost', 'jade', 'prism', 'crimson_eclipse', 'celestial']) {
+    assert.ok(AURAS.some((a) => a.id === id), `aura ${id} exists`);
+  }
+  assert.equal(TRAILS.length, 4, 'catalog has 4 VFX trails');
+  for (const id of ['default', 'trail_meteor', 'trail_frost', 'trail_void']) {
+    const t = TRAILS.find((x) => x.id === id);
+    assert.ok(t && t.primaryColor && t.secondaryColor && t.desc, `trail ${id} has colors & desc`);
+  }
+  assert.equal(TITLES.length, 5, 'catalog has 5 titles');
+  for (const id of ['pioneer', 'title_walker', 'title_conqueror', 'title_sovereign', 'title_collector']) {
+    assert.ok(TITLES.some((t) => t.id === id), `title ${id} exists`);
+  }
+
+  // Backward-compatible codeIndex 1..5 + new battlepass_premium (6)
+  assert.equal(getProductByCodeIndex(1)?.id, 'supporter_pack');
+  assert.equal(getProductByCodeIndex(2)?.id, 'skin_frost_pack');
+  assert.equal(getProductByCodeIndex(3)?.id, 'skin_venom_pack');
+  assert.equal(getProductByCodeIndex(4)?.id, 'aura_pack');
+  assert.equal(getProductByCodeIndex(5)?.id, 'collector_bundle');
+  assert.equal(getProductByCodeIndex(6)?.id, 'battlepass_premium');
+  assert.equal(PRODUCT_MAP.battlepass_premium.priceFen, 2500);
+  assert.ok(PRODUCT_MAP.supporter_pack.grants.includes('pass_premium'));
+  assert.ok(PRODUCT_MAP.collector_bundle.grants.includes('pass_premium'));
+  assert.ok(Object.values(STARLIGHT_COSMETIC_COSTS).every((c) => Number.isInteger(c) && c > 0));
+
+  // Trail equip + resolveActiveCosmetics + entitlement fallback
+  let s = createDefaultSave();
+  assert.equal(resolveActiveCosmetics(s, 'berserker').trailId, 'default');
+  assert.equal(resolveActiveCosmetics(s, 'berserker').trail, null);
+  s = equipCosmetic(s, 'trail', 'trail_meteor', 'berserker');
+  assert.equal(resolveActiveCosmetics(s, 'berserker').trail, null, 'locked trail cannot be equipped');
+  s = grantEntitlement(s, 'trail_meteor');
+  s = equipCosmetic(s, 'trail', 'trail_meteor', 'berserker');
+  assert.equal(resolveActiveCosmetics(s, 'berserker').trailId, 'trail_meteor');
+  assert.equal(resolveActiveCosmetics(s, 'berserker').trail?.primaryColor, '#ff7a29');
+  assert.equal(resolveActiveCosmetics({ ...s, entitlements: [] }, 'berserker').trail, null);
+  s = equipCosmetic(s, 'trail', 'default', 'berserker');
+  assert.equal(resolveActiveCosmetics(s, 'berserker').trail, null);
+
+  // Premium battle pass eligibility (direct, supporter, legacy supporter, buyout milestone)
+  const fresh = createDefaultSave();
+  assert.equal(hasPremiumPassEntitlement(fresh, false), false);
+  assert.equal(hasPremiumPassEntitlement(grantProduct(fresh, 'battlepass_premium'), false), true);
+  assert.equal(hasPremiumPassEntitlement(grantProduct(fresh, 'supporter_pack'), false), true);
+  assert.equal(hasPremiumPassEntitlement(grantProduct(fresh, 'collector_bundle'), false), true);
+  const legacySupporter = { ...fresh, entitlements: ['perk_ad_free', 'skin_dawn', 'aura_dawn', 'title_pioneer'] };
+  assert.equal(hasPremiumPassEntitlement(legacySupporter, false), true, 'legacy supporter keeps premium pass');
+  const clearedSave = { ...fresh, stats: { ...fresh.stats, runsCleared: 1 } };
+  assert.equal(hasPremiumPassEntitlement(clearedSave, true), true, 'buyout milestone unlocks premium pass');
+  assert.equal(hasPremiumPassEntitlement(clearedSave, false), false);
+}
+
+// ---------------------------------------------------------------- distribution channel resolver
+{
+  assert.equal(detectDistributionChannel('web', {}, '?demo=1'), 'demo');
+  assert.equal(detectDistributionChannel('desktop', { VITE_DEMO_BUILD: '1' }, ''), 'demo');
+  assert.equal(isDemoMode({}, '?demo=1'), true);
+  assert.equal(isDemoMode({ VITE_DEMO_BUILD: '1' }, ''), true);
+  assert.equal(isDemoMode({}, ''), false);
+
+  assert.equal(detectDistributionChannel('desktop', {}, '', { isSteam: false }), 'desktop_buyout');
+  assert.equal(detectDistributionChannel('desktop', {}, '', { isSteam: true }), 'steam_buyout');
+  assert.equal(detectDistributionChannel('steam', {}, ''), 'steam_buyout');
+  assert.equal(detectDistributionChannel('web', { VITE_DIST_CHANNEL: 'steam_buyout' }, ''), 'steam_buyout');
+  assert.equal(detectDistributionChannel('web', {}, ''), 'web_free', 'web without payment defaults to web_free');
+  assert.equal(detectDistributionChannel('ios', {}, ''), 'web_free', 'ios without live IAP has no dead prices');
+  assert.equal(detectDistributionChannel('android', { VITE_NATIVE_IAP: '1' }, ''), 'mobile_iap');
+  assert.equal(detectDistributionChannel('web', { VITE_PAY_API: 'https://pay.example.com' }, ''), 'mobile_iap');
+
+  const demoPol = getChannelPolicy('demo');
+  assert.equal(demoPol.showPrices, false);
+  assert.equal(demoPol.demoMaxAct, 1);
+  assert.deepEqual([...demoPol.demoAllowedClasses], ['berserker', 'blademaster']);
+  assert.equal(isClassAllowedInChannel('demo', 'berserker'), true);
+  assert.equal(isClassAllowedInChannel('demo', 'blademaster'), true);
+  assert.equal(isClassAllowedInChannel('demo', 'elementalist'), false);
+  assert.equal(isClassAllowedInChannel('steam_buyout', 'warden'), true);
+
+  const iapPol = getChannelPolicy('mobile_iap');
+  assert.equal(iapPol.showPrices, true);
+  assert.equal(iapPol.showRestorePurchases, true);
+  const steamPol = getChannelPolicy('steam_buyout');
+  assert.equal(steamPol.showPrices, false);
+  assert.equal(steamPol.allowExternalRedeem, false);
+  assert.equal(steamPol.allowSupporterDlcCta, true);
+}
+
+// ---------------------------------------------------------------- battle pass (20-tier season 1)
+{
+  assert.equal(BATTLEPASS_STORAGE_KEY, 'abyss_covenant_v1:battlepass');
+  assert.equal(BATTLEPASS_TIERS.length, BATTLEPASS_MAX_TIER);
+  assert.equal(BATTLEPASS_MAX_TIER, 20);
+
+  // Strictly monotonic XP & 100% Zero Pay-to-Win on Premium track
+  for (let i = 0; i < BATTLEPASS_TIERS.length; i++) {
+    const t = BATTLEPASS_TIERS[i];
+    assert.equal(t.tier, i + 1);
+    if (i > 0) assert.ok(t.requiredXp > BATTLEPASS_TIERS[i - 1].requiredXp, 'tier XP strictly increases');
+    assert.ok(
+      t.premium.kind === 'cosmetic' || t.premium.kind === 'starlight',
+      `tier ${t.tier} premium reward must never sell power (${t.premium.kind})`,
+    );
+  }
+
+  // Persistence roundtrip & corrupt fallback
+  const bpStore = new MemoryStorage();
+  let bp = loadBattlePassState(bpStore);
+  assert.equal(getBattlePassLevelInfo(bp).tier, 1);
+  assert.equal(countClaimableBattlePassRewards(bp, false), 1);
+  assert.equal(countClaimableBattlePassRewards(bp, true), 2);
+
+  // Claim Lv.1 free once; second claim is a no-op; locked premium claim rejected
+  const c1 = claimBattlePassReward(bp, 1, 'free', false);
+  assert.equal(c1.claimed.length, 1);
+  assert.ok(c1.goldGained > 0);
+  bp = c1.state;
+  assert.equal(claimBattlePassReward(bp, 1, 'free', false).claimed.length, 0, 'no double claim');
+  assert.equal(claimBattlePassReward(bp, 1, 'premium', false).claimed.length, 0, 'premium requires unlock');
+  assert.equal(claimBattlePassReward(bp, 5, 'free', false).claimed.length, 0, 'future tier locked');
+
+  // Add XP to reach Lv.20 and claim all with premium
+  const xpRes = addBattlePassXp(bp, 4000);
+  assert.equal(xpRes.after.tier, 20);
+  assert.equal(xpRes.after.isMax, true);
+  assert.equal(xpRes.tiersGained, 19);
+  bp = xpRes.state;
+
+  const allRes = claimAllBattlePassRewards(bp, true);
+  assert.equal(allRes.claimed.length, 39, 'remaining 19 free + 20 premium claimed');
+  assert.ok(allRes.starlightGained >= 1000, 'substantial starlight tokens earned');
+  bp = allRes.state;
+  assert.equal(countClaimableBattlePassRewards(bp, true), 0);
+
+  let save = applyBattlePassRewardsToSave(createDefaultSave(), allRes);
+  for (const ent of [
+    'title_walker',
+    'skin_ember',
+    'aura_crimson_eclipse',
+    'skin_eclipse',
+    'skin_seraph',
+    'aura_celestial',
+    'trail_frost',
+    'trail_meteor',
+    'trail_void',
+    'title_conqueror',
+    'title_sovereign',
+  ]) {
+    assert.ok(save.entitlements.includes(ent), `battle pass grants ${ent}`);
+  }
+  assert.equal(hasBattlePassPremium(grantProduct(createDefaultSave(), 'battlepass_premium')), true);
+
+  // Starlight Token workshop spend
+  const beforeTokens = bp.starlightTokens;
+  const spent = spendStarlightTokens(bp, 120);
+  assert.equal(spent.ok, true);
+  assert.equal(spent.state.starlightTokens, beforeTokens - 120);
+  assert.equal(spendStarlightTokens(spent.state, 999999).ok, false, 'cannot overspend starlight tokens');
+  assert.equal(spendStarlightTokens(spent.state, -10).ok, false, 'negative cost rejected');
+
+  assert.equal(saveBattlePassState(spent.state, bpStore), true);
+  const reloaded = loadBattlePassState(bpStore);
+  assert.equal(reloaded.xp, spent.state.xp);
+  assert.equal(reloaded.starlightTokens, spent.state.starlightTokens);
+  assert.equal(reloaded.claimedFree.length, 20);
+  bpStore.setItem(BATTLEPASS_STORAGE_KEY, '{broken');
+  assert.equal(loadBattlePassState(bpStore).xp, createDefaultBattlePassState().xp);
+
+  // UI render smoke checks (zero dead RMB prices in buyout/web_free, prices + restore in mobile_iap)
+  const bpHtml = renderBattlePassPanel({
+    save,
+    battlePass: createDefaultBattlePassState(),
+    hasPremium: false,
+    channel: 'web_free',
+  });
+  assert.ok(bpHtml.includes('data-bp-tier="1"') && bpHtml.includes('data-bp-tier="20"'));
+  assert.ok(bpHtml.includes('一键领取全部'));
+  assert.ok(!bpHtml.includes('¥'), 'web_free battle pass shows zero RMB price tags');
+  assert.ok(bpHtml.includes('<svg class="ui-ico"'), 'battle pass uses crisp inline SVG currency icons');
+  assert.ok(!/🪙|🪨|🏷|👼/.test(bpHtml), 'battle pass contains zero Windows-tofu emoji glyphs');
+
+  const storeBaseView = {
+    save: createDefaultSave(),
+    wardrobeClass: 'berserker',
+    redeemEnabled: false,
+    redeemBusy: false,
+    redeemMessage: null,
+    storeUrl: '',
+    onlineChannels: [],
+    daily: { claimedToday: false, gold: 100, crystals: 10, streak: 1, doubleMode: 'none' },
+    starlightTokens: 150,
+  };
+  const webFreeHtml = renderStoreTab({ ...storeBaseView, channel: 'web_free', isDesktopBuyout: true });
+  assert.ok(!webFreeHtml.includes('¥'), 'web_free wardrobe contains zero RMB price tags');
+  assert.ok(webFreeHtml.includes('data-cosmetic-kind="trail"'));
+  assert.ok(webFreeHtml.includes('data-unlock-starlight='));
+
+  const mobileIapHtml = renderStoreTab({ ...storeBaseView, channel: 'mobile_iap', isDesktopBuyout: false });
+  assert.ok(mobileIapHtml.includes('¥25'), 'mobile_iap displays battle pass price');
+  assert.ok(mobileIapHtml.includes('data-restore-purchases="1"'), 'mobile_iap renders restore purchases button');
+  assert.ok(mobileIapHtml.includes('data-cosmetic-kind="trail"'));
+}
+
 console.log(
-  `[test-monetization] ALL PASS: ${PRODUCTS.length} products, ECDSA redeem codes (offline + online), cosmetics, save backup/recovery, transfer code, run snapshot, overflow salvage, class weapons, element affixes, tint & fps helpers verified.`,
+  `[test-monetization] ALL PASS: ${PRODUCTS.length} products, ${SKINS.length} skins, ${AURAS.length - 1} custom auras, ${TRAILS.length} trails, ${TITLES.length} titles, ${BATTLEPASS_MAX_TIER}-tier Battle Pass, Channel policy, ECDSA redeem codes, cosmetics, save backup/recovery, transfer code, run snapshot, overflow salvage, class weapons, element affixes, tint & fps helpers verified.`,
 );
