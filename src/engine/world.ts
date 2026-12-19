@@ -2337,7 +2337,7 @@ export class CombatWorld {
     p.moveTimer = 0;
     p.superArmor = false;
     p.state = 'jump';
-    p.vz = -880;
+    p.vz = -1120;
     p.vx = p.facing * 125;
     p.vy = 0;
     this.emitAfterimage(p, classDef.accent);
@@ -4377,7 +4377,7 @@ export class CombatWorld {
           move && move.kind !== 'awakening' && move.activeStart >= 0.12 && actor.moveTimer < move.activeStart * 0.65;
         actor.spriteKey = inSkillCoil ? sprites.attack : sprites.skill;
       } else if (actor.state === 'jump' || actor.z > 4) {
-        actor.spriteKey = actor.vz < -500 ? sprites.attack : actor.vz > 120 ? sprites.walk1 : sprites.walk2;
+        actor.spriteKey = this.airSlamActive ? sprites.attack : actor.vz > 120 ? sprites.walk1 : sprites.walk2;
       } else if (actor.state === 'walk' || actor.state === 'dash') {
         // Alternate walk1 <-> walk2 smoothly mid-stride without blinking back to idle
         actor.spriteKey = actor.walkPhase % 2 === 0 ? sprites.walk1 : sprites.walk2;
@@ -4732,7 +4732,7 @@ export class CombatWorld {
     if (this.afterimages.length >= MAX_AFTERIMAGES) {
       this.afterimages.shift();
     }
-    const isDiving = actor.z > 6 && actor.vz < -500;
+    const isDiving = actor.isPlayer && this.airSlamActive && actor.z > 6;
     const isDash = actor.state === 'dash';
     const isStrike = actor.state === 'attack' || actor.state === 'skill';
     this.afterimages.push({

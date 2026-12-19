@@ -562,7 +562,7 @@ function drawGroundShadow(
   z: number,
   radiusX: number,
 ): void {
-  const heightScale = Math.max(0.4, 1 - z / 320);
+  const heightScale = Math.max(0.36, 1 - z / 380);
   ctx.save();
   ctx.fillStyle = 'rgba(4, 3, 8, 0.55)';
   ctx.beginPath();
@@ -670,9 +670,9 @@ function renderActor(
   // Ground landing ring indicator when airborne player jumps
   if (actor.isPlayer && actor.z > 18) {
     ctx.save();
-    const ringScale = Math.max(0.45, 1 - actor.z / 300);
-    ctx.strokeStyle = actor.vz < -500 ? clsAccent : 'rgba(255, 224, 138, 0.52)';
-    ctx.lineWidth = actor.vz < -500 ? 2.6 : 1.8;
+    const ringScale = Math.max(0.38, 1 - actor.z / 380);
+    ctx.strokeStyle = actor.vz < -1020 ? clsAccent : 'rgba(255, 224, 138, 0.52)';
+    ctx.lineWidth = actor.vz < -1020 ? 2.6 : 1.8;
     ctx.beginPath();
     ctx.ellipse(sx, groundY, 34 * ringScale, 11 * ringScale, 0, 0, Math.PI * 2);
     ctx.stroke();
@@ -775,7 +775,7 @@ function renderActor(
         scaleX = 1.05 - 0.05 * easeR;
         scaleY = 0.95 + 0.05 * easeR;
       }
-    } else if (actor.vz < -500) {
+    } else if (actor.vz < -1020) {
       // Air Dive Slam blazing descent cone + speed lines
       scaleX = 0.8;
       scaleY = 1.24;

@@ -106,6 +106,80 @@ function testClassesAndCadence() {
     };
     assert.equal(world.triggerSkill(4), true, `${classId}: awakening triggers at 100%`);
     assert.ok(cutInFired, `${classId}: awakening cut-in callback fired`);
+
+    // Isolated jump arc & air dive slam check (heroic ~195–230px apex, clears z>=65 hazards, crisp landing)
+    const jumpWorld = new CombatWorld({
+      classId,
+      difficultyId: 'normal',
+      roomMode: 'combat',
+      act: 1,
+      layer: 0,
+      seed: 101,
+      callbacks: {
+        onRoomCleared: () => {},
+        onBossCleared: () => {},
+        onGameOver: () => {},
+        onToast: () => {},
+      },
+    });
+    jumpWorld.enemies.length = 0;
+    let maxJumpZ = 0;
+    let minNormalVz = 0;
+    let sawAttackDuringNormalJump = false;
+    let airTicksAboveHazard = 0;
+    jumpWorld.step(FIXED_DT, neutralInput({ jump: true }));
+    for (let i = 0; i < 75; i++) {
+      jumpWorld.step(FIXED_DT, neutralInput());
+      if (jumpWorld.player.z > maxJumpZ) maxJumpZ = jumpWorld.player.z;
+      if (jumpWorld.player.vz < minNormalVz) minNormalVz = jumpWorld.player.vz;
+      if (jumpWorld.player.z > 4 && jumpWorld.player.spriteKey === def.sprites.attack) {
+        sawAttackDuringNormalJump = true;
+      }
+      if (jumpWorld.player.z >= 65) airTicksAboveHazard += 1;
+      if (i > 5 && jumpWorld.player.z === 0) break;
+    }
+    assert.ok(
+      maxJumpZ >= 188 && maxJumpZ <= 235,
+      `${classId}: jump apex ${maxJumpZ.toFixed(1)}px in heroic 188..235px range`,
+    );
+    assert.ok(
+      minNormalVz > -1020,
+      `${classId}: normal jump descent vz (${minNormalVz.toFixed(1)}) stays cleanly above -1020 dive threshold`,
+    );
+    assert.equal(
+      sawAttackDuringNormalJump,
+      false,
+      `${classId}: normal jump never falsely flashes attack dive pose`,
+    );
+    assert.ok(
+      airTicksAboveHazard >= 34,
+      `${classId}: crisp hang-time above ground hazards (${airTicksAboveHazard} ticks)`,
+    );
+    assert.equal(jumpWorld.player.z, 0, `${classId}: lands cleanly back on ground`);
+
+    // Air Dive Slam from near apex reaches vz <= -1120, uses attack dive pose, and lands crisply
+    jumpWorld.step(FIXED_DT, neutralInput({ jump: true }));
+    for (let i = 0; i < 24; i++) jumpWorld.step(FIXED_DT, neutralInput());
+    assert.ok(jumpWorld.player.z >= 150, `${classId}: reaches high air before dive slam (${jumpWorld.player.z.toFixed(1)}px)`);
+    jumpWorld.step(FIXED_DT, neutralInput({ airSlam: true }));
+    assert.ok(
+      jumpWorld.player.vz <= -1120,
+      `${classId}: Air Dive Slam velocity (${jumpWorld.player.vz.toFixed(1)}) crosses -1020 dive threshold`,
+    );
+    assert.equal(
+      jumpWorld.player.spriteKey,
+      def.sprites.attack,
+      `${classId}: Air Dive Slam uses attack dive pose`,
+    );
+    let landedSlam = false;
+    for (let i = 0; i < 20; i++) {
+      jumpWorld.step(FIXED_DT, neutralInput());
+      if (jumpWorld.player.moveId === def.airSlamMove) {
+        landedSlam = true;
+        break;
+      }
+    }
+    assert.ok(landedSlam, `${classId}: Air Dive Slam reaches ground crisply & executes ${def.airSlamMove}`);
   }
 }
 
