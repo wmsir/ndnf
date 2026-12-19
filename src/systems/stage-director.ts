@@ -7,11 +7,12 @@ import {
   STAGE_W,
   WORLD_ROOM_W,
 } from '../data/constants.ts';
-import { getAvailableNodeIds } from './map.ts';
+import { createSeededRng, getAvailableNodeIds } from './map.ts';
 import type {
   CombatNavigationState,
   DifficultyId,
   EnemyId,
+  RoomHazardEntity,
   RoomMode,
   RunMap,
 } from '../types.ts';
@@ -22,6 +23,7 @@ export const PACING_TARGETS: Record<RoomMode, number> = {
   boss: 56,
   endless_abyss: 48,
   contra_assault: 110,
+  hero_trial: 45,
 };
 
 export const SESSION_PACING_SUMMARY = {
@@ -60,8 +62,8 @@ export const ACT_DIRECTOR_SPECS: Record<1 | 2 | 3 | 4 | 5, ActDirectorSpec> = {
     name: '荒漠遗迹',
     subtitle: '灰烬遗迹 · 守卫高墙',
     bgKey: 'bg-ruins',
-    bossId: 'boss_abyss_lord',
-    bossName: '星陨秘影 · 裂隙化身',
+    bossId: 'boss_astral_phantom',
+    bossName: '星陨秘影 · 裂隙领主',
     bossVariant: 'projection',
     bossTheme: 'projection',
     accentColor: '#5ce6ff',
@@ -82,9 +84,9 @@ export const ACT_DIRECTOR_SPECS: Record<1 | 2 | 3 | 4 | 5, ActDirectorSpec> = {
     name: '苍穹浮城',
     subtitle: '苍穹浮城 · 霜星圣殿',
     bgKey: 'bg-citadel',
-    bossId: 'boss_abyss_lord',
+    bossId: 'boss_frost_archon',
     bossName: '苍穹执政官 · 霜星圣影',
-    bossVariant: 'projection',
+    bossVariant: null,
     bossTheme: 'archon',
     accentColor: '#7dd3fc',
   },
@@ -279,6 +281,35 @@ export function getActDifficultyCurve(
       hpScale: safeAct <= 1 ? 2.75 : 3.1,
       atkScale: safeAct <= 1 ? 0.92 : 1.0,
     };
+  }
+
+  if (enemyId === 'boss_astral_phantom') {
+    return {
+      hpScale: safeAct <= 2 ? 3.1 : 3.6,
+      atkScale: safeAct <= 2 ? 0.8 : 0.88,
+    };
+  }
+
+  if (enemyId === 'boss_frost_archon') {
+    if (safeAct <= 3) return { hpScale: 3.65, atkScale: 0.8 };
+    if (safeAct === 4) return { hpScale: 4.35, atkScale: 0.84 };
+    return { hpScale: 4.9, atkScale: 0.9 };
+  }
+
+  if (enemyId === 'boss_wall_gate') {
+    return { hpScale: 3.25, atkScale: 0.78 };
+  }
+
+  if (enemyId === 'boss_sky_gunship') {
+    return { hpScale: 3.35, atkScale: 0.79 };
+  }
+
+  if (enemyId === 'boss_magma_scorpion') {
+    return { hpScale: 3.55, atkScale: 0.82 };
+  }
+
+  if (enemyId === 'boss_orbital_dreadnought') {
+    return { hpScale: 3.85, atkScale: 0.85 };
   }
 
   if (enemyId === 'boss_iron_fortress') {
@@ -842,12 +873,14 @@ export function computeCombatNavigation(input: {
 
   const wavePrefix =
     input.roomMode === 'contra_assault'
-      ? '🔥 魂斗罗突袭'
-      : input.roomMode === 'boss'
-        ? '⚔️ 首领战'
-        : input.roomMode === 'hell_pillar'
-          ? `🔮 狂宴柱 ${input.waveIndex}/${input.totalWaves}`
-          : `⚔️ 第 ${input.waveIndex}/${input.totalWaves} 波`;
+      ? '🔥 铁壁突袭'
+      : input.roomMode === 'hero_trial'
+        ? '🏛️ 英雄试炼'
+        : input.roomMode === 'boss'
+          ? '⚔️ 首领战'
+          : input.roomMode === 'hell_pillar'
+            ? `🔮 狂宴柱 ${input.waveIndex}/${input.totalWaves}`
+            : `⚔️ 第 ${input.waveIndex}/${input.totalWaves} 波`;
 
   return {
     phase: 'fight',
@@ -867,4 +900,51 @@ export function computeCombatNavigation(input: {
     rightPriority,
     pillarTarget: unactivatedPillar,
   };
+}
+
+/**
+ * Deterministically generates 1–2 interactive biome hazards for campaign & endless combat rooms.
+ * Iron Assault uses its own `ContraHazardZone`s and returns `[]` here.
+ */
+export function generateRoomHazards(
+  act: number,
+  seed: number,
+  roomMode: RoomMode,
+): RoomHazardEntity[] {
+  if (roomMode === 'contra_assault' || roomMode === 'boss') {
+    return [];
+  }
+  const safeAct = Math.max(1, Math.min(ACT_COUNT, Math.round(act)));
+  const rng = createSeededRng(((seed >>> 0) ^ (safeAct * 0x517cc1b7)) >>> 0);
+  const count = roomMode === 'endless_abyss' || safeAct >= 4 ? 2 : 1;
+
+  const kindsForAct = (a: number, idx: number): RoomHazardEntity['kind'] => {
+    if (a === 1) return 'poison_pool';
+    if (a === 2) return 'lava_geyser';
+    if (a === 3) return 'lava_geyser';
+    if (a === 4) return idx % 2 === 0 ? 'ice_patch' : 'arc_pylon';
+    return 'void_well';
+  };
+
+  const hazards: RoomHazardEntity[] = [];
+  for (let i = 0; i < count; i++) {
+    const kind = kindsForAct(safeAct, i);
+    const x = Math.round(
+      count === 1 ? 760 + rng() * 520 : i === 0 ? 580 + rng() * 280 : 1120 + rng() * 340,
+    );
+    const y = Math.round(FLOOR_MIN_Y + 34 + rng() * Math.max(40, FLOOR_MAX_Y - FLOOR_MIN_Y - 68));
+    const radius = kind === 'void_well' ? 84 : kind === 'lava_geyser' ? 78 : 74;
+    const period = Number((kind === 'poison_pool' || kind === 'ice_patch' ? 5.2 : 4.4 + i * 0.6).toFixed(2));
+    hazards.push({
+      id: `hz_a${safeAct}_${i}`,
+      kind,
+      x,
+      y,
+      radius,
+      timer: Number((i * 1.4).toFixed(2)),
+      period,
+      active: kind === 'poison_pool' || kind === 'ice_patch',
+    });
+  }
+  return hazards;
 }

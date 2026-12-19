@@ -1,5 +1,8 @@
 import type {
+  ChallengeKind,
   ClassId,
+  ContraSubMode,
+  CoopModeConfig,
   DifficultyId,
   EquipSlot,
   ForgeOutcome,
@@ -9,6 +12,7 @@ import type {
 import {
   APP_VERSION,
   DIFFICULTIES,
+  EXTRACT_CONFIG,
   FORGE_CONFIG,
   RARITY_META,
   SET_META,
@@ -16,7 +20,15 @@ import {
 import { CLASSES } from '../data/classes.ts';
 import { CLASS_ASPECTS } from '../data/aspects.ts';
 import { computeEquipmentBonuses, SET_BONUSES } from '../data/equipment.ts';
-import { getContraStages } from '../systems/contra.ts';
+import {
+  CONTRA_SECTORS,
+  CONTRA_STAGE_COUNT,
+  CONTRA_SUB_MODES,
+  getContraSectorForStage,
+  getContraStage,
+  getContraStagesBySector,
+  getContraSubModeDef,
+} from '../systems/contra.ts';
 import {
   canUpgradeTalent,
   computeTalentBonuses,
@@ -25,9 +37,28 @@ import {
 } from '../data/talents.ts';
 import { getDailyDateString } from '../systems/map.ts';
 import { getDailyModifier } from '../systems/daily-modifiers.ts';
-import { CHALLENGES, TRIAL_MEDALS, formatSeconds } from '../systems/challenge.ts';
-import type { ChallengeKind } from '../types.ts';
-import { getForgePreview, getSalvageSoulsValue, getWeaponAuraTier } from '../systems/loot-forge.ts';
+import {
+  CHALLENGES,
+  CHALLENGE_DIFFICULTY_META,
+  TRIAL_MEDALS,
+  formatSeconds,
+  type ChallengeDifficulty,
+} from '../systems/challenge.ts';
+import {
+  HERO_TRIAL_FLOORS,
+  HERO_TRIAL_TOTAL_FLOORS,
+  HERO_TRIAL_TOWERS,
+  getHeroTrialFloorsForClass,
+  getHeroTrialMaxFloor,
+  getTotalHeroTrialClears,
+  isHeroTrialFloorUnlocked,
+} from '../systems/hero-trials.ts';
+import {
+  getForgePreview,
+  getReforgeCost,
+  getSalvageSoulsValue,
+  getWeaponAuraTier,
+} from '../systems/loot-forge.ts';
 import { getActiveEquippedItems, isItemUsableByClass } from '../systems/meta-save.ts';
 import { renderStoreTab, wireStoreTab, type StoreHandlers, type StoreView } from './store-ui.ts';
 import {
@@ -58,10 +89,23 @@ import {
   type AbyssTabHandlers,
 } from './abyss-ui.ts';
 import { computeCovenantEffect } from '../systems/covenants.ts';
-import { CAMP_COSTS, computeCampBonuses, getIsoWeekKey, weeklyCovenants, type CodexCategory } from '../systems/progression.ts';
+import {
+  CAMP_COSTS,
+  computeCampBonuses,
+  getIsoWeekKey,
+  weeklyCovenants,
+  type CodexCategory,
+} from '../systems/progression.ts';
 import { SESSION_PACING_SUMMARY } from '../systems/stage-director.ts';
-import { EXTRACT_CONFIG } from '../data/constants.ts';
 import type { ScoreEntry } from '../services/types.ts';
+import {
+  ONLINE_BOARD_IDS,
+  encodeCloudSaveSnapshot,
+  getLeaderboard,
+  syncCloudSave,
+  type OnlineBoardId,
+} from '../services/online-service.ts';
+import { coopNetwork, normalizeCoopRoomCode } from '../services/coop-network.ts';
 import {
   BOUNTY_MAP,
   getClassMasteryInfo,
@@ -73,6 +117,7 @@ export type HubTabId =
   | 'covenant'
   | 'camp'
   | 'codex'
+  | 'leaderboard'
   | 'forge'
   | 'armory'
   | 'talents'
@@ -210,10 +255,12 @@ export interface HubHandlers {
   onSelectDifficulty: (diffId: DifficultyId) => void;
   onToggleDaily: () => void;
   onStartRun: () => void;
-  onStartChallenge: (kind: ChallengeKind) => void;
-  onStartContraStage?: (stageIndex: number) => void;
+  onStartChallenge: (kind: ChallengeKind, difficulty?: ChallengeDifficulty) => void;
+  onStartContraStage?: (stageIndex: number, subMode?: ContraSubMode) => void;
+  onStartHeroTrial?: (classId: ClassId, floor: number) => void;
   onSelectForgeItem: (uid: string) => void;
   onAttemptForge: (uid: string) => void;
+  onReforgeItem?: (uid: string) => void;
   onEquipItem: (uid: string) => void;
   onSalvageItem: (uid: string) => void;
   onSelectTalent: (nodeId: string) => void;
@@ -221,6 +268,9 @@ export interface HubHandlers {
   onClaimAchievement: (id: string) => void;
   onClaimAllAchievements: () => void;
   onClaimBounty?: (bountyId: string) => void;
+  onUpdateCoopConfig?: (config: CoopModeConfig) => void;
+  onUpdateProfileName?: (name: string) => void;
+  onImportCloudSave?: (code: string) => void;
   onToggleAudio: () => void;
   onBackToTitle: () => void;
   onOpenSettings: () => void;
@@ -233,6 +283,25 @@ const SLOT_LABEL: Record<EquipSlot, string> = {
   weapon: '武器',
   armor: '防具',
   accessory: '首饰',
+};
+
+const ALL_SET_IDS: readonly SetId[] = [
+  'mazhan',
+  'youhun',
+  'tianyu',
+  'xinghe',
+  'shenghui',
+  'yingsha',
+  'ronghe',
+];
+
+const ONLINE_BOARD_LABELS: Record<OnlineBoardId, { zh: string; en: string }> = {
+  iron_assault: { zh: '铁壁突袭', en: 'Iron Assault' },
+  boss_rush: { zh: '首领连战', en: 'Boss Rush' },
+  time_trial: { zh: '深渊竞速', en: 'Time Trial' },
+  endless: { zh: '无尽深渊', en: 'Endless' },
+  daily: { zh: '每日挑战', en: 'Daily' },
+  weekly: { zh: '每周种子', en: 'Weekly' },
 };
 
 type RosterFilter = 'all' | 'melee' | 'ranged';
@@ -251,7 +320,70 @@ const HERO_ROSTER_ORDER: readonly ClassId[] = [
 ];
 
 let activeRosterFilter: RosterFilter = 'all';
-let selectedContraStage = 1;
+let selectedAssaultStage = 1;
+let selectedAssaultSector = 1;
+let selectedAssaultSubMode: ContraSubMode = 'standard';
+let selectedChallengeDiff: ChallengeDifficulty = 'standard';
+let selectedLeaderboardBoard: OnlineBoardId = 'iron_assault';
+let leaderboardLoadSeq = 0;
+const selectedTrialFloorByClass: Partial<Record<ClassId, number>> = {};
+
+function resolveDefaultCoopConfig(save: SaveData): CoopModeConfig {
+  const existing = save.coopConfig;
+  const fallbackPartner: ClassId =
+    save.selectedClass === 'gunner' ? 'berserker' : 'gunner';
+  if (!existing) {
+    return {
+      enabled: false,
+      partnerClassId: fallbackPartner,
+      controlMode: 'ai_buddy',
+      roomCode: null,
+    };
+  }
+  return {
+    enabled: Boolean(existing.enabled),
+    partnerClassId: CLASSES[existing.partnerClassId] ? existing.partnerClassId : fallbackPartner,
+    controlMode: existing.controlMode === 'local_2p' ? 'local_2p' : 'ai_buddy',
+    roomCode: existing.roomCode ?? null,
+  };
+}
+
+function renderAssaultStageButtons(
+  sector: number,
+  unlockedStage: number,
+  bestScores: Record<number, number>,
+  activeStage: number,
+  isEn: boolean,
+): string {
+  const stages = getContraStagesBySector(sector);
+  return stages
+    .map((st) => {
+      const unlocked = st.stageIndex <= unlockedStage;
+      const best = bestScores[st.stageIndex] ?? 0;
+      const cleared = best > 0;
+      const isSel = st.stageIndex === activeStage;
+      const bossShort = st.boss.name.replace(/\s*Mk-\d+$/, '');
+      const stageShort =
+        st.stageIndex <= 5 && isEn ? t(`contra.stage.${st.stageIndex}`) : st.shortName;
+      return `
+        <button
+          class="contra-stage-btn ${isSel ? 'is-selected' : ''} ${cleared ? 'is-cleared' : ''} ${st.isMilestone ? 'is-milestone' : ''} ${unlocked ? '' : 'is-locked'}"
+          data-contra-stage="${st.stageIndex}"
+          data-contra-name="${esc(stageShort)}"
+          data-contra-sub="${esc(st.subtitle)}"
+          data-contra-boss="${esc(st.boss.name)}"
+          ${unlocked ? '' : 'disabled'}
+          title="${unlocked ? esc(`${st.name} · ${st.boss.name}：${st.subtitle}`) : esc(isEn ? 'Clear previous stage to unlock' : '通关上一关解锁')}"
+          type="button"
+        >
+          <span class="contra-stage-num">${unlocked ? `${st.isMilestone ? '★' : ''}S${st.stageIndex}` : `🔒${st.stageIndex}`}</span>
+          <span class="contra-stage-name">${esc(st.isMilestone ? bossShort : stageShort)}</span>
+          <span class="contra-stage-score">${cleared ? `★${best.toLocaleString()}` : unlocked ? (st.isMilestone ? 'BOSS' : isEn ? 'OPEN' : '可出击') : (isEn ? 'LOCK' : '未解锁')}</span>
+        </button>
+      `;
+    })
+    .join('');
+}
 
 export function mountHubScreen(
   container: HTMLElement,
@@ -265,10 +397,13 @@ export function mountHubScreen(
   const talentBonuses = computeTalentBonuses(save.talents);
   const achList = getAchievementProgress(save);
   const claimableCount = achList.filter((a) => a.unlocked && !a.claimed).length;
-  const campUpgradable = Object.values(save.camp).some((lv) => lv < CAMP_COSTS.length && save.abyssShards >= CAMP_COSTS[lv]);
+  const campUpgradable = Object.values(save.camp).some(
+    (lv) => lv < CAMP_COSTS.length && save.abyssShards >= CAMP_COSTS[lv],
+  );
 
   const isEn = getLocale() === 'en-US';
-  const channel: DistributionChannel = view.channel ?? (view.store.isDesktopBuyout ? 'desktop_buyout' : 'web_free');
+  const channel: DistributionChannel =
+    view.channel ?? (view.store.isDesktopBuyout ? 'desktop_buyout' : 'web_free');
   const isDemo = channel === 'demo';
   const bpClaimable = view.battlePass
     ? countClaimableBattlePassRewards(view.battlePass.battlePass, view.battlePass.hasPremium)
@@ -279,7 +414,10 @@ export function mountHubScreen(
   const inForgeGroup = view.activeTab === 'forge' || view.activeTab === 'armory';
   const inCampGroup = view.activeTab === 'camp' || view.activeTab === 'talents';
   const inChronicleGroup =
-    view.activeTab === 'codex' || view.activeTab === 'achievements' || view.activeTab === 'covenant';
+    view.activeTab === 'codex' ||
+    view.activeTab === 'achievements' ||
+    view.activeTab === 'covenant' ||
+    view.activeTab === 'leaderboard';
   const inWardrobeGroup = view.activeTab === 'store' || view.activeTab === 'battlepass';
 
   // Consolidated 5-section commercial single-player top navigation (zero 390px mobile overflow)
@@ -296,13 +434,13 @@ export function mountHubScreen(
     {
       id: 'expedition',
       label: t('hub.nav.expedition'),
-      title: isEn ? 'Select Hero & Difficulty' : '出征选人与难度',
+      title: isEn ? 'Select Hero & Difficulty' : '出征选人与玩法模式',
       active: view.activeTab === 'expedition',
     },
     {
       id: 'forge',
       label: t('hub.nav.forge'),
-      title: isEn ? 'Forge Anvil & Armory' : '铁匠强化炉与装备仓库',
+      title: isEn ? 'Forge Anvil, Reforge & Armory' : '铁匠强化、词条重铸与装备仓库',
       active: inForgeGroup,
     },
     {
@@ -314,7 +452,7 @@ export function mountHubScreen(
     {
       id: 'codex',
       label: `${t('hub.nav.chronicle')}${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
-      title: isEn ? 'Codex, Achievements & Covenants' : '深渊图鉴、成就与契约周榜',
+      title: isEn ? 'Codex, Achievements, Covenants & Leaderboard' : '图鉴、成就、契约与全服榜单',
       active: inChronicleGroup,
     },
     {
@@ -327,12 +465,15 @@ export function mountHubScreen(
 
   const tabsHtml = primaryTabs
     .map(
-      (t) =>
-        `<button class="hub-tab-btn ${t.active ? 'active' : ''}" data-hub-tab="${t.id}" title="${esc(t.title)}" type="button">${esc(t.label)}</button>`,
+      (tab) =>
+        `<button class="hub-tab-btn ${tab.active ? 'active' : ''}" data-hub-tab="${tab.id}" title="${esc(tab.title)}" type="button">${esc(tab.label)}</button>`,
     )
     .join('');
 
-  const renderSubNav = (items: Array<{ id: HubTabId; label: string }>, backToExpedition = false): string => `
+  const renderSubNav = (
+    items: Array<{ id: HubTabId; label: string }>,
+    backToExpedition = false,
+  ): string => `
     <div class="hub-subnav">
       <div class="hub-subnav-group">
         ${items
@@ -346,6 +487,26 @@ export function mountHubScreen(
     </div>
   `;
 
+  const renderChronicleSubNav = (backToExpedition = false): string =>
+    renderSubNav(
+      [
+        { id: 'codex', label: t('hub.sub.codex') },
+        {
+          id: 'achievements',
+          label: `${t('hub.sub.achievements')}${claimableCount > 0 ? ` (${claimableCount})` : ''}`,
+        },
+        {
+          id: 'covenant',
+          label: `${t('hub.sub.covenant')}${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}`,
+        },
+        {
+          id: 'leaderboard',
+          label: isEn ? '🏆 Rankings & Cloud' : '🏆 榜单&云存',
+        },
+      ],
+      backToExpedition,
+    );
+
   const renderWardrobeSubNav = (): string =>
     renderSubNav([
       {
@@ -358,16 +519,22 @@ export function mountHubScreen(
   let bodyHtml = '';
 
   if (view.activeTab === 'expedition') {
-    const contraStages = getContraStages();
-    const contraUnlocked = Math.max(1, Math.min(contraStages.length, save.records.contraUnlockedStage ?? 1));
-    const contraBestScores = save.records.contraBestScores ?? {};
-    if (selectedContraStage < 1 || selectedContraStage > contraUnlocked) {
-      selectedContraStage = contraUnlocked;
+    const assaultUnlocked = Math.max(
+      1,
+      Math.min(CONTRA_STAGE_COUNT, save.records.contraUnlockedStage ?? 1),
+    );
+    const assaultBestScores = save.records.contraBestScores ?? {};
+    if (selectedAssaultStage < 1 || selectedAssaultStage > assaultUnlocked) {
+      selectedAssaultStage = assaultUnlocked;
     }
-    const activeContraStage = contraStages[selectedContraStage - 1] ?? contraStages[0];
+    const unlockedSector = getContraSectorForStage(selectedAssaultStage).sector;
+    if (selectedAssaultSector < 1 || selectedAssaultSector > CONTRA_SECTORS.length) {
+      selectedAssaultSector = unlockedSector;
+    }
+    const activeAssaultStage = getContraStage(selectedAssaultStage);
+    const activeSubModeDef = getContraSubModeDef(selectedAssaultSubMode);
 
-    const classCards = HERO_ROSTER_ORDER
-      .filter((cid) => Boolean(CLASSES[cid]))
+    const classCards = HERO_ROSTER_ORDER.filter((cid) => Boolean(CLASSES[cid]))
       .map((cid) => {
         const c = CLASSES[cid];
         const arch = c.archetype ?? 'melee';
@@ -378,7 +545,8 @@ export function mountHubScreen(
         const displayName = isEn ? t(`class.${cid}`) : c.name;
         const heroMastery = getClassMasteryInfo(cid, view.engagement?.masteryXp[cid] ?? 0);
         const hidden = activeRosterFilter !== 'all' && arch !== activeRosterFilter;
-        const archLabel = arch === 'ranged' ? (isEn ? 'Ranged' : '远程') : (isEn ? 'Melee' : '近战');
+        const archLabel =
+          arch === 'ranged' ? (isEn ? 'Ranged' : '远程') : isEn ? 'Melee' : '近战';
         return `
           <div class="class-card hok-hero-tile ${isSel ? 'selected' : ''} ${allowed ? '' : 'is-demo-locked'}" data-class-id="${cid}" data-archetype="${arch}" ${allowed ? '' : 'data-demo-locked="1"'} style="--hero-accent:${c.accent};${hidden ? 'display:none;' : ''}">
             <div class="class-portrait-wrap hok-tile-portrait">
@@ -455,7 +623,10 @@ export function mountHubScreen(
                   const def = BOUNTY_MAP[slot.id];
                   if (!def) return '';
                   const done = slot.progress >= def.target;
-                  const pct = Math.min(100, Math.round((slot.progress / Math.max(1, def.target)) * 100));
+                  const pct = Math.min(
+                    100,
+                    Math.round((slot.progress / Math.max(1, def.target)) * 100),
+                  );
                   return `
                     <div class="hub-bounty-row ${done ? 'is-ready' : ''}" data-bounty-id="${esc(def.id)}">
                       <div class="hub-bounty-info">
@@ -465,9 +636,11 @@ export function mountHubScreen(
                           <span class="hub-bounty-prog">${slot.progress}/${def.target}</span>
                         </div>
                       </div>
-                      ${done
-                        ? `<button class="bronze-btn primary hub-bounty-claim-btn" data-claim-bounty="${esc(def.id)}" type="button">领取 +${def.rewardCrystals}💎</button>`
-                        : `<span class="hub-bounty-reward">+${def.rewardCrystals}💎 · +${def.rewardShards}残片</span>`}
+                      ${
+                        done
+                          ? `<button class="bronze-btn primary hub-bounty-claim-btn" data-claim-bounty="${esc(def.id)}" type="button">领取 +${def.rewardCrystals}💎</button>`
+                          : `<span class="hub-bounty-reward">+${def.rewardCrystals}💎 · +${def.rewardShards}残片</span>`
+                      }
                     </div>
                   `;
                 })
@@ -475,6 +648,7 @@ export function mountHubScreen(
             </div>
           </div>`
         : '';
+
     const campEff = computeCampBonuses(save.camp);
     const covEff = computeCovenantEffect(save.covenant.selected, campEff.covenantRewardPct);
     const previewCov =
@@ -482,34 +656,180 @@ export function mountHubScreen(
         ? computeCovenantEffect(weeklyCovenants(getIsoWeekKey()), campEff.covenantRewardPct)
         : covEff;
     const previewPotionBase = 3 + talentBonuses.potionMaxBonus;
-    const previewHpPots = Math.max(0, previewPotionBase + campEff.extraHpPotions + previewCov.potionDelta);
-    const previewMpPots = Math.max(0, previewPotionBase + campEff.extraMpPotions + previewCov.potionDelta);
-    const previewRevives = previewCov.noRevive ? 0 : EXTRACT_CONFIG.baseReviveCoins + talentBonuses.reviveCoins;
-    const previewRerolls = 1 + talentBonuses.rerolls + campEff.extraRerolls;
+    const previewHpPots = Math.max(
+      0,
+      previewPotionBase + campEff.extraHpPotions + previewCov.potionDelta,
+    );
+    const previewMpPots = Math.max(
+      0,
+      previewPotionBase + campEff.extraMpPotions + previewCov.potionDelta,
+    );
+    const previewRevives = previewCov.noRevive
+      ? 0
+      : EXTRACT_CONFIG.baseReviveCoins + talentBonuses.reviveCoins;
     const dailyDate = getDailyDateString();
     const dailyDone = save.dailyClearedDate === dailyDate;
     const dailyMod = getDailyModifier(dailyDate);
     const dailyRewardBits: string[] = [];
     if (dailyMod.rewards.goldMult !== 1) dailyRewardBits.push(`金币 ×${dailyMod.rewards.goldMult}`);
-    if (dailyMod.rewards.crystalMult !== 1) dailyRewardBits.push(`结晶 ×${dailyMod.rewards.crystalMult}`);
+    if (dailyMod.rewards.crystalMult !== 1) {
+      dailyRewardBits.push(`结晶 ×${dailyMod.rewards.crystalMult}`);
+    }
     if (dailyMod.rewards.soulMult !== 1) dailyRewardBits.push(`灵魂 ×${dailyMod.rewards.soulMult}`);
 
     const medals = save.records.medals;
+    const medalIconMap: Record<'platinum' | 'gold' | 'silver' | 'bronze', string> = {
+      platinum: '💎',
+      gold: '🥇',
+      silver: '🥈',
+      bronze: '🥉',
+    };
     const medalIcons = TRIAL_MEDALS.filter((m) => medals.includes(`trial_${m.id}`))
-      .map((m) => ({ gold: '🥇', silver: '🥈', bronze: '🥉' })[m.id])
+      .map((m) => medalIconMap[m.id])
       .join('');
+    const challengeDiffDef = CHALLENGE_DIFFICULTY_META[selectedChallengeDiff];
     const challengeCard = (kind: ChallengeKind) => {
       const def = CHALLENGES[kind];
-      const best = (kind === 'boss_rush' ? save.records.bossRushBest : save.records.trialBest)[save.selectedClass];
-      const doneToday = medals.includes(`${kind}_day_${dailyDate}`);
+      const best =
+        selectedChallengeDiff === 'master'
+          ? (kind === 'boss_rush'
+              ? save.records.bossRushMasterBest
+              : save.records.timeTrialMasterBest)?.[save.selectedClass]
+          : (kind === 'boss_rush' ? save.records.bossRushBest : save.records.trialBest)[
+              save.selectedClass
+            ];
+      const dailyPrefix =
+        selectedChallengeDiff === 'master' ? `${kind}_master_day_` : `${kind}_day_`;
+      const doneToday = medals.includes(`${dailyPrefix}${dailyDate}`);
+      const bonusCrystals = Math.round(def.firstClearBonusCrystals * challengeDiffDef.rewardMult);
       return `
-        <button class="challenge-card hok-chal-btn ${isDemo ? 'is-demo-locked' : ''}" type="button" data-challenge="${kind}" ${isDemo ? 'disabled' : ''}>
+        <button class="challenge-card hok-chal-btn ${selectedChallengeDiff === 'master' ? 'is-master' : ''} ${isDemo ? 'is-demo-locked' : ''}" type="button" data-challenge="${kind}" ${isDemo ? 'disabled' : ''}>
           <div class="challenge-card-title">${def.icon} ${esc(def.name)}${kind === 'time_trial' && medalIcons ? ` <span>${medalIcons}</span>` : ''}</div>
           <div class="hok-chal-meta">
-            ${isDemo ? `🔒 ${esc(t('hub.demoLocked'))}` : `${best !== undefined ? `最佳 ${formatSeconds(best)}` : '未通关'}${doneToday ? ' · 已领✓' : ` · +${def.firstClearBonusCrystals}💎`}`}
+            ${
+              isDemo
+                ? `🔒 ${esc(t('hub.demoLocked'))}`
+                : `${best !== undefined ? `最佳 ${formatSeconds(best)}` : '未通关'}${doneToday ? ' · 已领✓' : ` · +${bonusCrystals}💎`}${selectedChallengeDiff === 'master' ? ' +1星核' : ''}`
+            }
           </div>
         </button>`;
     };
+
+    // Hero Trial Tower (10 Heroes × 5 Floors = 50 Floors)
+    const activeTower = HERO_TRIAL_TOWERS[save.selectedClass];
+    const heroFloors = getHeroTrialFloorsForClass(save.selectedClass);
+    const heroTrialMax = getHeroTrialMaxFloor(save, save.selectedClass);
+    const totalTrialClears = getTotalHeroTrialClears(save);
+    const defaultFloor = Math.min(HERO_TRIAL_FLOORS, heroTrialMax + 1);
+    let selTrialFloor = selectedTrialFloorByClass[save.selectedClass] ?? defaultFloor;
+    if (selTrialFloor < 1 || selTrialFloor > HERO_TRIAL_FLOORS || !isHeroTrialFloorUnlocked(save, save.selectedClass, selTrialFloor)) {
+      selTrialFloor = defaultFloor;
+    }
+    selectedTrialFloorByClass[save.selectedClass] = selTrialFloor;
+    const activeTrialSpec = heroFloors[selTrialFloor - 1] ?? heroFloors[0];
+
+    const trialFloorsHtml = heroFloors
+      .map((fl) => {
+        const unlocked = isHeroTrialFloorUnlocked(save, save.selectedClass, fl.floor);
+        const cleared = heroTrialMax >= fl.floor;
+        const isSel = fl.floor === selTrialFloor;
+        return `
+          <button
+            class="trial-floor-btn ${isSel ? 'is-selected' : ''} ${cleared ? 'is-cleared' : ''} ${unlocked ? '' : 'is-locked'}"
+            data-trial-floor="${fl.floor}"
+            data-trial-title="${esc(fl.title)}"
+            data-trial-obj="${esc(fl.objectiveDesc)}"
+            data-trial-reward="${esc(`+${fl.rewards.crystals}💎 · +${fl.rewards.shards}残片${fl.rewards.reforgeCores > 0 ? ` · +${fl.rewards.reforgeCores}星核` : ''}`)}"
+            ${unlocked ? '' : 'disabled'}
+            title="${esc(`${fl.title} — ${fl.subtitle}`)}"
+            type="button"
+          >
+            <span class="trial-floor-num">${fl.floor === 5 ? '👑F5' : `F${fl.floor}`}</span>
+            <span class="trial-floor-state">${cleared ? '✓' : unlocked ? '战' : '🔒'}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const trialTowerHtml = `
+      <div class="trial-tower-card" id="hub-trial-tower-card">
+        <div class="trial-tower-head">
+          <span class="trial-tower-title">🗼 ${isEn ? 'Hero Trial Tower · 50F' : `英雄试炼塔 · ${activeTower.towerName}`}</span>
+          <span class="badge-pill" style="font-size:9.5px;padding:1px 6px;border-color:${activeTower.themeColor};color:${activeTower.themeColor}">
+            ${heroTrialMax}/${HERO_TRIAL_FLOORS}层 · 总${totalTrialClears}/${HERO_TRIAL_TOTAL_FLOORS}
+          </span>
+        </div>
+        <div class="trial-floor-grid" id="hub-trial-floor-grid">${trialFloorsHtml}</div>
+        <div class="trial-detail-box" id="hub-trial-detail">
+          <strong style="color:#ffe4a6" id="hub-trial-title">${esc(activeTrialSpec.title)}</strong>
+          <span id="hub-trial-obj">${esc(activeTrialSpec.objectiveDesc)}</span>
+          <span class="trial-reward-line" id="hub-trial-reward">首通：+${activeTrialSpec.rewards.crystals}💎 · +${activeTrialSpec.rewards.shards}残片${activeTrialSpec.rewards.reforgeCores > 0 ? ` · +${activeTrialSpec.rewards.reforgeCores}星核` : ''}</span>
+        </div>
+        <button
+          class="bronze-btn primary trial-start-btn"
+          id="hub-trial-start-btn"
+          data-trial-launch="${selTrialFloor}"
+          ${isDemo ? 'disabled' : ''}
+          type="button"
+        >
+          ${isDemo ? `🔒 ${esc(t('hub.demoLocked'))}` : `🗼 挑战第 ${selTrialFloor} 层 · ${esc(activeTrialSpec.subtitle)}`}
+        </button>
+      </div>
+    `;
+
+    // 2P Co-op Panel (AI Buddy / Local 2P + Room Code via coopNetwork)
+    const coop = resolveDefaultCoopConfig(save);
+    const netSnap = coopNetwork.getSnapshot();
+    const activeRoomCode = coop.roomCode || netSnap.roomCode || '';
+    const partnerOptionsHtml = HERO_ROSTER_ORDER.filter((cid) => Boolean(CLASSES[cid]))
+      .map((cid) => {
+        const c = CLASSES[cid];
+        const label = isEn ? t(`class.${cid}`) : `${c.name}（${c.roleTag}）`;
+        return `<option value="${cid}" ${coop.partnerClassId === cid ? 'selected' : ''}>${esc(label)}</option>`;
+      })
+      .join('');
+
+    const coopPanelHtml = `
+      <div class="coop-panel ${coop.enabled ? 'is-enabled' : ''}" id="hub-coop-panel">
+        <div class="coop-panel-head">
+          <span class="coop-panel-title">🤝 ${isEn ? '2P Co-op Partner' : '双人合作 2P'}</span>
+          <button class="coop-toggle-btn ${coop.enabled ? 'active' : ''}" id="hub-coop-toggle" type="button">
+            ${coop.enabled ? '✓ 已开启 2P' : '开启双人'}
+          </button>
+        </div>
+        ${
+          coop.enabled
+            ? `
+          <div class="coop-controls">
+            <div class="coop-mode-row">
+              <button class="coop-mode-btn ${coop.controlMode === 'ai_buddy' ? 'active' : ''}" data-coop-mode="ai_buddy" type="button">🤖 智能搭档 AI</button>
+              <button class="coop-mode-btn ${coop.controlMode === 'local_2p' ? 'active' : ''}" data-coop-mode="local_2p" type="button">🎮 同屏双打 2P</button>
+            </div>
+            <div class="coop-partner-row">
+              <label for="hub-coop-partner" style="font-size:10.5px;color:#d6cee3;white-space:nowrap">搭档职业</label>
+              <select class="coop-select" id="hub-coop-partner">${partnerOptionsHtml}</select>
+            </div>
+            <div class="coop-room-row">
+              <button class="iron-btn" id="hub-coop-host-btn" type="button" style="padding:3px 7px;font-size:10px">创建房间</button>
+              <input class="coop-code-input" id="hub-coop-code-input" maxlength="6" placeholder="6位房间码" value="${esc(activeRoomCode)}" />
+              <button class="iron-btn" id="hub-coop-join-btn" type="button" style="padding:3px 7px;font-size:10px">加入</button>
+              ${activeRoomCode ? `<button class="iron-btn" id="hub-coop-copy-btn" type="button" style="padding:3px 7px;font-size:10px" title="复制房间码">复制</button>` : ''}
+            </div>
+            <div class="coop-hint" id="hub-coop-status">
+              ${
+                netSnap.lastMessage
+                  ? esc(netSnap.lastMessage)
+                  : coop.controlMode === 'local_2p'
+                    ? 'P2 操作：方向键移动 · 小键盘 1/2/3/0 攻击跳跃闪避 · 或接入第 2 只手柄'
+                    : 'AI 搭档自动协同集火与施法，阵亡后 8 秒自动复苏，支援所有副本与铁壁突袭！'
+              }
+            </div>
+          </div>
+        `
+            : `<div class="coop-hint">一键携带第 2 位英雄出战：支持「智能搭档 AI」或「同屏双打 2P / 手柄2」及联机房间码！</div>`
+        }
+      </div>
+    `;
 
     const previewSkills = [
       {
@@ -526,7 +846,9 @@ export function mountHubScreen(
         badge: sk.requiresAwakening ? '觉醒' : `${idx + 1}技`,
         icon: getSkillIconSvg(sk.moveId),
         title: sk.name,
-        meta: sk.requiresAwakening ? `觉醒 100% 释放 · 冷却 ${sk.cd}s · 全程无敌` : `消耗 ${sk.mp} MP · 冷却 ${sk.cd}s`,
+        meta: sk.requiresAwakening
+          ? `觉醒 100% 释放 · 冷却 ${sk.cd}s · 全程无敌`
+          : `消耗 ${sk.mp} MP · 冷却 ${sk.cd}s`,
         desc: sk.desc,
         isAwk: Boolean(sk.requiresAwakening),
       })),
@@ -552,8 +874,9 @@ export function mountHubScreen(
 
     const initSkill = previewSkills[1] ?? previewSkills[0];
     const activeAspects = CLASS_ASPECTS[activeCls.id] ?? [];
-    const aspectsStripHtml = activeAspects.length > 0
-      ? `<div class="hok-aspect-strip" id="hok-aspect-strip">
+    const aspectsStripHtml =
+      activeAspects.length > 0
+        ? `<div class="hok-aspect-strip" id="hok-aspect-strip">
           ${activeAspects
             .map(
               (asp) => `
@@ -565,62 +888,81 @@ export function mountHubScreen(
             )
             .join('')}
         </div>`
-      : '';
+        : '';
 
-    const contraStageButtonsHtml = contraStages
-      .map((st) => {
-        const unlocked = st.stageIndex <= contraUnlocked;
-        const best = contraBestScores[st.stageIndex] ?? 0;
-        const cleared = best > 0;
-        const isSel = st.stageIndex === selectedContraStage;
-        const stageShort = isEn ? t(`contra.stage.${st.stageIndex}`) : st.shortName;
+    // Iron Assault 99-Stage Selector (3 Sub-Modes + 10 Sectors + 10-Stage Grid)
+    const subModePillsHtml = (['standard', 'hardcore_1life', 'arcade_5stage'] as ContraSubMode[])
+      .map((sm) => {
+        const def = CONTRA_SUB_MODES[sm];
+        const active = sm === selectedAssaultSubMode;
         return `
           <button
-            class="contra-stage-btn ${isSel ? 'is-selected' : ''} ${cleared ? 'is-cleared' : ''} ${unlocked ? '' : 'is-locked'}"
-            data-contra-stage="${st.stageIndex}"
-            data-contra-name="${esc(stageShort)}"
-            data-contra-sub="${esc(st.subtitle)}"
-            ${unlocked ? '' : 'disabled'}
-            title="${unlocked ? esc(`${st.name}：${st.subtitle}`) : esc(t('contra.locked'))}"
+            class="assault-submode-btn ${active ? 'active' : ''}"
+            data-assault-submode="${sm}"
+            title="${esc(def.desc)}"
             type="button"
-          >
-            <span class="contra-stage-num">${unlocked ? `S${st.stageIndex}` : '🔒'}</span>
-            <span class="contra-stage-name">${esc(stageShort)}</span>
-            <span class="contra-stage-score">${cleared ? `★${best.toLocaleString()}` : unlocked ? (isEn ? 'OPEN' : '可出击') : (isEn ? 'LOCK' : '未解锁')}</span>
-          </button>
+          >${esc(def.name)} <span>${esc(def.shortBadge)}</span></button>
         `;
       })
       .join('');
 
-    const activeContraShort = isEn
-      ? t(`contra.stage.${activeContraStage.stageIndex}`)
-      : activeContraStage.shortName;
+    const sectorTabsHtml = CONTRA_SECTORS.map((sec) => {
+      const active = sec.sector === selectedAssaultSector;
+      const unlocked = assaultUnlocked >= sec.startStage;
+      return `
+        <button
+          class="assault-sector-tab ${active ? 'active' : ''} ${unlocked ? '' : 'is-locked-sector'}"
+          data-assault-sector="${sec.sector}"
+          title="${esc(`第 ${sec.sector} 战区 · ${sec.name}（${sec.theme} · ${sec.startStage}-${sec.endStage}关）`)}"
+          type="button"
+        >${sec.startStage}-${sec.endStage}</button>
+      `;
+    }).join('');
 
-    const contraCardHtml = `
+    const assaultStageButtonsHtml = renderAssaultStageButtons(
+      selectedAssaultSector,
+      assaultUnlocked,
+      assaultBestScores,
+      selectedAssaultStage,
+      isEn,
+    );
+
+    const activeAssaultShort =
+      activeAssaultStage.stageIndex <= 5 && isEn
+        ? t(`contra.stage.${activeAssaultStage.stageIndex}`)
+        : activeAssaultStage.shortName;
+
+    const assaultCardHtml = `
       <div class="contra-mode-card" id="hub-contra-card">
         <div class="contra-mode-head">
-          <span class="contra-mode-title">🎮 ${esc(t('contra.modeTitle'))} · ${isEn ? '5 Assault Stages' : '5大推进关卡'}</span>
-          <span class="contra-mode-badge">S / L / M / F / B</span>
+          <span class="contra-mode-title">⚡ ${isEn ? 'Iron Assault · 99-Stage Blitz' : '铁壁突袭 · 99 关横版推进'}</span>
+          <span class="contra-mode-badge">已解锁 ${assaultUnlocked}/${CONTRA_STAGE_COUNT} · S/L/M/F/B</span>
         </div>
-        <div class="contra-mode-desc" id="hub-contra-desc">${esc(isEn ? t('contra.modeDesc') : '横版 5400px 推进 · 击落红胶囊抢 [S][L][M][F][B] 武器 · 经典 3 命强攻要塞首领')}</div>
-        <div class="contra-stage-grid" id="hub-contra-stage-grid">
-          ${contraStageButtonsHtml}
+        <div class="assault-submode-bar" id="hub-assault-submodes">${subModePillsHtml}</div>
+        <div class="assault-sector-tabs" id="hub-assault-sectors">${sectorTabsHtml}</div>
+        <div class="contra-mode-desc" id="hub-contra-desc">${esc(`${activeAssaultStage.name} · ${activeAssaultStage.boss.name} · ${activeSubModeDef.desc}`)}</div>
+        <div class="contra-stage-grid assault-stage-grid" id="hub-contra-stage-grid">
+          ${assaultStageButtonsHtml}
         </div>
         <button
           class="bronze-btn primary contra-start-btn"
           id="hub-contra-start-btn"
-          data-contra-launch="${selectedContraStage}"
+          data-contra-launch="${selectedAssaultStage}"
           type="button"
         >
-          🚀 ${isEn ? `Deploy Stage ${selectedContraStage} · ${esc(activeContraShort)}` : `出击第 ${selectedContraStage} 关 · ${esc(activeContraShort)}`}
+          🚀 ${isEn ? `Deploy S${selectedAssaultStage} · ${esc(activeAssaultShort)}` : `出击第 ${selectedAssaultStage} 关 · ${esc(activeAssaultShort)}（${esc(activeSubModeDef.shortBadge)}）`}
         </button>
       </div>
     `;
 
     const activeArchLabel =
       (activeCls.archetype ?? 'melee') === 'ranged'
-        ? (isEn ? 'Ranged' : '远程')
-        : (isEn ? 'Melee' : '近战');
+        ? isEn
+          ? 'Ranged'
+          : '远程'
+        : isEn
+          ? 'Melee'
+          : '近战';
 
     bodyHtml = `
       <div class="expedition-grid hok-lobby-grid">
@@ -689,11 +1031,13 @@ export function mountHubScreen(
                   </div>`
                 : ''
             }
-            ${contraCardHtml}
+            ${assaultCardHtml}
             <div>
               <div class="hok-sec-label">${esc(isEn ? t('hub.difficulty') : '远征契阶 · 五幕深渊')}</div>
               <div class="diff-grid">${diffBtns}</div>
             </div>
+
+            ${coopPanelHtml}
 
             ${
               bpInfo
@@ -717,9 +1061,14 @@ export function mountHubScreen(
 
             <div class="hok-console-row">
               <button class="covenant-link-card ${view.isWeeklySelected ? 'weekly' : ''}" id="hub-covenant-link" type="button">
-                ${view.isWeeklySelected
-                  ? '🗓️ 每周种子挑战'
-                  : `📜 契约 🔥${covEff.heat}${covEff.heat ? ` · +${Math.round((covEff.crystalMult - 1) * 100)}%💎` : ''}`}
+                ${
+                  view.isWeeklySelected
+                    ? '🗓️ 每周种子挑战'
+                    : `📜 契约 🔥${covEff.heat}${covEff.heat ? ` · +${Math.round((covEff.crystalMult - 1) * 100)}%💎` : ''}`
+                }
+              </button>
+              <button class="covenant-link-card" data-hub-tab="leaderboard" type="button" style="border-color:rgba(255,210,76,0.45);color:#ffe4a6">
+                🏆 榜单 & 云存
               </button>
               <div class="hok-power-chip">攻击 ${activeCls.baseAtk + eqBonuses.flatAtk + talentBonuses.atk + mastery.flatAtk} · 生命 ${activeCls.maxHp + eqBonuses.flatHp + talentBonuses.hp + mastery.flatHp} · +${eqBonuses.weaponEnhanceLevel} · 复活${previewRevives} · ${ICON_HP_POT}${previewHpPots}/${ICON_MP_POT}${previewMpPots}</div>
             </div>
@@ -727,15 +1076,25 @@ export function mountHubScreen(
             ${bountiesHtml}
 
             <div>
-              <div class="hok-sec-label">挑战模式</div>
+              <div class="challenge-head-row">
+                <span class="hok-sec-label" style="margin:0">挑战模式 · 五幕全明星</span>
+                <div class="challenge-diff-toggle" id="hub-challenge-diff-toggle">
+                  <button class="challenge-diff-btn ${selectedChallengeDiff === 'standard' ? 'active' : ''}" data-challenge-diff="standard" type="button">标准</button>
+                  <button class="challenge-diff-btn ${selectedChallengeDiff === 'master' ? 'active' : ''}" data-challenge-diff="master" type="button">大师 1.6×</button>
+                </div>
+              </div>
               <div class="challenge-row">${challengeCard('boss_rush')}${challengeCard('time_trial')}</div>
             </div>
+
+            ${trialTowerHtml}
           </div>
 
           <div class="hok-guide-strip" id="hok-guide-strip">
-            ${save.stats.runsStarted === 0
-              ? '🧭 上手指引：① 左选职业点技能预览 → ② 选难度 → ③ 点下方「立即出征」进星图选关'
-              : `⏱️ 节奏：单房 ${SESSION_PACING_SUMMARY.roomSeconds} · 单幕 ${SESSION_PACING_SUMMARY.actMinutes} · 满通 ${SESSION_PACING_SUMMARY.fullRunMinutes}`}
+            ${
+              save.stats.runsStarted === 0
+                ? '🧭 上手指引：① 左选职业点技能预览 → ② 选难度或铁壁突袭 → ③ 点下方「立即出征」开战'
+                : `⏱️ 节奏：单房 ${SESSION_PACING_SUMMARY.roomSeconds} · 单幕 ${SESSION_PACING_SUMMARY.actMinutes} · 满通 ${SESSION_PACING_SUMMARY.fullRunMinutes}`
+            }
           </div>
 
           <div class="hok-start-bar">
@@ -755,6 +1114,8 @@ export function mountHubScreen(
     const preview = forgeTarget
       ? getForgePreview(forgeTarget, save.forgePity, talentBonuses.forgeDiscountPct)
       : null;
+    const reforgeCost = forgeTarget ? getReforgeCost(forgeTarget, save) : null;
+    const reforgeCores = save.reforgeCores ?? 0;
 
     const auraTier = forgeTarget ? getWeaponAuraTier(forgeTarget.enhanceLevel) : 0;
     const auraColor = FORGE_CONFIG.auraColors[auraTier];
@@ -766,12 +1127,38 @@ export function mountHubScreen(
         </div>`
       : '';
 
-    const canPay =
+    const canPayForge =
       preview !== null &&
       preview.canForge &&
       save.gold >= preview.goldCost &&
       save.abyssCrystals >= preview.crystalCost &&
       save.abyssSouls >= preview.soulCost;
+
+    const canPayReforge =
+      reforgeCost !== null &&
+      reforgeCost.canReforge &&
+      save.gold >= reforgeCost.goldCost &&
+      (reforgeCost.useCore
+        ? reforgeCores >= reforgeCost.reforgeCoresCost
+        : save.abyssCrystals >= reforgeCost.crystalCost);
+
+    const reforgeBtnLabel = !reforgeCost?.canReforge
+      ? '✨ 凡铁无词条可重铸'
+      : reforgeCost.useCore
+        ? `✨ 词条重铸 (1星核 + ${reforgeCost.goldCost}金 · +10%保底)`
+        : `✨ 词条重铸 (${reforgeCost.crystalCost}💎 + ${reforgeCost.goldCost}金)`;
+
+    const targetAffixesHtml =
+      forgeTarget && forgeTarget.affixes.length > 0
+        ? `<div class="forge-affix-list">
+            ${forgeTarget.affixes
+              .map(
+                (a) =>
+                  `<span class="forge-affix-pill">${esc(a.label)} +${a.isPercent ? `${Math.round(a.value * 100)}%` : a.value}</span>`,
+              )
+              .join('')}
+          </div>`
+        : `<div style="font-size:11px;color:var(--text-muted);margin-top:6px">无随机词条（精良及以上装备可重铸词条）</div>`;
 
     const invRows = save.inventory
       .map((item) => {
@@ -779,6 +1166,13 @@ export function mountHubScreen(
         const isSelected = forgeTarget?.uid === item.uid;
         const rMeta = RARITY_META[item.rarity];
         const souls = getSalvageSoulsValue(item);
+        const itemReforge = getReforgeCost(item, save);
+        const itemCanReforge =
+          itemReforge.canReforge &&
+          save.gold >= itemReforge.goldCost &&
+          (itemReforge.useCore
+            ? reforgeCores >= itemReforge.reforgeCoresCost
+            : save.abyssCrystals >= itemReforge.crystalCost);
         return `
           <div class="equip-item-card ${isSelected ? 'selected' : ''}" style="border-color:${isSelected ? '#ffd35c' : rMeta.color}">
             <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -786,9 +1180,10 @@ export function mountHubScreen(
               <span class="badge-pill" style="font-size:10px">${SLOT_LABEL[item.slot]} · ${rMeta.name}</span>
             </div>
             <div style="font-size:11px;color:var(--text-secondary)">ATK ${item.baseAtk} · HP ${item.baseHp} ${isEquipped ? '· [已穿戴]' : ''}</div>
-            <div style="display:flex;gap:6px;margin-top:4px;">
-              <button class="iron-btn" data-forge-select="${item.uid}" style="flex:1;font-size:11px;padding:4px 8px" type="button">放入强化炉</button>
-              <button class="iron-btn" data-salvage-uid="${item.uid}" ${isEquipped ? 'disabled' : ''} style="font-size:11px;padding:4px 8px;color:#8ce9ff" type="button">分解 (+${souls}魂)</button>
+            <div style="display:flex;gap:5px;margin-top:4px;flex-wrap:wrap;">
+              <button class="iron-btn" data-forge-select="${item.uid}" style="flex:1;font-size:11px;padding:4px 6px" type="button">放入强化炉</button>
+              ${itemReforge.canReforge ? `<button class="iron-btn reforge-btn" data-reforge-uid="${item.uid}" ${itemCanReforge ? '' : 'disabled'} style="font-size:11px;padding:4px 7px" type="button" title="${itemReforge.useCore ? `消耗 1 重铸星核 + ${itemReforge.goldCost} 金币` : `消耗 ${itemReforge.crystalCost} 结晶 + ${itemReforge.goldCost} 金币`}">✨重铸</button>` : ''}
+              <button class="iron-btn" data-salvage-uid="${item.uid}" ${isEquipped ? 'disabled' : ''} style="font-size:11px;padding:4px 6px;color:#8ce9ff" type="button">分解(+${souls}魂)</button>
             </div>
           </div>
         `;
@@ -807,11 +1202,14 @@ export function mountHubScreen(
             forgeTarget && preview
               ? `
             <div style="display:flex;flex-direction:column;gap:12px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                 <div style="font-size:18px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🔨 破晓铁匠强化炉</div>
-                <span class="badge-pill" style="border-color:${auraTier > 0 ? auraColor : '#4a415f'};color:${auraTier > 0 ? auraColor : '#b5adc4'}">
-                  ${auraTier === 12 ? '赤渊红芒 +12' : auraTier === 10 ? '璀璨金光 +10' : auraTier === 7 ? '苍穹蓝光 +7' : '未激活光效 (+7解锁)'}
-                </span>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                  <span class="res-chip" style="border-color:#c084fc;color:#ebd4ff" title="词条重铸星核：来自铁壁突袭里程碑、试炼塔、无尽双王与大师挑战">✨ 重铸星核: ${reforgeCores}</span>
+                  <span class="badge-pill" style="border-color:${auraTier > 0 ? auraColor : '#4a415f'};color:${auraTier > 0 ? auraColor : '#b5adc4'}">
+                    ${auraTier === 12 ? '赤渊红芒 +12' : auraTier === 10 ? '璀璨金光 +10' : auraTier === 7 ? '苍穹蓝光 +7' : '未激活光效 (+7解锁)'}
+                  </span>
+                </div>
               </div>
 
               ${outcomeBanner}
@@ -820,7 +1218,8 @@ export function mountHubScreen(
                 <div style="font-size:17px;font-weight:900;color:${RARITY_META[forgeTarget.rarity].color}">
                   +${forgeTarget.enhanceLevel} ${esc(forgeTarget.name)}
                 </div>
-                <div style="font-size:12px;color:var(--text-secondary);margin-top:4px">${esc(forgeTarget.desc)}</div>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:4px">${esc(forgeTarget.desc ?? '')}</div>
+                ${targetAffixesHtml}
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px;font-size:13px;">
                   <span>下一级：<strong>${preview.canForge ? `+${preview.nextLevel}` : '已满级 +12'}</strong></span>
                   <span>成功率：<strong style="color:${preview.guaranteedByPity ? '#52e088' : '#ffd24c'}">${Math.round(preview.successRate * 100)}%${preview.guaranteedByPity ? ' (保底必成!)' : ''}</strong></span>
@@ -837,23 +1236,28 @@ export function mountHubScreen(
                 <div class="pity-bar-track"><div class="pity-bar-fill" style="width:${pityPct}%"></div></div>
               </div>
 
-              <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:13px;">
-                <span class="res-chip">消耗金币: ${ICON_GOLD} ${preview.goldCost}</span>
-                <span class="res-chip">消耗结晶: ${ICON_CRYSTAL} ${preview.crystalCost}</span>
-                <span class="res-chip">消耗灵魂: ${ICON_SOUL} ${preview.soulCost}</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12.5px;">
+                <span class="res-chip">强化金币: ${ICON_GOLD} ${preview.goldCost}</span>
+                <span class="res-chip">强化结晶: ${ICON_CRYSTAL} ${preview.crystalCost}</span>
+                <span class="res-chip">强化灵魂: ${ICON_SOUL} ${preview.soulCost}</span>
               </div>
             </div>
 
-            <button class="bronze-btn primary" id="hub-forge-btn" data-forge-uid="${forgeTarget.uid}" ${canPay ? '' : 'disabled'} style="padding:13px;font-size:15px" type="button">
-              ${preview.canForge ? `🔨 锤炼强化至 +${preview.nextLevel}` : '已达至高 +12 强化巅峰'}
-            </button>
+            <div class="forge-action-row">
+              <button class="bronze-btn primary" id="hub-forge-btn" data-forge-uid="${forgeTarget.uid}" ${canPayForge ? '' : 'disabled'} style="flex:1;padding:12px 10px;font-size:14px" type="button">
+                ${preview.canForge ? `🔨 锤炼强化至 +${preview.nextLevel}` : '已达 +12 强化巅峰'}
+              </button>
+              <button class="bronze-btn violet reforge-btn" id="hub-reforge-btn" data-reforge-uid="${forgeTarget.uid}" ${canPayReforge ? '' : 'disabled'} style="flex:1;padding:12px 10px;font-size:12.5px" type="button">
+                ${esc(reforgeBtnLabel)}
+              </button>
+            </div>
           `
               : '<div>背包暂无可强化装备</div>'
           }
         </div>
 
         <div class="gothic-panel panel-scroll">
-          <div style="font-size:14px;font-weight:800;color:var(--gold);margin-bottom:10px;">选择装备强化或分解获取深渊之魂 (${save.inventory.length})</div>
+          <div style="font-size:14px;font-weight:800;color:var(--gold);margin-bottom:10px;">选择装备强化、词条重铸或分解 (${save.inventory.length})</div>
           <div class="inventory-grid">${invRows}</div>
         </div>
         </div>
@@ -861,6 +1265,7 @@ export function mountHubScreen(
     `;
   } else if (view.activeTab === 'armory') {
     const slots: EquipSlot[] = ['weapon', 'armor', 'accessory'];
+    const reforgeCores = save.reforgeCores ?? 0;
     const equippedHtml = slots
       .map((slot) => {
         const uid = save.equipped[slot];
@@ -869,7 +1274,9 @@ export function mountHubScreen(
           return `<div class="equip-item-card"><span style="color:var(--text-muted)">${SLOT_LABEL[slot]}：未穿戴</span></div>`;
         }
         const rMeta = RARITY_META[item.rarity];
-        const affixesText = item.affixes.map((a) => `${a.label} +${a.isPercent ? Math.round(a.value * 100) + '%' : a.value}`).join(' · ');
+        const affixesText = item.affixes
+          .map((a) => `${a.label} +${a.isPercent ? `${Math.round(a.value * 100)}%` : a.value}`)
+          .join(' · ');
         return `
           <div class="equip-item-card" style="border-color:${rMeta.color}">
             <div style="display:flex;justify-content:space-between;">
@@ -882,22 +1289,20 @@ export function mountHubScreen(
       })
       .join('');
 
-    const setIds: SetId[] = ['mazhan', 'youhun', 'tianyu'];
-    const setsHtml = setIds
-      .map((sid) => {
-        const count = eqBonuses.activeSets[sid];
-        const sDef = SET_BONUSES[sid];
-        return `
-          <div class="equip-item-card" style="border-color:${count >= 2 ? sDef.tagColor : '#3c344f'}">
-            <div style="display:flex;justify-content:space-between;font-weight:800;font-size:13px;color:${sDef.tagColor}">
-              <span>${esc(sDef.name)}</span><span>${count}/3 件</span>
-            </div>
-            <div style="font-size:11px;color:${count >= 2 ? '#8effb5' : 'var(--text-muted)'}">[2件] ${esc(sDef.twoPieceDesc)}</div>
-            <div style="font-size:11px;color:${count >= 3 ? '#ffd35c' : 'var(--text-muted)'}">[3件] ${esc(sDef.threePieceDesc)}</div>
+    const setsHtml = ALL_SET_IDS.map((sid) => {
+      const count = eqBonuses.activeSets[sid] ?? 0;
+      const sDef = SET_BONUSES[sid];
+      if (!sDef) return '';
+      return `
+        <div class="equip-item-card" style="border-color:${count >= 2 ? sDef.tagColor : '#3c344f'}">
+          <div style="display:flex;justify-content:space-between;font-weight:800;font-size:13px;color:${sDef.tagColor}">
+            <span>${esc(sDef.name)}</span><span>${count}/3 件</span>
           </div>
-        `;
-      })
-      .join('');
+          <div style="font-size:11px;color:${count >= 2 ? '#8effb5' : 'var(--text-muted)'}">[2件] ${esc(sDef.twoPieceDesc)}</div>
+          <div style="font-size:11px;color:${count >= 3 ? '#ffd35c' : 'var(--text-muted)'}">[3件] ${esc(sDef.threePieceDesc)}</div>
+        </div>
+      `;
+    }).join('');
 
     const invGrid = save.inventory
       .map((item) => {
@@ -905,8 +1310,15 @@ export function mountHubScreen(
         const usable = isItemUsableByClass(item, save.selectedClass);
         const restrictName = item.classRestriction ? CLASSES[item.classRestriction].name : '';
         const rMeta = RARITY_META[item.rarity];
+        const itemReforge = getReforgeCost(item, save);
+        const canReforge =
+          itemReforge.canReforge &&
+          save.gold >= itemReforge.goldCost &&
+          (itemReforge.useCore
+            ? reforgeCores >= itemReforge.reforgeCoresCost
+            : save.abyssCrystals >= itemReforge.crystalCost);
         const affixesText = item.affixes
-          .map((a) => `${a.label}+${a.isPercent ? Math.round(a.value * 100) + '%' : a.value}`)
+          .map((a) => `${a.label}+${a.isPercent ? `${Math.round(a.value * 100)}%` : a.value}`)
           .join(' / ');
         return `
           <div class="equip-item-card" style="border-color:${isEquipped ? '#ffd35c' : rMeta.color}">
@@ -916,12 +1328,13 @@ export function mountHubScreen(
             </div>
             <div style="font-size:11px;color:#cfc7de">ATK+${item.baseAtk} HP+${item.baseHp} ${item.setId ? `· ${SET_META[item.setId].name}` : ''}${restrictName ? ` · <span style="color:${usable ? '#8effb5' : '#ff8ea0'}">${esc(restrictName)}专用</span>` : ''}</div>
             <div style="font-size:11px;color:var(--text-secondary);min-height:16px">${affixesText || esc(item.desc)}</div>
-            <div style="display:flex;gap:6px;margin-top:4px;">
+            <div style="display:flex;gap:5px;margin-top:4px;flex-wrap:wrap;">
               <button class="bronze-btn ${isEquipped ? '' : 'primary'}" data-equip-uid="${item.uid}" ${isEquipped || !usable ? 'disabled' : ''} style="flex:1;padding:4px 8px;font-size:11px" type="button">
-                ${isEquipped ? (usable ? '已穿戴' : '已穿戴（当前职业无效）') : usable ? '穿戴' : '职业不符'}
+                ${isEquipped ? (usable ? '已穿戴' : '已穿戴（职业不符）') : usable ? '穿戴' : '职业不符'}
               </button>
-              <button class="iron-btn" data-salvage-uid="${item.uid}" ${isEquipped ? 'disabled' : ''} style="padding:4px 8px;font-size:11px;color:#8ce9ff" type="button">
-                分解 (+${getSalvageSoulsValue(item)}魂)
+              ${itemReforge.canReforge ? `<button class="iron-btn reforge-btn" data-reforge-uid="${item.uid}" ${canReforge ? '' : 'disabled'} style="padding:4px 7px;font-size:11px" type="button">✨重铸</button>` : ''}
+              <button class="iron-btn" data-salvage-uid="${item.uid}" ${isEquipped ? 'disabled' : ''} style="padding:4px 7px;font-size:11px;color:#8ce9ff" type="button">
+                分解(+${getSalvageSoulsValue(item)}魂)
               </button>
             </div>
           </div>
@@ -937,9 +1350,12 @@ export function mountHubScreen(
         ])}
         <div class="split-panel">
         <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:10px;">
-          <div style="font-size:15px;font-weight:900;color:#ffe6aa">当前穿戴装备</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-size:15px;font-weight:900;color:#ffe6aa">当前穿戴装备</div>
+            <span class="res-chip" style="border-color:#c084fc;color:#ebd4ff">✨ 星核 ${reforgeCores}</span>
+          </div>
           ${equippedHtml}
-          <div style="font-size:14px;font-weight:900;color:#ffe6aa;margin-top:6px">史诗套装共鸣 (2/3 件激活)</div>
+          <div style="font-size:14px;font-weight:900;color:#ffe6aa;margin-top:6px">七大史诗套装共鸣 (2/3 件激活)</div>
           ${setsHtml}
         </div>
         <div class="gothic-panel panel-scroll">
@@ -1026,14 +1442,7 @@ export function mountHubScreen(
   } else if (view.activeTab === 'covenant') {
     bodyHtml = `
       <div class="hub-group-wrap">
-        ${renderSubNav(
-          [
-            { id: 'codex', label: t('hub.sub.codex') },
-            { id: 'achievements', label: `${t('hub.sub.achievements')}${claimableCount > 0 ? ` (${claimableCount})` : ''}` },
-            { id: 'covenant', label: `${t('hub.sub.covenant')}${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
-          ],
-          true,
-        )}
+        ${renderChronicleSubNav(true)}
         ${renderCovenantTab(save, view.isWeeklySelected, view.weeklyEntries)}
       </div>
     `;
@@ -1050,12 +1459,56 @@ export function mountHubScreen(
   } else if (view.activeTab === 'codex') {
     bodyHtml = `
       <div class="hub-group-wrap">
-        ${renderSubNav([
-          { id: 'codex', label: t('hub.sub.codex') },
-          { id: 'achievements', label: `${t('hub.sub.achievements')}${claimableCount > 0 ? ` (${claimableCount})` : ''}` },
-          { id: 'covenant', label: `${t('hub.sub.covenant')}${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
-        ])}
+        ${renderChronicleSubNav()}
         ${renderCodexTab(save, view.codexCategory)}
+      </div>
+    `;
+  } else if (view.activeTab === 'leaderboard') {
+    const profileName = save.onlineProfileName?.trim() || '破晓旅人';
+    const boardTabsHtml = ONLINE_BOARD_IDS.map((bid) => {
+      const lbl = ONLINE_BOARD_LABELS[bid];
+      return `<button class="lb-board-tab ${selectedLeaderboardBoard === bid ? 'active' : ''}" data-lb-board="${bid}" type="button">${esc(isEn ? lbl.en : lbl.zh)}</button>`;
+    }).join('');
+
+    bodyHtml = `
+      <div class="hub-group-wrap">
+        ${renderChronicleSubNav(true)}
+        <div class="split-panel leaderboard-panel">
+          <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="font-size:16px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🏆 全服赛季排行榜</div>
+              <span class="badge-pill" id="hub-lb-mode-badge" style="font-size:10px;border-color:#5ec8ff;color:#bfe9ff">赛季榜单</span>
+            </div>
+            <div class="lb-profile-bar">
+              <label for="hub-profile-name-input" style="font-size:11.5px;color:#d6cee3;white-space:nowrap">上榜昵称</label>
+              <input class="code-input" id="hub-profile-name-input" maxlength="16" value="${esc(profileName)}" placeholder="输入 1~16 字昵称" style="flex:1;min-width:120px;padding:5px 8px;font-size:12px" />
+              <button class="bronze-btn primary" id="hub-profile-name-save" type="button" style="padding:5px 12px;font-size:11.5px">保存昵称</button>
+            </div>
+            <div class="lb-board-tabs" id="hub-lb-board-tabs">${boardTabsHtml}</div>
+            <div class="lb-table" id="hub-lb-rows">
+              <div style="font-size:12px;color:var(--text-secondary);padding:12px;text-align:center">正在加载赛季排行榜…</div>
+            </div>
+          </div>
+
+          <div class="gothic-panel panel-scroll cloud-sync-box" style="display:flex;flex-direction:column;gap:12px;">
+            <div style="font-size:16px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">☁️ 云存档同步 & 跨设备迁移</div>
+            <div style="font-size:12px;color:var(--text-secondary);line-height:1.5">
+              生成带 FNV-1a 防篡改校验的 <code>ACCLOUD3</code> 云端存档码，可在桌面端、网页端与移动端之间无损同步全部角色、99 关铁壁突袭进度、50 层试炼塔记录与外观收藏。
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="bronze-btn primary" id="hub-cloud-export-btn" type="button" style="flex:1;padding:8px 12px;font-size:12.5px">☁️ 生成并复制云存档码</button>
+            </div>
+            <textarea class="cloud-code-area" id="hub-cloud-code-out" readonly rows="3" placeholder="点击上方按钮生成您的云存档快照码…"></textarea>
+            <div style="font-size:11.5px;color:#9ef7c2;min-height:16px" id="hub-cloud-export-msg"></div>
+
+            <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+              <div style="font-size:13px;font-weight:800;color:#ffe6aa">📥 导入云存档码恢复进度</div>
+              <textarea class="cloud-code-area" id="hub-cloud-code-in" rows="3" placeholder="粘贴以 ACCLOUD3: 开头的云存档同步码…"></textarea>
+              <button class="bronze-btn violet" id="hub-cloud-import-btn" type="button" style="padding:8px 12px;font-size:12.5px">导入并覆盖当前存档</button>
+              <div style="font-size:11.5px;color:#ffd88a;min-height:16px" id="hub-cloud-import-msg"></div>
+            </div>
+          </div>
+        </div>
       </div>
     `;
   } else if (view.activeTab === 'battlepass') {
@@ -1098,11 +1551,7 @@ export function mountHubScreen(
 
     bodyHtml = `
       <div class="hub-group-wrap">
-        ${renderSubNav([
-          { id: 'codex', label: t('hub.sub.codex') },
-          { id: 'achievements', label: `${t('hub.sub.achievements')}${claimableCount > 0 ? ` (${claimableCount})` : ''}` },
-          { id: 'covenant', label: `${t('hub.sub.covenant')}${save.covenant.selected.length ? ` 🔥${computeCovenantEffect(save.covenant.selected).heat}` : ''}` },
-        ])}
+        ${renderChronicleSubNav()}
         <div class="gothic-panel panel-scroll" style="flex:1;display:flex;flex-direction:column;gap:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <div style="font-size:16px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🏆 冒险成就图鉴（${save.unlockedAchievements.length}/${achList.length}）</div>
@@ -1137,7 +1586,7 @@ export function mountHubScreen(
     </div>
   `;
 
-  // Wire events
+  // Wire primary navigation & header
   container.querySelectorAll<HTMLButtonElement>('[data-hub-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.dataset.hubTab as HubTabId;
@@ -1155,6 +1604,7 @@ export function mountHubScreen(
   wireAbyssTabs(container, handlers.abyss);
   container.querySelector('#hub-covenant-link')?.addEventListener('click', () => handlers.onSelectTab('covenant'));
 
+  // Hero Roster selection & filters
   container.querySelectorAll<HTMLElement>('[data-class-id]').forEach((el) => {
     el.addEventListener('click', () => {
       const cid = el.dataset.classId as ClassId;
@@ -1162,7 +1612,6 @@ export function mountHubScreen(
     });
   });
 
-  // Roster filter pills (All 10 / Melee / Ranged)
   const filterBtns = container.querySelectorAll<HTMLButtonElement>('[data-roster-filter]');
   const rosterTiles = container.querySelectorAll<HTMLElement>('#hero-roster-grid [data-class-id]');
   filterBtns.forEach((btn) => {
@@ -1177,32 +1626,202 @@ export function mountHubScreen(
     });
   });
 
-  // Contra Assault 5-stage selector + launch CTA
-  const contraStageBtns = container.querySelectorAll<HTMLButtonElement>('[data-contra-stage]');
-  const contraLaunchBtn = container.querySelector<HTMLButtonElement>('#hub-contra-start-btn');
-  const contraDescEl = container.querySelector<HTMLElement>('#hub-contra-desc');
-  contraStageBtns.forEach((btn) => {
+  // Iron Assault 99-stage selector (Sub-Modes + 10 Sectors + 10-Stage Grid + Launch)
+  const assaultUnlocked = Math.max(
+    1,
+    Math.min(CONTRA_STAGE_COUNT, save.records.contraUnlockedStage ?? 1),
+  );
+  const assaultBestScores = save.records.contraBestScores ?? {};
+  const assaultStageGrid = container.querySelector<HTMLElement>('#hub-contra-stage-grid');
+  const assaultLaunchBtn = container.querySelector<HTMLButtonElement>('#hub-contra-start-btn');
+  const assaultDescEl = container.querySelector<HTMLElement>('#hub-contra-desc');
+
+  const updateAssaultLaunchCopy = () => {
+    const st = getContraStage(selectedAssaultStage);
+    const smDef = getContraSubModeDef(selectedAssaultSubMode);
+    const stName =
+      st.stageIndex <= 5 && isEn ? t(`contra.stage.${st.stageIndex}`) : st.shortName;
+    if (assaultDescEl) {
+      assaultDescEl.textContent = `${st.name} · ${st.boss.name} · ${smDef.desc}`;
+    }
+    if (assaultLaunchBtn) {
+      assaultLaunchBtn.dataset.contraLaunch = String(st.stageIndex);
+      assaultLaunchBtn.textContent = isEn
+        ? `🚀 Deploy S${st.stageIndex} · ${stName}`
+        : `🚀 出击第 ${st.stageIndex} 关 · ${stName}（${smDef.shortBadge}）`;
+    }
+  };
+
+  const bindAssaultStageButtons = () => {
+    const btns = container.querySelectorAll<HTMLButtonElement>('[data-contra-stage]');
+    btns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.contraStage ?? 1);
+        if (!Number.isFinite(idx) || idx < 1 || btn.disabled) return;
+        selectedAssaultStage = idx;
+        btns.forEach((b) => b.classList.toggle('is-selected', b === btn));
+        updateAssaultLaunchCopy();
+      });
+    });
+  };
+  bindAssaultStageButtons();
+
+  const subModeBtns = container.querySelectorAll<HTMLButtonElement>('[data-assault-submode]');
+  subModeBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const idx = Number(btn.dataset.contraStage ?? 1);
-      if (!Number.isFinite(idx) || idx < 1 || btn.disabled) return;
-      selectedContraStage = idx;
-      contraStageBtns.forEach((b) => b.classList.toggle('is-selected', b === btn));
-      const stName = btn.dataset.contraName ?? `第 ${idx} 关`;
-      const stSub = btn.dataset.contraSub ?? '';
-      if (contraDescEl && stSub) contraDescEl.textContent = stSub;
-      if (contraLaunchBtn) {
-        contraLaunchBtn.dataset.contraLaunch = String(idx);
-        contraLaunchBtn.textContent = isEn
-          ? `🚀 Deploy Stage ${idx} · ${stName}`
-          : `🚀 出击第 ${idx} 关 · ${stName}`;
+      const sm = btn.dataset.assaultSubmode as ContraSubMode;
+      if (!sm || !CONTRA_SUB_MODES[sm]) return;
+      selectedAssaultSubMode = sm;
+      subModeBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      updateAssaultLaunchCopy();
+    });
+  });
+
+  const sectorBtns = container.querySelectorAll<HTMLButtonElement>('[data-assault-sector]');
+  sectorBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sec = Number(btn.dataset.assaultSector ?? 1);
+      if (!Number.isFinite(sec) || sec < 1 || sec > CONTRA_SECTORS.length) return;
+      selectedAssaultSector = sec;
+      sectorBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      if (assaultStageGrid) {
+        assaultStageGrid.innerHTML = renderAssaultStageButtons(
+          selectedAssaultSector,
+          assaultUnlocked,
+          assaultBestScores,
+          selectedAssaultStage,
+          isEn,
+        );
+        bindAssaultStageButtons();
       }
     });
   });
-  contraLaunchBtn?.addEventListener('click', () => {
-    const idx = Number(contraLaunchBtn.dataset.contraLaunch ?? selectedContraStage);
-    handlers.onStartContraStage?.(Number.isFinite(idx) && idx >= 1 ? idx : 1);
+
+  assaultLaunchBtn?.addEventListener('click', () => {
+    const idx = Number(assaultLaunchBtn.dataset.contraLaunch ?? selectedAssaultStage);
+    handlers.onStartContraStage?.(
+      Number.isFinite(idx) && idx >= 1 ? idx : 1,
+      selectedAssaultSubMode,
+    );
   });
 
+  // Challenge Difficulty toggle & Launch
+  const chalDiffBtns = container.querySelectorAll<HTMLButtonElement>('[data-challenge-diff]');
+  chalDiffBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const diff = btn.dataset.challengeDiff as ChallengeDifficulty;
+      if (diff !== 'standard' && diff !== 'master') return;
+      if (selectedChallengeDiff === diff) return;
+      selectedChallengeDiff = diff;
+      mountHubScreen(container, view, handlers);
+    });
+  });
+
+  container.querySelectorAll<HTMLElement>('[data-challenge]').forEach((el) => {
+    el.addEventListener('click', () =>
+      handlers.onStartChallenge(el.dataset.challenge as ChallengeKind, selectedChallengeDiff),
+    );
+  });
+
+  // Hero Trial Tower floor select & launch
+  const trialFloorBtns = container.querySelectorAll<HTMLButtonElement>('[data-trial-floor]');
+  const trialStartBtn = container.querySelector<HTMLButtonElement>('#hub-trial-start-btn');
+  const trialTitleEl = container.querySelector<HTMLElement>('#hub-trial-title');
+  const trialObjEl = container.querySelector<HTMLElement>('#hub-trial-obj');
+  const trialRewardEl = container.querySelector<HTMLElement>('#hub-trial-reward');
+  trialFloorBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const fl = Number(btn.dataset.trialFloor ?? 1);
+      if (!Number.isFinite(fl) || fl < 1 || btn.disabled) return;
+      selectedTrialFloorByClass[save.selectedClass] = fl;
+      trialFloorBtns.forEach((b) => b.classList.toggle('is-selected', b === btn));
+      const spec = getHeroTrialFloorsForClass(save.selectedClass)[fl - 1];
+      if (trialTitleEl && spec) trialTitleEl.textContent = spec.title;
+      if (trialObjEl && spec) trialObjEl.textContent = spec.objectiveDesc;
+      if (trialRewardEl && btn.dataset.trialReward) {
+        trialRewardEl.textContent = `首通：${btn.dataset.trialReward}`;
+      }
+      if (trialStartBtn && spec) {
+        trialStartBtn.dataset.trialLaunch = String(fl);
+        trialStartBtn.textContent = `🗼 挑战第 ${fl} 层 · ${spec.subtitle}`;
+      }
+    });
+  });
+  trialStartBtn?.addEventListener('click', () => {
+    const fl = Number(
+      trialStartBtn.dataset.trialLaunch ?? selectedTrialFloorByClass[save.selectedClass] ?? 1,
+    );
+    handlers.onStartHeroTrial?.(
+      save.selectedClass,
+      Number.isFinite(fl) && fl >= 1 ? fl : 1,
+    );
+  });
+
+  // 2P Co-op controls
+  const emitCoop = (patch: Partial<CoopModeConfig>) => {
+    const next: CoopModeConfig = {
+      ...resolveDefaultCoopConfig(save),
+      ...patch,
+    };
+    handlers.onUpdateCoopConfig?.(next);
+  };
+  container.querySelector('#hub-coop-toggle')?.addEventListener('click', () => {
+    const cur = resolveDefaultCoopConfig(save);
+    emitCoop({ enabled: !cur.enabled });
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-coop-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.coopMode;
+      if (m === 'ai_buddy' || m === 'local_2p') {
+        emitCoop({ enabled: true, controlMode: m });
+      }
+    });
+  });
+  container.querySelector<HTMLSelectElement>('#hub-coop-partner')?.addEventListener('change', (e) => {
+    const cid = (e.currentTarget as HTMLSelectElement).value as ClassId;
+    if (CLASSES[cid]) emitCoop({ enabled: true, partnerClassId: cid });
+  });
+  container.querySelector('#hub-coop-host-btn')?.addEventListener('click', () => {
+    const cur = resolveDefaultCoopConfig(save);
+    const snap = coopNetwork.hostRoom({
+      hostClassId: save.selectedClass,
+      partnerClassId: cur.partnerClassId,
+      controlMode: cur.controlMode,
+    });
+    const codeInput = container.querySelector<HTMLInputElement>('#hub-coop-code-input');
+    const statusEl = container.querySelector<HTMLElement>('#hub-coop-status');
+    if (codeInput && snap.roomCode) codeInput.value = snap.roomCode;
+    if (statusEl && snap.lastMessage) statusEl.textContent = snap.lastMessage;
+    emitCoop({ enabled: true, roomCode: snap.roomCode });
+  });
+  container.querySelector('#hub-coop-join-btn')?.addEventListener('click', () => {
+    const cur = resolveDefaultCoopConfig(save);
+    const codeInput = container.querySelector<HTMLInputElement>('#hub-coop-code-input');
+    const statusEl = container.querySelector<HTMLElement>('#hub-coop-status');
+    const raw = normalizeCoopRoomCode(codeInput?.value ?? '');
+    const res = coopNetwork.joinRoom(raw, {
+      partnerClassId: cur.partnerClassId,
+      controlMode: cur.controlMode,
+    });
+    if (statusEl) {
+      statusEl.textContent = res.ok ? res.snapshot.lastMessage : (res.error ?? '房间码无效');
+    }
+    if (res.ok) {
+      emitCoop({ enabled: true, roomCode: res.snapshot.roomCode });
+    }
+  });
+  container.querySelector('#hub-coop-copy-btn')?.addEventListener('click', () => {
+    const codeInput = container.querySelector<HTMLInputElement>('#hub-coop-code-input');
+    const statusEl = container.querySelector<HTMLElement>('#hub-coop-status');
+    const val = codeInput?.value?.trim();
+    if (!val) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(val).catch(() => {});
+    }
+    if (statusEl) statusEl.textContent = `已复制 6 位房间码：${val}`;
+  });
+
+  // Difficulty, Daily, Start Run
   container.querySelectorAll<HTMLButtonElement>('[data-diff-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const did = btn.dataset.diffId as DifficultyId;
@@ -1212,10 +1831,8 @@ export function mountHubScreen(
 
   container.querySelector('#hub-daily-toggle')?.addEventListener('click', handlers.onToggleDaily);
   container.querySelector('#hub-start-run-btn')?.addEventListener('click', handlers.onStartRun);
-  container.querySelectorAll<HTMLElement>('[data-challenge]').forEach((el) => {
-    el.addEventListener('click', () => handlers.onStartChallenge(el.dataset.challenge as ChallengeKind));
-  });
 
+  // Skill preview pills
   const skillPills = container.querySelectorAll<HTMLButtonElement>('[data-preview-skill]');
   const titleEl = container.querySelector<HTMLElement>('#hok-skill-title');
   const metaEl = container.querySelector<HTMLElement>('#hok-skill-meta');
@@ -1239,6 +1856,7 @@ export function mountHubScreen(
     });
   });
 
+  // Forge, Affix Reforge, Equip, Salvage
   container.querySelectorAll<HTMLButtonElement>('[data-forge-select]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const uid = btn.dataset.forgeSelect;
@@ -1249,6 +1867,13 @@ export function mountHubScreen(
   container.querySelector('#hub-forge-btn')?.addEventListener('click', (e) => {
     const uid = (e.currentTarget as HTMLButtonElement).dataset.forgeUid;
     if (uid) handlers.onAttemptForge(uid);
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-reforge-uid]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const uid = btn.dataset.reforgeUid;
+      if (uid) handlers.onReforgeItem?.(uid);
+    });
   });
 
   container.querySelectorAll<HTMLButtonElement>('[data-equip-uid]').forEach((btn) => {
@@ -1265,6 +1890,7 @@ export function mountHubScreen(
     });
   });
 
+  // Talents
   container.querySelectorAll<HTMLButtonElement>('[data-talent-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.talentId;
@@ -1277,6 +1903,7 @@ export function mountHubScreen(
     if (id) handlers.onUpgradeTalent(id);
   });
 
+  // Achievements & Bounties
   container.querySelectorAll<HTMLButtonElement>('[data-ach-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.achId;
@@ -1292,6 +1919,93 @@ export function mountHubScreen(
         const id = btn.dataset.claimBounty;
         if (id) onClaim(id);
       });
+    });
+  }
+
+  // Online Leaderboard & Cloud Save wiring
+  if (view.activeTab === 'leaderboard') {
+    const rowsEl = container.querySelector<HTMLElement>('#hub-lb-rows');
+    const modeBadgeEl = container.querySelector<HTMLElement>('#hub-lb-mode-badge');
+    const loadBoard = (board: OnlineBoardId) => {
+      const mySeq = ++leaderboardLoadSeq;
+      if (rowsEl) {
+        rowsEl.innerHTML =
+          '<div style="font-size:12px;color:var(--text-secondary);padding:12px;text-align:center">正在读取榜单数据…</div>';
+      }
+      void getLeaderboard(board, 15).then((res) => {
+        if (mySeq !== leaderboardLoadSeq || !rowsEl) return;
+        if (modeBadgeEl) {
+          modeBadgeEl.textContent =
+            res.mode === 'live' ? '🌐 全服实时榜' : '🏆 赛季本地混合榜';
+        }
+        rowsEl.innerHTML = res.entries
+          .map((entry, i) => {
+            const rank = entry.rank ?? i + 1;
+            const rankBadge =
+              rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : `#${rank}`;
+            const clsName = CLASSES[entry.classId]?.name ?? entry.classId;
+            return `
+              <div class="lb-row ${entry.isSelf ? 'is-self' : ''}">
+                <span class="lb-rank">${rankBadge}</span>
+                <span class="lb-name">${esc(entry.playerName)}${entry.isSelf ? ' <em class="lb-self-tag">你</em>' : ''}</span>
+                <span class="lb-class">${esc(clsName)}</span>
+                <span class="lb-detail">${esc(entry.detail ?? entry.date)}</span>
+                <span class="lb-metric">${esc(entry.metricLabel)}</span>
+              </div>
+            `;
+          })
+          .join('');
+      });
+    };
+    loadBoard(selectedLeaderboardBoard);
+
+    const lbTabs = container.querySelectorAll<HTMLButtonElement>('[data-lb-board]');
+    lbTabs.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bid = btn.dataset.lbBoard as OnlineBoardId;
+        if (!bid) return;
+        selectedLeaderboardBoard = bid;
+        lbTabs.forEach((b) => b.classList.toggle('active', b === btn));
+        loadBoard(bid);
+      });
+    });
+
+    const nameInput = container.querySelector<HTMLInputElement>('#hub-profile-name-input');
+    const saveName = () => {
+      const raw = nameInput?.value.trim();
+      if (raw) handlers.onUpdateProfileName?.(raw);
+    };
+    container.querySelector('#hub-profile-name-save')?.addEventListener('click', saveName);
+    nameInput?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') saveName();
+    });
+
+    const exportOut = container.querySelector<HTMLTextAreaElement>('#hub-cloud-code-out');
+    const exportMsg = container.querySelector<HTMLElement>('#hub-cloud-export-msg');
+    container.querySelector('#hub-cloud-export-btn')?.addEventListener('click', () => {
+      const code = encodeCloudSaveSnapshot(save);
+      if (exportOut) exportOut.value = code;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(code).catch(() => {});
+      }
+      if (exportMsg) exportMsg.textContent = '已生成校验云快照并复制到剪贴板！';
+      void syncCloudSave(save).then((res) => {
+        if (exportMsg) exportMsg.textContent = res.message;
+      });
+    });
+
+    const importIn = container.querySelector<HTMLTextAreaElement>('#hub-cloud-code-in');
+    const importMsg = container.querySelector<HTMLElement>('#hub-cloud-import-msg');
+    importIn?.addEventListener('keydown', (e) => e.stopPropagation());
+    container.querySelector('#hub-cloud-import-btn')?.addEventListener('click', () => {
+      const code = importIn?.value.trim() ?? '';
+      if (!code) {
+        if (importMsg) importMsg.textContent = '请先粘贴 ACCLOUD3: 开头的云存档同步码';
+        return;
+      }
+      if (importMsg) importMsg.textContent = '正在校验并导入云存档…';
+      handlers.onImportCloudSave?.(code);
     });
   }
 }

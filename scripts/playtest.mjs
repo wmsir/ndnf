@@ -1,4 +1,5 @@
-// Balance report: a scripted bot plays all 10 classes across all 5 Acts + Challenges + Contra Stages 1-5
+// Balance report: a scripted bot plays all 10 classes across all 5 Acts + Challenges + Iron Assault milestones
+// (Stages 1/5/10/25/50/99) + 50F Hero Trial floors + Endless milestone twin-bosses + 2P Co-op AI buddy,
 // and prints clear rate, clear time, and HP left.
 //   npm run playtest            (normal difficulty)
 //   npm run playtest -- king    (another difficulty)
@@ -124,31 +125,33 @@ for (const kind of ['time_trial', 'boss_rush']) {
 }
 
 // ---------------------------------------------------------------------------
-// Contra Assault Stage 1-5 bot verification (5400px scrolling stages)
+// Iron Assault bot verification (5400px scrolling stages): campaign opener, milestones & Stage 99 finale
 // ---------------------------------------------------------------------------
-const CONTRA_SEEDS = [101, 202];
-const CONTRA_HEROES = ['gunner', 'blademaster', 'paladin', 'mecha', 'archer'];
-console.log(`\n魂斗罗横版闯关 Stage 1–5（难度 ${difficultyId} · 每格 ${CONTRA_SEEDS.length} 局）· 通关 / 用时 / 剩命 / 得分`);
-console.log(['关卡'.padEnd(14), ...CONTRA_HEROES.map((c) => c.padEnd(20))].join(''));
-for (let stageIdx = 1; stageIdx <= 5; stageIdx++) {
+const ASSAULT_SEEDS = [101, 202];
+const ASSAULT_HEROES = ['gunner', 'blademaster', 'paladin', 'mecha', 'archer'];
+const ASSAULT_STAGES = [1, 2, 3, 4, 5, 10, 25, 50, 99];
+console.log(`\n铁壁突袭 Stage ${ASSAULT_STAGES.join('/')}（难度 ${difficultyId} · 每格 ${ASSAULT_SEEDS.length} 局）· 通关 / 用时 / 剩命 / 得分`);
+console.log(['关卡'.padEnd(14), ...ASSAULT_HEROES.map((c) => c.padEnd(20))].join(''));
+for (const stageIdx of ASSAULT_STAGES) {
   const cells = [];
-  for (const classId of CONTRA_HEROES) {
+  const loadoutAct = Math.min(5, Math.max(1, Math.ceil(stageIdx / 20)));
+  for (const classId of ASSAULT_HEROES) {
     let clears = 0;
     let secs = 0;
     let lives = 0;
     let score = 0;
-    for (const seed of CONTRA_SEEDS) {
+    for (const seed of ASSAULT_SEEDS) {
       const r = playRoom({
         classId,
         difficultyId,
         roomMode: 'contra_assault',
-        act: stageIdx,
+        act: Math.min(5, stageIdx),
         layer: 0,
         contraStageIndex: stageIdx,
         seed,
-        ...makeLoadout(classId, stageIdx),
+        ...makeLoadout(classId, loadoutAct),
       });
-      if (r.nonFinite) throw new Error(`${classId} contra stage ${stageIdx}: non-finite ${r.nonFinite}`);
+      if (r.nonFinite) throw new Error(`${classId} assault stage ${stageIdx}: non-finite ${r.nonFinite}`);
       if (r.cleared) {
         clears += 1;
         secs += r.seconds;
@@ -159,7 +162,66 @@ for (let stageIdx = 1; stageIdx <= 5; stageIdx++) {
     const avgS = clears ? (secs / clears).toFixed(0) : '-';
     const avgL = clears ? (lives / clears).toFixed(1) : '-';
     const avgSc = clears ? Math.round(score / clears) : 0;
-    cells.push(`${clears}/${CONTRA_SEEDS.length} ${avgS}s L${avgL} ${avgSc}`.padEnd(20));
+    cells.push(`${clears}/${ASSAULT_SEEDS.length} ${avgS}s L${avgL} ${avgSc}`.padEnd(20));
   }
-  console.log([`contra ${stageIdx}`.padEnd(14), ...cells].join(''));
+  console.log([`assault ${stageIdx}`.padEnd(14), ...cells].join(''));
+}
+
+// ---------------------------------------------------------------------------
+// Hero Trial Tower (Floor 1 / 3 / 5) for all 10 heroes, 2P Co-op AI buddy & Endless milestone twin-bosses
+// ---------------------------------------------------------------------------
+const { getHeroTrialSpec } = await import('../src/systems/hero-trials.ts');
+const { rollEndlessMutators } = await import('../src/systems/endless.ts');
+console.log(`\n英雄试炼塔 Floor 1/3/5（全 10 职业 · 难度 ${difficultyId} · 每格 ${SEEDS.slice(0, 2).length} 局）· 通关率 / 用时`);
+for (const floor of [1, 3, 5]) {
+  const cells = [];
+  for (const classId of CLASSES) {
+    const spec = getHeroTrialSpec(classId, floor);
+    let clears = 0;
+    let secs = 0;
+    for (const seed of SEEDS.slice(0, 2)) {
+      const r = playRoom({
+        classId,
+        difficultyId,
+        roomMode: 'hero_trial',
+        act: spec.act,
+        layer: floor,
+        seed: spec.seed + seed,
+        heroTrialSpec: spec,
+        ...makeLoadout(classId, spec.act),
+      });
+      if (r.nonFinite) throw new Error(`${classId} hero trial F${floor}: non-finite ${r.nonFinite}`);
+      if (r.cleared) {
+        clears += 1;
+        secs += r.seconds;
+      }
+    }
+    cells.push(`${clears}/2 ${clears ? (secs / clears).toFixed(0) : '-'}s`.padEnd(COL_W));
+  }
+  console.log([`trial F${floor}`.padEnd(14), ...cells].join(''));
+}
+
+console.log(`\n无尽深渊 Depth 4（词缀）/ 5（双王里程碑）/ 2P 合作 AI 搭档（Act 3 战斗房）· 通关率 / 用时`);
+const SPECIAL_ROWS = [
+  ['endless d4+mut', () => ({ roomMode: 'endless_abyss', act: 5, layer: 0, endlessDepth: 4, endlessMutators: rollEndlessMutators(7, 4) })],
+  ['endless d5 twin', () => ({ roomMode: 'endless_abyss', act: 5, layer: 0, endlessDepth: 5, endlessMutators: rollEndlessMutators(7, 5) })],
+  ['coop ai act3', () => ({ roomMode: 'combat', act: 3, layer: 2, coopConfig: { enabled: true, partnerClassId: 'mecha', controlMode: 'ai_buddy' } })],
+];
+for (const [label, build] of SPECIAL_ROWS) {
+  const cells = [];
+  for (const classId of CLASSES) {
+    let clears = 0;
+    let secs = 0;
+    for (const seed of SEEDS.slice(0, 2)) {
+      const cfg = build();
+      const r = playRoom({ classId, difficultyId, seed, ...cfg, ...makeLoadout(classId, cfg.act) });
+      if (r.nonFinite) throw new Error(`${classId} ${label}: non-finite ${r.nonFinite}`);
+      if (r.cleared) {
+        clears += 1;
+        secs += r.seconds;
+      }
+    }
+    cells.push(`${clears}/2 ${clears ? (secs / clears).toFixed(0) : '-'}s`.padEnd(COL_W));
+  }
+  console.log([label.padEnd(14), ...cells].join(''));
 }

@@ -5,6 +5,7 @@ import {
 import { VAMPIRIC_HEAL_PCT, absorbWithShield } from '../systems/elite-affixes.ts';
 import { CLASSES, MOVES } from '../data/classes.ts';
 import { ENEMY_MOVES, getEnemyDef } from '../data/enemies.ts';
+import { aggregateRelicEffects } from '../data/relics.ts';
 import type {
   Actor,
   BoonCombatMods,
@@ -26,6 +27,10 @@ export interface CombatContext {
   assistMode?: boolean;
   /** Additional live crit rate granted by active Combo Fever rank (A/S/SS/SSS). */
   feverCritBonus?: number;
+  /** Optional v3.0 owned relic IDs for curse defense/damage-taken & shred modifiers. */
+  relicIds?: string[];
+  /** Optional v3.0 Iron Assault boss armor-broken exposed-core flag (+30% burst). */
+  bossArmorExposed?: boolean;
   voidRifts: VoidRiftZone[];
   projectiles: ProjectileEntity[];
   rng: () => number;
@@ -440,6 +445,10 @@ export function resolveAttackHit(
 ): HitResult {
   const mods = ctx.mods;
   const isPlayerAttack = attacker.isPlayer;
+  const relicFx =
+    ctx.relicIds && ctx.relicIds.length > 0
+      ? aggregateRelicEffects(ctx.relicIds)
+      : null;
 
   const isCounter =
     defender.state === 'attack' || defender.state === 'skill';
@@ -593,9 +602,20 @@ export function resolveAttackHit(
       forcedAspectCrit = true;
     }
   }
+  const isBossArmorBroken = Boolean(
+    isPlayerAttack &&
+      !defender.isPlayer &&
+      defender.isBoss &&
+      ((defender.staggerBreakTimer ?? 0) > 0 || ctx.bossArmorExposed),
+  );
   const effectiveCritRate = isPlayerAttack
     ? clamp(
-        attacker.critRate + mods.critRateBonus + (ctx.feverCritBonus ?? 0) + killHasteCrit + classCritBonus,
+        attacker.critRate +
+          mods.critRateBonus +
+          (ctx.feverCritBonus ?? 0) +
+          killHasteCrit +
+          classCritBonus +
+          (isBossArmorBroken ? 0.15 : 0),
         0,
         0.95,
       )
@@ -604,10 +624,10 @@ export function resolveAttackHit(
   const aspectCritDmg =
     isPlayerAttack && ctx.aspectId === 'asn_lethal_backstab' ? 0.3 : 0;
   const effectiveCritDmg = isPlayerAttack
-    ? attacker.critDmg + mods.critDmgBonus + aspectCritDmg
+    ? attacker.critDmg + mods.critDmgBonus + aspectCritDmg + (isBossArmorBroken ? 0.3 : 0)
     : attacker.critDmg;
 
-  // Armor mitigation & pierce
+  // Armor mitigation & pierce (includes optional Relic defense curse on player)
   let pierce = isPlayerAttack ? mods.armorPiercePct : 0;
   if (isPlayerAttack && mods.duoBloodVoid && (isBackAttack || isCounter)) {
     pierce = clamp(pierce + 0.35, 0, 1);
@@ -626,7 +646,9 @@ export function resolveAttackHit(
       pierce = clamp(pierce + 0.35, 0, 1);
     }
   }
-  const effectiveDef = Math.max(0, defender.def * (1 - clamp(pierce, 0, 1)));
+  const baseDefenderDef =
+    defender.isPlayer && relicFx ? defender.def * relicFx.defMult : defender.def;
+  const effectiveDef = Math.max(0, baseDefenderDef * (1 - clamp(pierce, 0, 1)));
   const defMitigation = 100 / (100 + effectiveDef * 2.2);
 
   let rawDmg = baseAtk * dmgMult * juggleScale * defMitigation;
@@ -647,6 +669,8 @@ export function resolveAttackHit(
   }
   if ((defender.staggerBreakTimer ?? 0) > 0 && isPlayerAttack) {
     rawDmg *= 1.5;
+  } else if (ctx.bossArmorExposed && defender.isBoss && isPlayerAttack) {
+    rawDmg *= 1.3;
   }
   if (
     isPlayerAttack &&
@@ -699,6 +723,9 @@ export function resolveAttackHit(
           : 0;
     const assistReduction = ctx.assistMode ? 0.3 : 0;
     rawDmg *= Math.max(0.2, 1 - mods.dmgReductionPct - classReduction - aspectReduction - assistReduction);
+    if (relicFx && relicFx.damageTakenMult !== 1) {
+      rawDmg *= relicFx.damageTakenMult;
+    }
   }
 
   const finalDmg = Math.max(1, Math.round(sanitizeNumber(rawDmg, 1)));
@@ -819,6 +846,12 @@ export function resolveAttackHit(
     } else if (ctx.aspectId === 'mec_heavy_ordnance' && (move.id === 'mec_plasma_burst' || move.id === 'mec_homing_missiles')) {
       shred += 24;
     }
+    if ((mods.activeSets.ronghe ?? 0) >= 3) {
+      shred = Math.round(shred * 1.25);
+    }
+    if (relicFx && relicFx.toughnessShredBonus > 0) {
+      shred = Math.round(shred * (1 + relicFx.toughnessShredBonus));
+    }
     applyToughnessDamage(ctx, defender, shred);
   }
 
@@ -906,7 +939,8 @@ export function resolveAttackHit(
 
     if (
       ((attacker.classId === 'paladin' && (move.kind === 'skill' || move.kind === 'awakening')) ||
-        (ctx.aspectId === 'mec_reactive_armor' && (move.kind === 'skill' || move.kind === 'awakening'))) &&
+        (ctx.aspectId === 'mec_reactive_armor' && (move.kind === 'skill' || move.kind === 'awakening')) ||
+        ((mods.activeSets.shenghui ?? 0) >= 3 && (move.kind === 'skill' || move.kind === 'awakening'))) &&
       (classShieldIcdTimers.get(attacker) ?? 0) <= 0
     ) {
       const isRadiant = ctx.aspectId === 'pal_aegis_radiance';

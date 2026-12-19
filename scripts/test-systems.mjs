@@ -103,6 +103,41 @@ import {
   evaluateAchievements,
 } from '../src/systems/achievements.ts';
 import {
+  ENDLESS_MUTATORS,
+  aggregateEndlessMutatorMods,
+  getEndlessMilestoneRewards,
+  getEndlessMilestoneTwinBosses,
+  getEndlessMutatorCountForDepth,
+  isEndlessMilestoneDepth,
+  recordEndlessMutatorDepth,
+  rollEndlessMutators,
+} from '../src/systems/endless.ts';
+import {
+  ALL_HERO_TRIAL_FLOORS,
+  HERO_TRIAL_TOTAL_FLOORS,
+  applyHeroTrialClear,
+  getHeroTrialFloorsForClass,
+  getHeroTrialMaxFloor,
+  getHeroTrialSpec,
+  isHeroTrialFloorUnlocked,
+} from '../src/systems/hero-trials.ts';
+import {
+  RELICS,
+  RELIC_MAP,
+  aggregateRelicEffects,
+  getRelicDef,
+  rollRelicDraft,
+} from '../src/data/relics.ts';
+import { getReforgeCost, reforgeEquipmentAffixes } from '../src/systems/loot-forge.ts';
+import { ACT_MAP_META } from '../src/systems/map.ts';
+import { ACT_DIRECTOR_SPECS, generateRoomHazards } from '../src/systems/stage-director.ts';
+import {
+  CONTRA_MAX_BOMBS,
+  CONTRA_SECTORS,
+  CONTRA_SUB_MODES,
+  getContraSectorForStage,
+  getContraStagesBySector,
+  getContraSubModeDef,
   CONTRA_MAX_LIVES,
   CONTRA_POWERUP_META,
   CONTRA_STAGE_COUNT,
@@ -168,10 +203,22 @@ function runTests() {
   assert.equal(eligible22.some((d) => d.id === 'duo_apex_eclipse'), true, 'Apex Eclipse unlocks at Blood 2 + Frost 2');
 
   // 2. Equipment, Affixes & 3 Epic Sets
-  assert.equal(Object.keys(SET_BONUSES).length, 3);
+  assert.equal(Object.keys(SET_BONUSES).length, 7, 'v3.0.0 ships 7 epic sets');
   assert.equal(SET_BONUSES.mazhan.name, '战魂不灭');
   assert.equal(SET_BONUSES.youhun.name, '夜魇幽影');
   assert.equal(SET_BONUSES.tianyu.name, '天穹灾厄');
+  assert.equal(SET_BONUSES.xinghe.name, '星火枪骑');
+  assert.equal(SET_BONUSES.shenghui.name, '圣辉壁垒');
+  assert.equal(SET_BONUSES.yingsha.name, '影煞绝命');
+  assert.equal(SET_BONUSES.ronghe.name, '熔核破军');
+  assert.equal(EQUIPMENT_TEMPLATES.length, 61, 'v3.0.0 has 61 equipment templates');
+  for (const sid of Object.keys(SET_BONUSES)) {
+    const pieces = EQUIPMENT_TEMPLATES.filter((t) => t.setId === sid);
+    assert.ok(pieces.length >= 3, `${sid} set has >= 3 pieces`);
+    assert.deepEqual(new Set(pieces.map((p) => p.slot)), new Set(['weapon', 'armor', 'accessory']), `${sid} covers weapon + armor + accessory`);
+    assert.ok(Object.keys(SET_BONUSES[sid].twoPieceMods).length > 0, `${sid} has 2-piece mods`);
+    assert.ok(Object.keys(SET_BONUSES[sid].threePieceMods).length > 0, `${sid} has 3-piece mods`);
+  }
   for (const rarity of ['rare', 'unique', 'epic', 'mythic']) {
     assert.ok(
       EQUIPMENT_TEMPLATES.some((t) => t.rarity === rarity),
@@ -413,7 +460,8 @@ function runTests() {
   const reloaded = loadSave(mockStorage);
   assert.equal(reloaded.equipped.weapon, 'test_youhun_wpn');
 
-  assert.equal(ACHIEVEMENTS.length, 29, `Expected 29 v2.0.0 achievements, got ${ACHIEVEMENTS.length}`);
+  assert.equal(ACHIEVEMENTS.length, 38, `Expected 38 v3.0.0 achievements, got ${ACHIEVEMENTS.length}`);
+  assert.equal(new Set(ACHIEVEMENTS.map((a) => a.id)).size, 38, 'All 38 achievement ids are unique');
   const evalRes = evaluateAchievements(reloaded);
   assert.ok(evalRes.newlyUnlocked.length >= 8);
   const claimOne = claimAchievementReward(evalRes.save, 'ach_first_blood');
@@ -671,7 +719,7 @@ function runTests() {
   assert.ok(buildNextGoalNudge(claimed.state, 'berserker', '猩红断刃').length > 8);
 
   // 10. Expanded 10 Branching Roguelite Events
-  assert.equal(MAP_EVENT_IDS.length, 10, `Expected 10 events, got ${MAP_EVENT_IDS.length}`);
+  assert.equal(MAP_EVENT_IDS.length, 14, `Expected 14 events, got ${MAP_EVENT_IDS.length}`);
   const evCtx = {
     act: 2,
     gold: 300,
@@ -715,10 +763,91 @@ function runTests() {
   assert.ok(chronoNoRev && chronoNoRev.reviveCoins === 0 && chronoNoRev.rerolls === 3 && chronoNoRev.shards >= 5);
   const steleLowHp = resolveEvent('blood_trial_stele', 'sacrifice', { ...evCtx, hpRatio: 0.25 }, 7, 'n1');
   assert.equal(steleLowHp, null, 'blood_trial_stele refuses lethal sacrifice');
-  // Verify all 10 events reachable across seeds
+  // Verify all 14 events reachable across seeds
   const seenEvents = new Set();
-  for (let s = 0; s < 500; s++) seenEvents.add(pickEvent(s, 'a2_l2_c0'));
-  assert.equal(seenEvents.size, 10, 'All 10 events appear across seeds');
+  for (let s = 0; s < 800; s++) seenEvents.add(pickEvent(s, 'a2_l2_c0'));
+  assert.equal(seenEvents.size, 14, 'All 14 events appear across seeds');
+
+  // 10b. v3.0.0 Multi-Act Event Chains + Cursed Relic Altar
+  {
+    const chainCtx = { ...evCtx, gold: 500, crystals: 60, hpRatio: 1, eventFlags: [] };
+    const lateCtx = (flags) => ({ ...chainCtx, act: 3, eventFlags: flags });
+    const baseRun = {
+      gold: 500, crystalsEarned: 0, shardsEarned: 0, hpRatio: 1,
+      potions: { hp: 2, mp: 2 }, potionMax: 3, reviveCoins: 0, rerollsLeft: 0, campBonusAtkPct: 0,
+    };
+
+    // Forge Oath: sign (Act 1-2) -> claim mythic + 2 Reforge Cores (Act 3+)
+    const sign = resolveEvent('chain_forge_oath', 'sign_oath', chainCtx, 11, 'a2_l2_c1');
+    assert.ok(sign);
+    assert.equal(sign.setFlag, 'oath_forge_signed');
+    assert.equal(sign.gold, -100);
+    assert.equal(sign.reforgeCores, 1);
+    assert.equal(sign.campBonusAtkPct, 0.1);
+    const afterSign = applyEventOutcome(baseRun, sign);
+    assert.equal(afterSign.gold, 400);
+    assert.ok(Math.abs(afterSign.campBonusAtkPct - 0.1) < 1e-9);
+    const oathLate = describeEvent('chain_forge_oath', lateCtx(['oath_forge_signed']));
+    assert.deepEqual(oathLate.options.map((o) => o.id), ['claim_oath', 'leave'], 'signed oath on Act 3 shows payoff option');
+    const claim = resolveEvent('chain_forge_oath', 'claim_oath', lateCtx(['oath_forge_signed']), 11, 'a3_l2_c1');
+    assert.equal(claim.setFlag, 'oath_forge_done');
+    assert.equal(claim.reforgeCores, 2);
+    assert.equal(claim.followUp, 'equipment');
+    assert.equal(claim.equipmentRarity, 'mythic');
+    assert.equal(resolveEvent('chain_forge_oath', 'sign_oath', { ...chainCtx, gold: 10 }, 1, 'n'), null, 'oath requires 100 gold');
+
+    // Star Atlas: decode (+rerolls, flag) -> open vault grants relic + boon draft
+    const decode = resolveEvent('chain_star_atlas', 'decode_atlas', chainCtx, 5, 'a2_l2_c0');
+    assert.equal(decode.setFlag, 'atlas_decoded');
+    assert.equal(decode.rerolls, 2);
+    assert.ok(decode.hpRatio < 0);
+    const atlasLate = describeEvent('chain_star_atlas', lateCtx(['atlas_decoded']));
+    assert.deepEqual(atlasLate.options.map((o) => o.id), ['open_atlas_vault', 'leave']);
+    const vault = resolveEvent('chain_star_atlas', 'open_atlas_vault', lateCtx(['atlas_decoded']), 5, 'a3_l2_c0');
+    assert.equal(vault.setFlag, 'atlas_done');
+    assert.equal(vault.grantRelic, true);
+    assert.equal(vault.followUp, 'boon_draft');
+    assert.equal(vault.gold, 220);
+
+    // Cursed Vault: take key & relic -> plunder
+    const key = resolveEvent('chain_cursed_vault', 'take_key_and_relic', chainCtx, 9, 'a1_l2_c2');
+    assert.equal(key.setFlag, 'vault_key_taken');
+    assert.equal(key.grantRelic, true);
+    assert.ok(Math.abs(key.hpRatio + 0.12) < 1e-9);
+    assert.equal(resolveEvent('chain_cursed_vault', 'take_key_and_relic', { ...chainCtx, hpRatio: 0.1 }, 9, 'n'), null, 'key grab refuses lethal backlash');
+    const plunder = resolveEvent('chain_cursed_vault', 'plunder_vault', lateCtx(['vault_key_taken']), 9, 'a3_l2_c2');
+    assert.equal(plunder.setFlag, 'vault_done');
+    assert.equal(plunder.gold, 350);
+    assert.equal(plunder.crystals, 30);
+    assert.equal(plunder.grantRelic, true);
+
+    // Cursed Relic Altar: relic contract vs. reforge-core cleanse
+    const altarClaim = resolveEvent('cursed_relic_altar', 'claim_cursed_relic', chainCtx, 3, 'n');
+    assert.equal(altarClaim.grantRelic, true);
+    assert.ok(Math.abs(altarClaim.hpRatio + 0.18) < 1e-9);
+    assert.equal(resolveEvent('cursed_relic_altar', 'claim_cursed_relic', { ...chainCtx, hpRatio: 0.2 }, 3, 'n'), null);
+    const altarClean = resolveEvent('cursed_relic_altar', 'cleanse_altar', chainCtx, 3, 'n');
+    assert.equal(altarClean.reforgeCores, 1);
+    assert.equal(altarClean.gold, -120);
+
+    // pickEvent routes players with an open chain flag to its payoff on Act 3+
+    let routedChains = 0;
+    for (let s = 0; s < 400; s++) {
+      if (pickEvent(s, 'a3_l2_c1', { act: 3, eventFlags: ['oath_forge_signed'] }) === 'chain_forge_oath') routedChains += 1;
+    }
+    assert.ok(routedChains > 120, `open oath flag steers Act 3 events to the payoff (${routedChains}/400)`);
+    assert.notEqual(
+      pickEvent(1, 'a1_l1_c0', { act: 1, eventFlags: ['oath_forge_signed'] }),
+      undefined,
+      'pickEvent stays safe with act-1 flags',
+    );
+
+    for (const eid of ['chain_forge_oath', 'chain_star_atlas', 'chain_cursed_vault', 'cursed_relic_altar']) {
+      assert.ok(MAP_EVENT_IDS.includes(eid), `${eid} registered`);
+      const v = describeEvent(eid, chainCtx);
+      assert.ok(v.name && v.text && v.options.length >= 2, `${eid} renders`);
+    }
+  }
 
   // 11. Act 2 Boss Distinct Identity & Trail Look API
   assert.equal(BOSS_VARIANT_META.projection.name, '星陨秘影 · 裂隙化身');
@@ -878,9 +1007,45 @@ function runTests() {
 
   // 14. v2.0.0 Contra Assault Mode (`src/systems/contra.ts`)
   {
-    assert.equal(CONTRA_STAGE_COUNT, 5);
-    assert.equal(CONTRA_STAGES.length, 5, 'Expected 5 Contra Assault stages');
+    assert.equal(CONTRA_STAGE_COUNT, 99, 'Iron Assault ships 99 stages');
+    assert.equal(CONTRA_STAGES.length, 99, 'Expected 99 Iron Assault stages');
+    assert.equal(CONTRA_SECTORS.length, 10, 'Expected 10 tactical sectors');
     assert.equal(CONTRA_STAGE_W, 5400);
+    assert.equal(CONTRA_MAX_BOMBS, 3);
+
+    // Sector tiling: 10 contiguous ranges covering stages 1..99 exactly once
+    let expectedStart = 1;
+    for (const sec of CONTRA_SECTORS) {
+      assert.equal(sec.startStage, expectedStart, `sector ${sec.sector} starts contiguously`);
+      assert.ok(sec.endStage >= sec.startStage);
+      assert.equal(getContraStagesBySector(sec.sector).length, sec.endStage - sec.startStage + 1);
+      expectedStart = sec.endStage + 1;
+    }
+    assert.equal(expectedStart, 100, 'sectors end exactly at stage 99');
+    assert.equal(getContraSectorForStage(99).sector, 10);
+    assert.equal(getContraSectorForStage(1).sector, 1);
+
+    // 3 Sub-Modes: Standard / Hardcore 1-Life / 5-Stage Arcade
+    assert.deepEqual(Object.keys(CONTRA_SUB_MODES).sort(), ['arcade_5stage', 'hardcore_1life', 'standard']);
+    assert.equal(getContraSubModeDef('standard').startingLives, 3);
+    assert.equal(getContraSubModeDef('hardcore_1life').startingLives, 1);
+    assert.equal(getContraSubModeDef('hardcore_1life').scoreMult, 1.5);
+    assert.equal(getContraSubModeDef('arcade_5stage').consecutiveStages, 5);
+    assert.equal(getContraSubModeDef(undefined).id, 'standard');
+
+    // All 5 distinct mechanical bosses are used; stages 1..5 showcase each once; Stage 99 is the finale
+    const mechBosses = ['boss_iron_fortress', 'boss_wall_gate', 'boss_sky_gunship', 'boss_magma_scorpion', 'boss_orbital_dreadnought'];
+    assert.deepEqual(new Set(CONTRA_STAGES.map((s) => s.boss.enemyId)), new Set(mechBosses));
+    assert.deepEqual(CONTRA_STAGES.slice(0, 5).map((s) => s.boss.enemyId), mechBosses, 'stages 1..5 use the 5 mech bosses in order');
+    assert.equal(CONTRA_STAGES[98].boss.enemyId, 'boss_orbital_dreadnought');
+    assert.equal(CONTRA_STAGES[98].isMilestone, true);
+    assert.ok(CONTRA_STAGES[98].boss.name.includes('终焉'));
+    assert.ok(CONTRA_STAGES[98].hpMult > CONTRA_STAGES[0].hpMult * 3, 'Stage 99 is much tougher than Stage 1');
+    let prevHp = 0;
+    for (const st of CONTRA_STAGES) {
+      assert.ok(st.hpMult >= prevHp, `stage ${st.stageIndex} hpMult is monotonic`);
+      prevHp = st.hpMult;
+    }
 
     // Weapon definitions (S/L/M/F) & Power-up metadata (S/L/M/F/B)
     for (const wid of ['spread', 'laser', 'machine', 'fire']) {
@@ -904,6 +1069,21 @@ function runTests() {
       assert.ok(st.barricades.length >= 2, `Stage ${st.stageIndex} has barricades`);
       assert.ok(st.turrets.length >= 2, `Stage ${st.stageIndex} has turrets`);
       assert.ok(st.capsules.length >= 4, `Stage ${st.stageIndex} has flying capsules`);
+      assert.ok(st.platforms.length >= 3, `Stage ${st.stageIndex} has elevated platforms`);
+      assert.ok(st.hazards.length >= 1, `Stage ${st.stageIndex} has arena hazards`);
+      assert.ok(st.rescuePods.length >= 1, `Stage ${st.stageIndex} has rescue pods`);
+      assert.ok(st.boss.armorRatio > 0 && st.boss.armorRatio < 1, `Stage ${st.stageIndex} boss armor ratio valid`);
+      assert.equal(st.sector, getContraSectorForStage(st.stageIndex).sector);
+      assert.equal(st.isMilestone, st.stageIndex % 5 === 0 || st.stageIndex === 99);
+      for (const pl of st.platforms) {
+        assert.ok(pl.width > 100 && pl.z > 0 && pl.yMax > pl.yMin, `Stage ${st.stageIndex} platform ${pl.id} geometry valid`);
+      }
+      for (const hz of st.hazards) {
+        assert.ok(hz.period > hz.activeDuration && hz.damage > 0, `Stage ${st.stageIndex} hazard ${hz.id} timings valid`);
+      }
+      for (const pod of st.rescuePods) {
+        assert.ok(['bomb', 'heal', 'score'].includes(pod.reward) && pod.hp > 0 && pod.rescued === false);
+      }
       assert.ok(ENEMIES[st.boss.enemyId], `Stage ${st.stageIndex} boss ${st.boss.enemyId} exists in ENEMIES`);
       for (const z of st.ambushZones) {
         for (const sp of z.spawns) {
@@ -931,8 +1111,21 @@ function runTests() {
     assert.equal(lowRankB.firstClearBonusCrystals, 0);
     assert.equal(lowRankB.nextUnlockedStage, 3);
 
-    const finalStageReward = calcContraClearRewards(5, 2, 30000, true);
-    assert.equal(finalStageReward.nextUnlockedStage, 5, 'Stage 5 clamps nextUnlockedStage at 5');
+    assert.equal(calcContraClearRewards(5, 2, 30000, true).nextUnlockedStage, 6, 'Stage 5 unlocks Stage 6');
+    assert.equal(calcContraClearRewards(99, 2, 90000, true).nextUnlockedStage, 99, 'Stage 99 clamps nextUnlockedStage at 99');
+    assert.equal(getContraStage(0).stageIndex, 1, 'stage lookup clamps low');
+    assert.equal(getContraStage(500).stageIndex, 99, 'stage lookup clamps high');
+
+    // Milestone Reforge Core rewards + Hardcore bonus
+    assert.equal(calcContraClearRewards(3, 3, 14000, true).reforgeCores, 0, 'non-milestone stages grant no cores');
+    assert.equal(calcContraClearRewards(5, 3, 20000, true).reforgeCores, 2, 'milestone first clear grants 2 cores');
+    assert.equal(calcContraClearRewards(10, 3, 20000, false).reforgeCores, 1, 'milestone repeat grants 1 core');
+    assert.equal(calcContraClearRewards(99, 3, 90000, true).reforgeCores, 5, 'Stage 99 grants 5 cores');
+    const std1 = calcContraClearRewards(1, 3, 14000, true, 'standard');
+    const hc1 = calcContraClearRewards(1, 1, 14000, true, 'hardcore_1life');
+    assert.equal(hc1.flawless, true, 'Hardcore 1-life clear with the life intact is flawless');
+    assert.equal(hc1.reforgeCores, 1, 'Hardcore adds +1 Reforge Core');
+    assert.ok(hc1.crystals > std1.crystals && hc1.gold > std1.gold, 'Hardcore pays more crystals & gold');
 
     // Backward-compatible legacy SaveData progression via applyContraClearToSave
     const legacySave = createDefaultSave();
@@ -953,10 +1146,261 @@ function runTests() {
     assert.equal(replayLower.isNewBest, false);
     assert.equal(replayLower.save.records.contraBestScores[1], 13500);
     assert.equal(replayLower.save.records.contraUnlockedStage, 2);
+
+    // Sub-mode persistence: Hardcore clears & Arcade best stage + milestone cores
+    const baseSave = createDefaultSave();
+    const hc = applyContraClearToSave(baseSave, 5, 1, 20000, 'hardcore_1life');
+    assert.deepEqual(hc.save.records.contraHardcoreClears, [5]);
+    assert.ok(hc.save.records.medals.includes('contra_hardcore_clear'));
+    assert.equal((hc.save.reforgeCores ?? 0) - (baseSave.reforgeCores ?? 0), 3, 'Stage 5 hardcore first clear = 2 milestone + 1 hardcore cores');
+    const arc = applyContraClearToSave(baseSave, 5, 3, 20000, 'arcade_5stage', 5);
+    assert.equal(arc.save.records.contraArcadeBestStage, 5);
+    assert.ok(arc.save.records.medals.includes('contra_arcade_5_clear'));
+    const arcLow = applyContraClearToSave(arc.save, 2, 3, 10000, 'arcade_5stage', 2);
+    assert.equal(arcLow.save.records.contraArcadeBestStage, 5, 'arcade best stage never regresses');
+    const deep = applyContraClearToSave(baseSave, 99, 3, 99999);
+    assert.equal(deep.save.records.contraUnlockedStage, 99);
+    assert.equal((deep.save.reforgeCores ?? 0) - (baseSave.reforgeCores ?? 0), 5);
+  }
+
+  // 15. v3.0.0 Affix Reforge (Reforge Core vs Crystals + Gold)
+  {
+    const rng = createSeededRng(5);
+    const epicItem = createEquipmentFromTemplate('epic_mazhan_weapon', { uid: 'rf_epic', rng });
+    const baseRf = { ...createDefaultSave(), gold: 5000, abyssCrystals: 200, reforgeCores: 0 };
+    baseRf.inventory = [...baseRf.inventory, epicItem];
+
+    const crystalCost = getReforgeCost(epicItem, baseRf);
+    assert.equal(crystalCost.canReforge, true);
+    assert.equal(crystalCost.useCore, false);
+    assert.ok(crystalCost.crystalCost > 0 && crystalCost.goldCost > 0);
+    const r1 = reforgeEquipmentAffixes(epicItem, baseRf, createSeededRng(11));
+    assert.equal(r1.ok, true);
+    assert.equal(r1.usedCore, false);
+    assert.equal(r1.save.abyssCrystals, 200 - crystalCost.crystalCost);
+    assert.equal(r1.save.gold, 5000 - crystalCost.goldCost);
+    assert.equal(r1.item.affixes.length, 3, 'epic keeps 3 affixes after reforge');
+
+    const coreSave = { ...baseRf, reforgeCores: 2 };
+    const coreCost = getReforgeCost(epicItem, coreSave);
+    assert.equal(coreCost.useCore, true);
+    assert.equal(coreCost.reforgeCoresCost, 1);
+    assert.equal(coreCost.crystalCost, 0);
+    assert.equal(coreCost.floorBoostPct, 0.1);
+    const r2 = reforgeEquipmentAffixes(epicItem, coreSave, createSeededRng(11));
+    assert.equal(r2.ok, true);
+    assert.equal(r2.usedCore, true);
+    assert.equal(r2.save.reforgeCores, 1, 'one Reforge Core consumed');
+    assert.equal(r2.save.abyssCrystals, 200, 'crystals untouched when a core is used');
+    assert.ok(r2.save.inventory.find((i) => i.uid === 'rf_epic').affixes.length === 3, 'inventory copy updated');
+
+    // Common gear cannot be reforged; broke players are rejected without side effects
+    const commonItem = createStarterEquipment('berserker')[0];
+    const cc = getReforgeCost(commonItem, baseRf);
+    assert.equal(cc.canReforge, false);
+    const commonTry = reforgeEquipmentAffixes(commonItem, baseRf);
+    assert.equal(commonTry.ok, false);
+    assert.equal(commonTry.save.gold, 5000);
+    const broke = reforgeEquipmentAffixes(epicItem, { ...baseRf, gold: 0 });
+    assert.equal(broke.ok, false);
+    const noCrystals = reforgeEquipmentAffixes(epicItem, { ...baseRf, abyssCrystals: 0, reforgeCores: 0 });
+    assert.equal(noCrystals.ok, false);
+  }
+
+  // 16. v3.0.0 Twelve Cursed & Epic Relics
+  {
+    assert.equal(RELICS.length, 12, 'Expected 12 relics');
+    assert.equal(new Set(RELICS.map((r) => r.id)).size, 12);
+    for (const r of RELICS) {
+      assert.ok(['rare', 'epic', 'cursed'].includes(r.rarity), `${r.id} has valid rarity`);
+      assert.ok(r.name && r.desc && r.curseDesc && r.mods && typeof r.mods === 'object', `${r.id} fully described`);
+      assert.equal(RELIC_MAP[r.id], r);
+    }
+    assert.equal(getRelicDef('relic_blood_oath').name, '嗜血契约印');
+    assert.equal(getRelicDef(null), undefined);
+    assert.equal(getRelicDef('nope'), undefined);
+
+    const draft1 = rollRelicDraft(77, [], 3);
+    const draft2 = rollRelicDraft(77, [], 3);
+    assert.equal(draft1.length, 3);
+    assert.equal(new Set(draft1.map((r) => r.id)).size, 3, 'draft picks are unique');
+    assert.deepEqual(draft1.map((r) => r.id), draft2.map((r) => r.id), 'draft is deterministic per seed');
+    const owned = RELICS.slice(0, 10).map((r) => r.id);
+    const small = rollRelicDraft(5, owned, 3);
+    assert.equal(small.length, 2, 'only unowned relics are offered');
+    assert.ok(small.every((r) => !owned.includes(r.id)));
+    assert.deepEqual(rollRelicDraft(1, RELICS.map((r) => r.id), 3), []);
+
+    const neutral = aggregateRelicEffects();
+    assert.equal(neutral.damageTakenMult, 1);
+    assert.equal(neutral.maxHpMult, 1);
+    assert.equal(neutral.defMult, 1);
+    const fx = aggregateRelicEffects(['relic_blood_oath', 'relic_glass_core', 'relic_greed_chalice', 'relic_blood_oath', 'bogus']);
+    assert.ok(Math.abs(fx.damageTakenMult - 1.2) < 1e-9, 'Blood Oath curse +20% damage taken (duplicates ignored)');
+    assert.ok(Math.abs(fx.defMult - 0.7) < 1e-9, 'Glass Core curse -30% defense');
+    assert.equal(fx.potionDelta, -1, 'Greed Chalice curse -1 potion');
+    assert.ok(Math.abs(fx.goldMultBonus - 0.6) < 1e-9 && Math.abs(fx.crystalMultBonus - 0.6) < 1e-9);
+    assert.ok(Math.abs((fx.mods.atkPct ?? 0) - 0.5) < 1e-9, 'Blood Oath +38% and Greed Chalice +12% ATK stack');
+    assert.ok(Math.abs(aggregateRelicEffects(['relic_chrono_gear']).maxHpMult - 0.85) < 1e-9);
+    assert.ok(Math.abs(aggregateRelicEffects(['relic_breaker_anvil']).toughnessShredBonus - 0.45) < 1e-9);
+
+    const plainMods = aggregateBoonMods({ boonIds: [], duoIds: [] });
+    const relicMods = aggregateBoonMods({ boonIds: [], duoIds: [], relicIds: ['relic_blood_oath', 'relic_thunder_capacitor'] });
+    assert.ok(relicMods.atkPct > plainMods.atkPct + 0.3, 'relics feed atkPct into aggregated boon mods');
+    assert.ok((relicMods.chainLightningBounces ?? 0) >= 2, 'Thunder Capacitor adds chain-lightning bounces');
+  }
+
+  // 17. v3.0.0 Hero Trial Tower (10 Heroes x 5 Floors = 50)
+  {
+    assert.equal(HERO_TRIAL_TOTAL_FLOORS, 50);
+    assert.equal(ALL_HERO_TRIAL_FLOORS.length, 50);
+    assert.equal(new Set(ALL_HERO_TRIAL_FLOORS.map((f) => f.id)).size, 50, 'all trial floor ids unique');
+    for (const cid of Object.keys(CLASSES)) {
+      const floors = getHeroTrialFloorsForClass(cid);
+      assert.equal(floors.length, 5, `${cid} has 5 trial floors`);
+      floors.forEach((f, i) => {
+        assert.equal(f.floor, i + 1);
+        assert.equal(f.classId, cid);
+        assert.ok(f.waves.length >= 1);
+        for (const w of f.waves) for (const e of w.enemies) assert.ok(ENEMIES[e.id], `${cid} F${f.floor} enemy ${e.id} exists`);
+        assert.ok(f.rewards.gold > 0 && f.rewards.crystals > 0);
+      });
+      assert.equal(floors[4].condition.ruleTag, 'boss_duel');
+      assert.ok(floors[4].bossId && ENEMIES[floors[4].bossId], `${cid} F5 nemesis boss exists`);
+      assert.ok(floors[4].rewards.firstClearBadge, `${cid} F5 has a master badge`);
+      assert.ok(floors[4].condition.enemyHpMult > floors[0].condition.enemyHpMult, 'floors escalate');
+    }
+    assert.equal(getHeroTrialSpec('warden', 3).floor, 3);
+    assert.equal(getHeroTrialSpec('warden', 99).floor, 5, 'floor lookup clamps high');
+    assert.equal(getHeroTrialSpec('warden', -4).floor, 1, 'floor lookup clamps low');
+
+    let tsave = createDefaultSave();
+    assert.equal(isHeroTrialFloorUnlocked(tsave, 'warden', 1), true);
+    assert.equal(isHeroTrialFloorUnlocked(tsave, 'warden', 2), false);
+    const first = applyHeroTrialClear(tsave, 'warden', 1);
+    assert.equal(first.result.isFirstClear, true);
+    assert.equal(first.result.gold, getHeroTrialSpec('warden', 1).rewards.gold);
+    assert.equal(first.save.gold - tsave.gold, first.result.gold);
+    assert.equal(getHeroTrialMaxFloor(first.save, 'warden'), 1);
+    assert.equal(isHeroTrialFloorUnlocked(first.save, 'warden', 2), true);
+    assert.equal(isHeroTrialFloorUnlocked(first.save, 'berserker', 2), false, 'progress is per hero');
+    const repeat = applyHeroTrialClear(first.save, 'warden', 1);
+    assert.equal(repeat.result.isFirstClear, false);
+    assert.equal(repeat.result.gold, Math.round(getHeroTrialSpec('warden', 1).rewards.gold * 0.35), 'repeat clears pay 35%');
+    assert.equal(repeat.result.reforgeCores, 0);
+    tsave = first.save;
+    let sawMaster = null;
+    for (let f = 2; f <= 5; f++) {
+      const step = applyHeroTrialClear(tsave, 'warden', f);
+      assert.equal(step.result.isFirstClear, true);
+      tsave = step.save;
+      if (f === 4) assert.equal(step.result.reforgeCores, 2);
+      if (f === 5) sawMaster = step.result;
+    }
+    assert.equal(sawMaster.isMasterClear, true);
+    assert.equal(sawMaster.reforgeCores, 3);
+    assert.ok(tsave.records.medals.includes('hero_trial_f5'));
+    assert.ok(tsave.records.medals.includes('hero_trial_master_warden'));
+    assert.ok(tsave.records.medals.includes('hero_used_warden'));
+    assert.equal(getHeroTrialMaxFloor(tsave, 'warden'), 5);
+  }
+
+  // 18. v3.0.0 Endless Mutators & Milestone Twin-Bosses
+  {
+    assert.equal(ENDLESS_MUTATORS.length, 10);
+    assert.equal(new Set(ENDLESS_MUTATORS.map((m) => m.id)).size, 10);
+    assert.equal(getEndlessMutatorCountForDepth(0), 0);
+    assert.equal(getEndlessMutatorCountForDepth(1), 1);
+    assert.equal(getEndlessMutatorCountForDepth(2), 1);
+    assert.equal(getEndlessMutatorCountForDepth(3), 2);
+    assert.equal(getEndlessMutatorCountForDepth(7), 2);
+    assert.equal(getEndlessMutatorCountForDepth(8), 3);
+    assert.deepEqual(rollEndlessMutators(42, 0), []);
+    for (const depth of [1, 2, 3, 5, 7, 8, 15, 40]) {
+      const a = rollEndlessMutators(42, depth);
+      const b = rollEndlessMutators(42, depth);
+      assert.equal(a.length, getEndlessMutatorCountForDepth(depth));
+      assert.equal(new Set(a.map((m) => m.id)).size, a.length, `depth ${depth} mutators unique`);
+      assert.deepEqual(a.map((m) => m.id), b.map((m) => m.id), `depth ${depth} roll deterministic`);
+    }
+    const earlyPool = ENDLESS_MUTATORS.slice(0, 8).map((m) => m.id);
+    for (let seed = 1; seed <= 60; seed++) {
+      for (const m of rollEndlessMutators(seed, 1)) assert.ok(earlyPool.includes(m.id), 'apex mutators are held back at depth 1-2');
+    }
+
+    const glass = ENDLESS_MUTATORS.find((m) => m.id === 'mut_glass_cannon');
+    const titan = ENDLESS_MUTATORS.find((m) => m.id === 'mut_titan_shell');
+    const agg = aggregateEndlessMutatorMods([glass, titan]);
+    assert.ok(Math.abs(agg.enemyHpMult - 0.85 * 1.35) < 0.002);
+    assert.ok(Math.abs(agg.enemyAtkMult - 1.4) < 1e-9);
+    assert.ok(Math.abs(agg.playerCritBonus - 0.18) < 1e-9);
+    assert.ok(Math.abs(agg.lootMultBonus - 0.53) < 1e-9);
+    assert.equal(aggregateEndlessMutatorMods([]).enemyHpMult, 1);
+    const everything = aggregateEndlessMutatorMods(ENDLESS_MUTATORS);
+    assert.ok(everything.enemyHpMult <= 2.8 && everything.enemyAtkMult <= 2.6, 'stacked mutators are clamped');
+    assert.ok(everything.playerCritBonus <= 0.4 && everything.playerCdrBonus <= 0.35 && everything.lootMultBonus <= 1.5);
+    assert.equal(everything.meteorStorm && everything.deathExplode && everything.extraElites, true);
+
+    assert.equal(isEndlessMilestoneDepth(5), true);
+    assert.equal(isEndlessMilestoneDepth(10), true);
+    assert.equal(isEndlessMilestoneDepth(4), false);
+    assert.equal(isEndlessMilestoneDepth(0), false);
+    assert.deepEqual(getEndlessMilestoneTwinBosses(5), ['boss_tau', 'boss_astral_phantom']);
+    for (const d of [5, 10, 15, 20, 25, 30, 60]) {
+      for (const bid of getEndlessMilestoneTwinBosses(d)) assert.ok(ENEMIES[bid], `milestone ${d} boss ${bid} exists`);
+    }
+    const m5 = getEndlessMilestoneRewards(5);
+    assert.deepEqual([m5.crystals, m5.shards, m5.reforgeCores], [65, 12, 1]);
+    const m10 = getEndlessMilestoneRewards(10);
+    assert.deepEqual([m10.crystals, m10.shards, m10.reforgeCores], [85, 16, 2]);
+    assert.equal(getEndlessMilestoneRewards(6).crystals, 0);
+    assert.ok(getEndlessMilestoneRewards(200).reforgeCores <= 5);
+
+    const es = recordEndlessMutatorDepth(createDefaultSave(), 5, 2);
+    assert.equal(es.stats.endlessBestDepth, 5);
+    assert.equal(es.records.endlessBestMutatorDepth, 5);
+    assert.ok(es.records.medals.includes('endless_mutator_5'));
+    const noMut = recordEndlessMutatorDepth(createDefaultSave(), 9, 0);
+    assert.equal(noMut.records.endlessBestMutatorDepth ?? 0, 0);
+    assert.equal(noMut.records.medals.includes('endless_mutator_5'), false);
+  }
+
+  // 19. v3.0.0 Five Independent Campaign Bosses + Biome Room Hazards
+  {
+    const newBosses = ['boss_astral_phantom', 'boss_frost_archon', 'boss_wall_gate', 'boss_sky_gunship', 'boss_magma_scorpion', 'boss_orbital_dreadnought'];
+    for (const b of newBosses) {
+      assert.ok(ENEMIES[b], `${b} exists in ENEMIES`);
+      assert.ok(ENEMIES[b].maxHp > 0 || ENEMIES[b].hp > 0 || ENEMIES[b].baseHp > 0, `${b} has HP`);
+    }
+    assert.equal(Object.keys(ENEMIES).length, 19, 'v3.0.0 roster has 19 enemy ids');
+    const actBosses = [1, 2, 3, 4, 5].map((a) => ACT_MAP_META[a].bossId);
+    assert.equal(new Set(actBosses).size, 5, 'each Act has an independent boss');
+    assert.deepEqual(actBosses, ['boss_tau', 'boss_astral_phantom', 'boss_iron_fortress', 'boss_frost_archon', 'boss_abyss_lord']);
+    for (let a = 1; a <= 5; a++) {
+      assert.equal(ACT_DIRECTOR_SPECS[a].bossId, ACT_MAP_META[a].bossId, `Act ${a} director & map agree on boss`);
+      assert.ok(ENEMIES[ACT_MAP_META[a].bossId]);
+    }
+
+    // Deterministic biome hazards: Act 1 poison, Act 2/3 lava, Act 4 ice + pylon, Act 5 void; none in boss / Iron Assault
+    const h1 = generateRoomHazards(1, 42, 'combat');
+    assert.equal(h1.length, 1);
+    assert.equal(h1[0].kind, 'poison_pool');
+    assert.deepEqual(generateRoomHazards(1, 42, 'combat'), h1, 'hazards are deterministic');
+    assert.equal(generateRoomHazards(2, 42, 'combat')[0].kind, 'lava_geyser');
+    assert.equal(generateRoomHazards(3, 42, 'combat')[0].kind, 'lava_geyser');
+    const h4 = generateRoomHazards(4, 42, 'combat');
+    assert.deepEqual(h4.map((h) => h.kind), ['ice_patch', 'arc_pylon']);
+    assert.equal(generateRoomHazards(5, 42, 'combat')[0].kind, 'void_well');
+    assert.equal(generateRoomHazards(1, 42, 'endless_abyss').length, 2, 'endless rooms carry two hazards');
+    assert.deepEqual(generateRoomHazards(3, 42, 'boss'), []);
+    assert.deepEqual(generateRoomHazards(3, 42, 'contra_assault'), []);
+    for (const hz of [...h1, ...h4]) {
+      assert.ok(Number.isFinite(hz.x) && Number.isFinite(hz.y) && hz.radius > 0 && hz.period > 0);
+    }
   }
 
   console.log(
-    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${MAP_EVENT_IDS.length} events, ${Object.keys(CLASSES).length} heroes, 30 aspects, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, ${ACT_COUNT}-act map, ${CONTRA_STAGES.length} Contra stages, +12 pity forge, ${ACHIEVEMENTS.length} achievements, engagement loops, stage director, and v1.4.0 combat procs verified.`,
+    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${MAP_EVENT_IDS.length} events (+3 chains), ${Object.keys(CLASSES).length} heroes, 30 aspects, ${EQUIPMENT_TEMPLATES.length} templates / 7 sets, ${RELICS.length} relics, affix reforge, ${TALENT_NODES.length} talents, ${ACT_COUNT}-act map w/ 5 unique bosses, ${CONTRA_STAGES.length} Iron Assault stages / ${CONTRA_SECTORS.length} sectors, ${HERO_TRIAL_TOTAL_FLOORS} hero trial floors, ${ENDLESS_MUTATORS.length} endless mutators, ${ACHIEVEMENTS.length} achievements, engagement loops, stage director & combat procs verified.`,
   );
 }
 

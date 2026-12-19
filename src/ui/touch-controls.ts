@@ -14,6 +14,8 @@ export interface TouchControlsHandlers {
   onUsePotion: (kind: 'hp' | 'mp') => void;
   onToggleFullscreen: () => void;
   onAirSlam?: () => void;
+  onSwapWeapon?: () => void;
+  onNovaBomb?: () => void;
   onHaptic?: (pattern: number | number[]) => void;
 }
 
@@ -129,10 +131,19 @@ export class TouchControlsView {
   private elDashLabel: HTMLElement | null = null;
   private elDashSweep: HTMLElement | null = null;
   private elActionCluster: HTMLElement | null = null;
+  private elAssaultBtns: HTMLElement | null = null;
+  private elSwapBtn: HTMLButtonElement | null = null;
+  private elSwapBadge: HTMLElement | null = null;
+  private elBombBtn: HTMLButtonElement | null = null;
+  private elBombCnt: HTMLElement | null = null;
   private elComboPips: HTMLElement[] = [];
   private touchSkills: CachedTouchSkill[] = [];
   private lastPotHp = -1;
   private lastPotMp = -1;
+  private lastAssaultVisible: boolean | null = null;
+  private lastSwapText = '';
+  private lastSwapDisabled: boolean | null = null;
+  private lastBombCount = -1;
   private lastAtkBadge = '';
   private lastDashOnCd: boolean | null = null;
   private lastDashPdBuff: boolean | null = null;
@@ -207,6 +218,16 @@ export class TouchControlsView {
           <span class="touch-aim-arrow" id="touch-aim-arrow"></span>
           <span class="touch-aim-label" id="touch-aim-label"></span>
         </div>
+        <div class="touch-assault-btns ui-hidden" id="touch-assault-btns">
+          <button class="touch-assault-btn touch-assault-swap" id="touch-btn-swap" type="button" aria-label="切换备用武器">
+            <span class="touch-assault-ico">⇄</span>
+            <span class="touch-assault-badge" id="touch-swap-badge">换枪</span>
+          </button>
+          <button class="touch-assault-btn touch-assault-bomb" id="touch-btn-bomb" type="button" aria-label="释放清屏轰炸">
+            <span class="touch-assault-ico">💥</span>
+            <span class="touch-assault-badge" id="touch-bomb-cnt">×1</span>
+          </button>
+        </div>
         ${skillArcButtons}
         <button class="touch-pot-btn touch-pot-hp" id="touch-pot-hp" type="button" aria-label="生命药水">
           <span class="touch-pot-core">${ICON_HP_POT}</span>
@@ -258,6 +279,15 @@ export class TouchControlsView {
     this.elDashLabel = this.elDashBtn?.querySelector<HTMLElement>('.touch-round-label') ?? null;
     this.elDashSweep = this.root.querySelector<HTMLElement>('#touch-dash-sweep');
     this.elActionCluster = this.root.querySelector<HTMLElement>('#touch-action-cluster');
+    this.elAssaultBtns = this.root.querySelector<HTMLElement>('#touch-assault-btns');
+    this.elSwapBtn = this.root.querySelector<HTMLButtonElement>('#touch-btn-swap');
+    this.elSwapBadge = this.root.querySelector<HTMLElement>('#touch-swap-badge');
+    this.elBombBtn = this.root.querySelector<HTMLButtonElement>('#touch-btn-bomb');
+    this.elBombCnt = this.root.querySelector<HTMLElement>('#touch-bomb-cnt');
+    this.lastAssaultVisible = false;
+    this.lastSwapText = '换枪';
+    this.lastSwapDisabled = null;
+    this.lastBombCount = -1;
     this.lastInComboChain = false;
     this.elComboPips = Array.from(this.root.querySelectorAll<HTMLElement>('[data-combo-pip]'));
     this.touchSkills = this.classDef.skills.map((sk, idx) => {
@@ -439,6 +469,16 @@ export class TouchControlsView {
     });
     this.root.querySelector('#touch-fullscreen-btn')?.addEventListener('click', () => {
       this.handlers.onToggleFullscreen();
+    });
+    this.elSwapBtn?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.handlers.onSwapWeapon?.();
+      this.handlers.onHaptic?.(12);
+    });
+    this.elBombBtn?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.handlers.onNovaBomb?.();
+      this.handlers.onHaptic?.(18);
     });
 
     window.addEventListener('blur', this.onWindowBlur);
@@ -684,6 +724,34 @@ export class TouchControlsView {
     if (snap.potions.mp !== this.lastPotMp) {
       this.lastPotMp = snap.potions.mp;
       if (this.elPotMpCnt) this.elPotMpCnt.textContent = `×${snap.potions.mp}`;
+    }
+
+    const assault = snap.contra ?? null;
+    const assaultVisible = assault !== null;
+    if (this.elAssaultBtns && assaultVisible !== this.lastAssaultVisible) {
+      this.lastAssaultVisible = assaultVisible;
+      this.elAssaultBtns.classList.toggle('ui-hidden', !assaultVisible);
+    }
+    if (assault) {
+      const codeMap: Record<string, string> = { spread: 'S', laser: 'L', machine: 'M', fire: 'F' };
+      const curCode = assault.weapon ? (codeMap[assault.weapon] ?? 'W') : '-';
+      const resCode = assault.reserveWeapon ? (codeMap[assault.reserveWeapon] ?? 'W') : '';
+      const swapText = resCode ? `${curCode}⇄${resCode}` : '换枪 R';
+      if (this.elSwapBadge && swapText !== this.lastSwapText) {
+        this.lastSwapText = swapText;
+        this.elSwapBadge.textContent = swapText;
+      }
+      const noReserve = !assault.reserveWeapon;
+      if (this.elSwapBtn && noReserve !== this.lastSwapDisabled) {
+        this.lastSwapDisabled = noReserve;
+        this.elSwapBtn.classList.toggle('is-empty', noReserve);
+      }
+      const bombs = Math.max(0, Math.floor(assault.novaBombs ?? 0));
+      if (bombs !== this.lastBombCount) {
+        this.lastBombCount = bombs;
+        if (this.elBombCnt) this.elBombCnt.textContent = `×${bombs}`;
+        if (this.elBombBtn) this.elBombBtn.classList.toggle('is-empty', bombs <= 0);
+      }
     }
 
     if (this.elJumpBtn && this.isAirborne !== this.lastJumpAirborne) {

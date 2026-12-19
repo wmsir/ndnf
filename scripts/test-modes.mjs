@@ -8,11 +8,14 @@ import { FIXED_DT } from '../src/data/constants.ts';
 import { CombatWorld } from '../src/engine/world.ts';
 import {
   CHALLENGES,
+  CHALLENGE_DIFFICULTY_META,
   TRIAL_MEDALS,
   advanceChallenge,
   applyChallengeResult,
   createChallengeRun,
   formatSeconds,
+  getChallengeDifficultyDef,
+  getChallengeStageModifier,
   getStagePlan,
   getTrialMedal,
 } from '../src/systems/challenge.ts';
@@ -127,8 +130,30 @@ function testChallengeFlow() {
   assert.ok(CHALLENGES.boss_rush.boonAtStart, 'boss rush opens with a boon pick');
   assert.ok(!CHALLENGES.time_trial.boonAtStart, 'time trial has no boons');
 
-  assert.equal(getTrialMedal(60), 'gold');
-  assert.equal(getTrialMedal(TRIAL_MEDALS[1].maxSeconds), 'silver');
+  // v3.0.0: 5-Act All-Star Boss Rush & 5-Act Campaign Time Trial with 4-tier medals
+  assert.equal(CHALLENGES.boss_rush.stages.length, 5, 'boss rush spans 5 acts');
+  assert.equal(CHALLENGES.time_trial.stages.length, 5, 'time trial spans 5 acts');
+  assert.deepEqual(
+    CHALLENGES.boss_rush.stages.map((s) => s.bossId),
+    ['boss_tau', 'boss_astral_phantom', 'boss_iron_fortress', 'boss_frost_archon', 'boss_abyss_lord'],
+    'boss rush features each Act boss in order',
+  );
+  assert.deepEqual(CHALLENGES.boss_rush.stages.map((s) => s.act), [1, 2, 3, 4, 5]);
+  assert.deepEqual(CHALLENGES.time_trial.stages.map((s) => s.act), [1, 2, 3, 4, 5]);
+  assert.equal(new Set(CHALLENGES.time_trial.stages.map((s) => s.seed)).size, 5, 'time trial seeds are unique');
+  assert.equal(CHALLENGES.boss_rush.stages.filter((s) => s.bossPair).length, 1, 'only the finale is a twin-lord pair');
+  assert.deepEqual(TRIAL_MEDALS.map((m) => m.id), ['platinum', 'gold', 'silver', 'bronze'], '4-tier medals');
+  for (let i = 1; i < TRIAL_MEDALS.length; i++) {
+    assert.ok(TRIAL_MEDALS[i].maxSeconds > TRIAL_MEDALS[i - 1].maxSeconds, 'medal thresholds ascend');
+    assert.ok(TRIAL_MEDALS[i].crystals < TRIAL_MEDALS[i - 1].crystals, 'faster medals pay more');
+  }
+
+  assert.equal(getTrialMedal(60), 'platinum');
+  assert.equal(getTrialMedal(TRIAL_MEDALS[0].maxSeconds), 'platinum');
+  assert.equal(getTrialMedal(150), 'gold');
+  assert.equal(getTrialMedal(TRIAL_MEDALS[1].maxSeconds), 'gold');
+  assert.equal(getTrialMedal(200), 'silver');
+  assert.equal(getTrialMedal(TRIAL_MEDALS[2].maxSeconds), 'silver');
   assert.equal(getTrialMedal(9999), 'bronze');
   assert.equal(formatSeconds(83.4), '1:23.4');
 }
@@ -136,11 +161,11 @@ function testChallengeFlow() {
 function testChallengeRewards() {
   const save = createDefaultSave();
   const first = applyChallengeResult(save, 'time_trial', 'warden', 80, '2026-12-13');
-  assert.equal(first.result.medal, 'gold');
+  assert.equal(first.result.medal, 'platinum');
   assert.ok(first.result.isNewBest);
   assert.equal(first.save.records.trialBest.warden, 80);
   assert.equal(first.save.stats.trialClears, 1);
-  // Gold on the first try pays bronze + silver + gold medal bonuses once each.
+  // Platinum on the first try cascades bronze + silver + gold + platinum medal bonuses once each.
   const medalCrystals = TRIAL_MEDALS.reduce((a, m) => a + m.crystals, 0);
   const expected = CHALLENGES.time_trial.clearReward.crystals + CHALLENGES.time_trial.firstClearBonusCrystals + medalCrystals;
   assert.equal(first.result.crystalReward, expected);
@@ -163,6 +188,61 @@ function testChallengeRewards() {
   assert.equal(br.save.records.bossRushBest.warden, undefined);
   assert.equal(br.save.stats.bossRushClears, 1);
   assert.ok(evaluateAchievements(br.save).save.unlockedAchievements.includes('ach_boss_rush_1'));
+}
+
+function testMasterDifficulty() {
+  assert.deepEqual(Object.keys(CHALLENGE_DIFFICULTY_META).sort(), ['master', 'standard']);
+  assert.equal(getChallengeDifficultyDef('standard').hpMult, 1);
+  assert.equal(getChallengeDifficultyDef('master').hpMult, 1.55);
+  assert.equal(getChallengeDifficultyDef('master').atkMult, 1.42);
+  assert.equal(getChallengeDifficultyDef('master').rewardMult, 1.6);
+  assert.equal(getChallengeDifficultyDef('master').bonusReforgeCores, 1);
+  assert.equal(getChallengeDifficultyDef(undefined).id, 'standard');
+
+  const finale = CHALLENGES.boss_rush.stages[4];
+  const std = getChallengeStageModifier(finale, 'standard');
+  const mst = getChallengeStageModifier(finale, 'master');
+  assert.equal(std.enemyHpMult, 0.78);
+  assert.equal(std.enemyAtkMult, 1);
+  assert.ok(Math.abs(mst.enemyHpMult - 0.78 * 1.55) < 0.001);
+  assert.equal(mst.enemyAtkMult, 1.42);
+
+  const save = createDefaultSave();
+  const stdRun = applyChallengeResult(save, 'boss_rush', 'warden', 300, '2026-12-13');
+  assert.equal(stdRun.result.difficulty, 'standard');
+  assert.equal(stdRun.result.reforgeCoreReward, 0);
+  assert.equal(stdRun.result.medal, null, 'boss rush has no time medals');
+
+  const masterBr = applyChallengeResult(save, 'boss_rush', 'warden', 300, '2026-12-13', 'master');
+  assert.equal(masterBr.result.difficulty, 'master');
+  assert.equal(masterBr.result.reforgeCoreReward, 1);
+  assert.equal(masterBr.result.goldReward, Math.round(CHALLENGES.boss_rush.clearReward.gold * 1.6));
+  assert.equal(
+    masterBr.result.crystalReward,
+    Math.round(CHALLENGES.boss_rush.clearReward.crystals * 1.6) + Math.round(CHALLENGES.boss_rush.firstClearBonusCrystals * 1.6),
+    'master pays 1.6x clear + 1.6x daily bonus',
+  );
+  assert.ok(masterBr.result.crystalReward > stdRun.result.crystalReward);
+  assert.equal((masterBr.save.reforgeCores ?? 0) - (save.reforgeCores ?? 0), 1);
+  assert.equal(masterBr.save.records.bossRushMasterBest.warden, 300);
+  assert.equal(masterBr.save.records.bossRushBest.warden, undefined, 'master time never pollutes the standard board');
+  assert.ok(masterBr.save.records.medals.includes('boss_rush_master_clear'));
+  assert.ok(masterBr.save.records.medals.includes('boss_rush_master_day_2026-12-13'));
+
+  const masterTt = applyChallengeResult(save, 'time_trial', 'archer', 120, '2026-12-13', 'master');
+  assert.equal(masterTt.save.records.timeTrialMasterBest.archer, 120);
+  assert.equal(masterTt.save.records.trialBest.archer, undefined);
+  assert.equal(masterTt.result.medal, 'platinum');
+  assert.ok(masterTt.save.records.medals.includes('time_trial_master_clear'));
+  assert.ok(masterTt.save.records.medals.includes('trial_platinum'));
+  assert.equal(masterTt.save.stats.trialClears, 1);
+  // Master best is its own record: a slower master run keeps the best
+  const slower = applyChallengeResult(masterTt.save, 'time_trial', 'archer', 200, '2026-12-13', 'master');
+  assert.equal(slower.result.isNewBest, false);
+  assert.equal(slower.save.records.timeTrialMasterBest.archer, 120);
+  assert.equal(slower.result.previousBest, 120);
+  const ev = evaluateAchievements(masterTt.save);
+  assert.ok(Array.isArray(ev.save.unlockedAchievements));
 }
 
 function testDailyModifiers() {
@@ -236,7 +316,7 @@ function testSaveMigration() {
 
 function testAchievements() {
   assert.equal(Object.keys(CLASSES).length, 10, 'v2.0 has 10 playable classes');
-  assert.equal(ACHIEVEMENTS.length, 29, 'v2.0 has 29 achievements');
+  assert.equal(ACHIEVEMENTS.length, 38, 'v3.0.0 has 38 achievements');
   const ids = new Set(ACHIEVEMENTS.map((a) => a.id));
   assert.equal(ids.size, ACHIEVEMENTS.length, 'unique ids');
   const stats = createDefaultSave().stats;
@@ -289,6 +369,7 @@ testEveryClassBotSmoke();
 testBossPair();
 testChallengeFlow();
 testChallengeRewards();
+testMasterDifficulty();
 testDailyModifiers();
 testLoginStreak();
 testSaveMigration();

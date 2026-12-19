@@ -12,7 +12,8 @@ import {
   RARITY_META,
 } from '../data/constants.ts';
 import { getAspectDef } from '../data/aspects.ts';
-import { CONTRA_WEAPON_DEFS } from '../systems/contra.ts';
+import { getRelicDef } from '../data/relics.ts';
+import { CONTRA_POWERUP_META, CONTRA_WEAPON_DEFS } from '../systems/contra.ts';
 import { assets } from '../render/assets.ts';
 import { renderElementalBondBar } from './boon-ui.ts';
 import { getSkillIconSvg } from './skill-icons.ts';
@@ -63,6 +64,10 @@ export interface CombatHudHandlers {
   onPause: () => void;
   onToggleFullscreen?: () => void;
   onSkipTutorial?: () => void;
+  /** Swaps active & reserve Iron Assault weapon (key R / HUD click). */
+  onSwapWeapon?: () => void;
+  /** Fires Iron Assault Nova Screen Bomb (key B / HUD click). */
+  onNovaBomb?: () => void;
 }
 
 interface CachedSkillSlot {
@@ -100,6 +105,8 @@ interface CachedBossDom {
   toughTrack: HTMLElement | null;
   toughFill: HTMLElement | null;
   toughLabel: HTMLElement | null;
+  armorTrack: HTMLElement | null;
+  armorFill: HTMLElement | null;
   lastBroken: boolean;
   lastPhase: number;
   lastHpText: string;
@@ -109,6 +116,8 @@ interface CachedBossDom {
   lastToughPct: string;
   lastToughLabel: string;
   lastToughBroken: boolean;
+  lastArmorVisible: boolean;
+  lastArmorPct: string;
 }
 
 interface CachedPillarDom {
@@ -189,6 +198,10 @@ export class CombatHudView {
   private elContraProgFill: HTMLElement | null = null;
   private elContraCheckpoint: HTMLElement | null = null;
   private elContraScore: HTMLElement | null = null;
+  private elContraSwapBtn: HTMLButtonElement | null = null;
+  private elContraBombBtn: HTMLButtonElement | null = null;
+  private elP2Pill: HTMLElement | null = null;
+  private elModStrip: HTMLElement | null = null;
   private skillSlots: CachedSkillSlot[] = [];
 
   // Persistent Boss/Pillar DOM skeleton cache (never rebuilds innerHTML per frame!)
@@ -256,6 +269,15 @@ export class CombatHudView {
   private lastContraProgPct = -1;
   private lastContraCheckpoint = '';
   private lastContraScore = -1;
+  private lastContraSwapText = '';
+  private lastContraSwapDisabled = true;
+  private lastContraBombText = '';
+  private lastContraBombEmpty = false;
+  private lastP2Visible = false;
+  private lastP2Down = false;
+  private lastP2Text = '';
+  private lastModSig = '';
+  private lastModVisible = false;
   private contraModeActive = false;
 
   constructor(
@@ -456,6 +478,15 @@ export class CombatHudView {
     this.lastContraProgPct = -1;
     this.lastContraCheckpoint = '';
     this.lastContraScore = -1;
+    this.lastContraSwapText = '';
+    this.lastContraSwapDisabled = true;
+    this.lastContraBombText = '';
+    this.lastContraBombEmpty = false;
+    this.lastP2Visible = false;
+    this.lastP2Down = false;
+    this.lastP2Text = '';
+    this.lastModSig = '';
+    this.lastModVisible = false;
     this.contraModeActive = false;
   }
 
@@ -530,6 +561,7 @@ export class CombatHudView {
                   </div>
                 </div>
               </div>
+              <div class="hud-p2-pill is-hidden" id="hud-p2-pill" aria-live="off"></div>
               <div class="hud-bond-mobile" id="hud-bond-mobile"></div>
             </div>
 
@@ -537,6 +569,8 @@ export class CombatHudView {
               <div class="hud-contra-bar is-hidden" id="hud-contra-bar" aria-live="off">
                 <span class="hud-contra-lives" id="hud-contra-lives">❤️ ×3</span>
                 <span class="hud-contra-weapon" id="hud-contra-weapon">基础武器</span>
+                <button class="hud-contra-btn" id="hud-contra-swap-btn" type="button" title="切换备用武器 [R]" disabled>🔁 R</button>
+                <button class="hud-contra-btn is-bomb" id="hud-contra-bomb-btn" type="button" title="破晓清屏轰炸 [B]">💣×2</button>
                 <span class="hud-contra-barrier is-hidden" id="hud-contra-barrier">🛡️ 0.0s</span>
                 <div class="hud-contra-progress">
                   <div class="hud-contra-progress-track">
@@ -547,6 +581,7 @@ export class CombatHudView {
                 <span class="hud-contra-score" id="hud-contra-score">SCORE 0</span>
               </div>
               <div class="hud-boss-wrap" id="hud-boss-wrap"></div>
+              <div class="hud-mod-strip is-hidden" id="hud-mod-strip" aria-live="off"></div>
             </div>
 
             <div class="hud-right-col">
@@ -681,6 +716,10 @@ export class CombatHudView {
     this.elContraProgFill = q('#hud-contra-prog-fill');
     this.elContraCheckpoint = q('#hud-contra-checkpoint');
     this.elContraScore = q('#hud-contra-score');
+    this.elContraSwapBtn = q<HTMLButtonElement>('#hud-contra-swap-btn');
+    this.elContraBombBtn = q<HTMLButtonElement>('#hud-contra-bomb-btn');
+    this.elP2Pill = q('#hud-p2-pill');
+    this.elModStrip = q('#hud-mod-strip');
 
     this.skillSlots = this.classDef.skills.map((sk) => {
       const btn = q<HTMLButtonElement>(`[data-skill-key="${sk.key}"]`);
@@ -737,6 +776,12 @@ export class CombatHudView {
     q('#hud-tutorial-skip')?.addEventListener('click', () => {
       this.handlers.onSkipTutorial?.();
     });
+    this.elContraSwapBtn?.addEventListener('click', () => {
+      this.handlers.onSwapWeapon?.();
+    });
+    this.elContraBombBtn?.addEventListener('click', () => {
+      this.handlers.onNovaBomb?.();
+    });
   }
 
   /** Challenge-mode stopwatch / stage label; null hides it. */
@@ -760,7 +805,7 @@ export class CombatHudView {
     }
   }
 
-  /** First-run guidance card; null hides it (also suppressed during Contra Assault mode). */
+  /** First-run guidance card; null hides it (also suppressed during Iron Assault mode). */
   setTutorial(step: { index: number; total: number; text: string } | null): void {
     const effective = this.contraModeActive ? null : step;
     this.tutorialActive = Boolean(effective);
@@ -798,6 +843,9 @@ export class CombatHudView {
             <div class="boss-hp-under" style="width:100%;opacity:0.65"></div>
             <div class="boss-hp-top" style="width:100%"></div>
           </div>
+          <div class="hud-boss-armor is-hidden" id="hud-boss-armor" title="装甲护盾">
+            <div class="hud-boss-armor-fill" data-boss-armor-fill style="width:0%"></div>
+          </div>
           ${
             hasToughness
               ? `<div class="boss-toughness-track" data-boss-tough-track>
@@ -819,6 +867,8 @@ export class CombatHudView {
       toughTrack: bossWrap.querySelector<HTMLElement>('[data-boss-tough-track]'),
       toughFill: bossWrap.querySelector<HTMLElement>('[data-boss-tough-fill]'),
       toughLabel: bossWrap.querySelector<HTMLElement>('[data-boss-tough-label]'),
+      armorTrack: bossWrap.querySelector<HTMLElement>('#hud-boss-armor'),
+      armorFill: bossWrap.querySelector<HTMLElement>('[data-boss-armor-fill]'),
       lastBroken: false,
       lastPhase: 1,
       lastHpText: '',
@@ -828,6 +878,8 @@ export class CombatHudView {
       lastToughPct: '',
       lastToughLabel: '',
       lastToughBroken: false,
+      lastArmorVisible: false,
+      lastArmorPct: '',
     };
   }
 
@@ -946,16 +998,20 @@ export class CombatHudView {
     if (this.elRoomBadge) {
       const base = snap.contra
         ? isEn
-          ? `Contra S${snap.contra.stageIndex}`
-          : `魂斗罗第 ${snap.contra.stageIndex} 关`
-        : snap.endlessDepth > 0
+          ? `Iron Assault S${snap.contra.stageIndex}`
+          : `铁壁突袭 第 ${snap.contra.stageIndex} 关`
+        : snap.roomMode === 'hero_trial'
           ? isEn
-            ? t('hud.endlessDepth', { depth: snap.endlessDepth })
-            : `无尽深潜 第${snap.endlessDepth}层`
-          : isEn
-            ? t('hud.actRoom', { act: snap.act, layer: snap.layer + 1 })
-            : `第 ${snap.act} 幕 · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
-      const themeSuffix = !snap.contra && snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
+            ? `Hero Trial`
+            : `英雄试炼塔`
+          : snap.endlessDepth > 0
+            ? isEn
+              ? t('hud.endlessDepth', { depth: snap.endlessDepth })
+              : `无尽深潜 第${snap.endlessDepth}层`
+            : isEn
+              ? t('hud.actRoom', { act: snap.act, layer: snap.layer + 1 })
+              : `第 ${snap.act} 幕 · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
+      const themeSuffix = !snap.contra && snap.roomMode !== 'hero_trial' && snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
       const want = `${base}${themeSuffix}`;
       if (want !== this.lastRoomBadge) {
         this.lastRoomBadge = want;
@@ -963,7 +1019,7 @@ export class CombatHudView {
       }
     }
 
-    // Contra Assault Arcade HUD Strip (strictly cached & dirty-checked; top center row)
+    // Iron Assault Arcade HUD Strip (strictly cached & dirty-checked; single-line top center row)
     const isContra = Boolean(snap.contra);
     if (isContra !== this.contraModeActive) {
       this.contraModeActive = isContra;
@@ -1030,6 +1086,86 @@ export class CombatHudView {
         if (this.elContraScore && c.score !== this.lastContraScore) {
           this.lastContraScore = c.score;
           this.elContraScore.textContent = `SCORE ${c.score.toLocaleString()}`;
+        }
+        if (this.elContraSwapBtn) {
+          const resMeta = c.reserveWeapon ? CONTRA_POWERUP_META[c.reserveWeapon] : null;
+          const swapText = resMeta ? `备:${resMeta.shortBadge}[R]` : '备:--';
+          const swapDis = !resMeta;
+          if (swapText !== this.lastContraSwapText) {
+            this.lastContraSwapText = swapText;
+            this.elContraSwapBtn.textContent = swapText;
+          }
+          if (swapDis !== this.lastContraSwapDisabled) {
+            this.lastContraSwapDisabled = swapDis;
+            this.elContraSwapBtn.disabled = swapDis;
+            this.elContraSwapBtn.classList.toggle('is-empty', swapDis);
+          }
+        }
+        if (this.elContraBombBtn) {
+          const bombs = c.novaBombs ?? 0;
+          const bombText = `💣×${bombs}[B]`;
+          const bombEmpty = bombs <= 0;
+          if (bombText !== this.lastContraBombText) {
+            this.lastContraBombText = bombText;
+            this.elContraBombBtn.textContent = bombText;
+          }
+          if (bombEmpty !== this.lastContraBombEmpty) {
+            this.lastContraBombEmpty = bombEmpty;
+            this.elContraBombBtn.disabled = bombEmpty;
+            this.elContraBombBtn.classList.toggle('is-empty', bombEmpty);
+          }
+        }
+      }
+    }
+
+    // 2P Co-op Partner Compact Pill (zero querySelector, dirty-checked)
+    if (this.elP2Pill) {
+      const p2 = snap.coopPartner ?? null;
+      const showP2 = Boolean(p2);
+      if (showP2 !== this.lastP2Visible) {
+        this.lastP2Visible = showP2;
+        this.elP2Pill.classList.toggle('is-hidden', !showP2);
+      }
+      if (p2) {
+        const isDown = !p2.alive;
+        if (isDown !== this.lastP2Down) {
+          this.lastP2Down = isDown;
+          this.elP2Pill.classList.toggle('is-down', isDown);
+        }
+        const hpPctP2 = Math.max(0, Math.min(100, Math.round((p2.hp / Math.max(1, p2.maxHp)) * 100)));
+        const modeIcon = p2.controlMode === 'local_2p' ? '🎮' : '🤖';
+        const p2Text = isDown
+          ? `${modeIcon} P2 复苏 ${p2.reviveTimer.toFixed(0)}s`
+          : `${modeIcon} P2 HP ${hpPctP2}%`;
+        if (p2Text !== this.lastP2Text) {
+          this.lastP2Text = p2Text;
+          this.elP2Pill.textContent = p2Text;
+        }
+      }
+    }
+
+    // Active Relics & Endless Mutators Mod Strip (rebuilt ONLY on signature change)
+    if (this.elModStrip) {
+      const relics = snap.activeRelicIds ?? [];
+      const muts = snap.activeMutators ?? [];
+      const showMod = relics.length > 0 || muts.length > 0;
+      if (showMod !== this.lastModVisible) {
+        this.lastModVisible = showMod;
+        this.elModStrip.classList.toggle('is-hidden', !showMod);
+      }
+      if (showMod) {
+        const sig = `${relics.join(',')}|${muts.map((m) => m.id).join(',')}`;
+        if (sig !== this.lastModSig) {
+          this.lastModSig = sig;
+          const chips: string[] = [];
+          for (const rid of relics.slice(0, 4)) {
+            const def = getRelicDef(rid);
+            if (def) chips.push(`<span class="hud-mod-chip" title="${esc(def.desc)} ${esc(def.curseDesc)}">${def.icon} ${esc(def.name)}</span>`);
+          }
+          for (const m of muts.slice(0, 3)) {
+            chips.push(`<span class="hud-mod-chip" style="border-color:${m.color}" title="${esc(m.desc)}">${m.icon} ${esc(m.name)}</span>`);
+          }
+          this.elModStrip.innerHTML = chips.join('');
         }
       }
     }
@@ -1315,6 +1451,21 @@ export class CombatHudView {
           if (tLabel !== dom.lastToughLabel) {
             dom.lastToughLabel = tLabel;
             dom.toughLabel.textContent = tLabel;
+          }
+        }
+        if (dom.armorTrack && dom.armorFill) {
+          const armorPct = snap.contra?.bossArmorPct ?? 0;
+          const showArmor = armorPct > 0;
+          if (showArmor !== dom.lastArmorVisible) {
+            dom.lastArmorVisible = showArmor;
+            dom.armorTrack.classList.toggle('is-hidden', !showArmor);
+          }
+          if (showArmor) {
+            const wStr = `${Math.max(0, Math.min(100, armorPct))}%`;
+            if (wStr !== dom.lastArmorPct) {
+              dom.lastArmorPct = wStr;
+              dom.armorFill.style.width = wStr;
+            }
           }
         }
       } else if (snap.pillar && !snap.pillar.cleared) {

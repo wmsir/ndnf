@@ -1,10 +1,14 @@
 import type {
   Actor,
   ContraCapsuleEntity,
+  ContraHazardZone,
+  ContraPlatform,
   ContraPowerupDrop,
+  ContraRescuePod,
   DestructibleProp,
   LootDrop,
   ProjectileEntity,
+  RoomHazardEntity,
 } from '../types.ts';
 import { CONTRA_POWERUP_META } from '../systems/contra.ts';
 import { ELITE_AFFIXES } from '../systems/elite-affixes.ts';
@@ -590,7 +594,7 @@ function drawBackground(
   const floorX = -Math.round(camX);
   if (bg) {
     if (roomWidth > WORLD_ROOM_W) {
-      // Seamless zero-alloc horizontal mirror-tiling across long Contra Assault corridors (5400px)
+      // Seamless zero-alloc horizontal mirror-tiling across long Iron Assault corridors (5400px)
       const tileW = STAGE_W;
       const startTile = Math.max(0, Math.floor(camX / tileW));
       const endTile = Math.ceil((camX + STAGE_W) / tileW);
@@ -2591,6 +2595,15 @@ export function renderCombatWorld(
   drawBackground(ctx, world.bgKey, camX, world.simTime, world.roomWidth);
 
   renderFloorDecals(ctx, world.decals, camX);
+  if (world.roomHazards.length > 0) {
+    renderRoomHazards(ctx, world.roomHazards, camX, world.simTime, reduceFlash);
+  }
+  if (world.contraPlatforms.length > 0) {
+    renderContraPlatforms(ctx, world.contraPlatforms, camX);
+  }
+  if (world.contraHazards.length > 0) {
+    renderContraHazards(ctx, world.contraHazards, camX, world.simTime, reduceFlash);
+  }
   renderTelegraphs(ctx, world.telegraphs, camX, world.colorblindMode);
   renderVoidRifts(ctx, world.voidRifts, camX, world.simTime);
 
@@ -2621,6 +2634,9 @@ export function renderCombatWorld(
     listLen = pushRenderSlot(listLen, 'actor', e.y, e);
   }
   listLen = pushRenderSlot(listLen, 'actor', world.player.y, world.player);
+  if (world.coopPartner) {
+    listLen = pushRenderSlot(listLen, 'actor', world.coopPartner.y, world.coopPartner);
+  }
   for (let i = 0; i < world.projectiles.length; i++) {
     const pr = world.projectiles[i];
     listLen = pushRenderSlot(listLen, 'proj', pr.y, undefined, undefined, undefined, pr);
@@ -2664,6 +2680,23 @@ export function renderCombatWorld(
   }
 
   renderAfterimages(ctx, world.afterimages, camX);
+  if (world.contraRescuePods.length > 0) {
+    renderContraRescuePods(ctx, world.contraRescuePods, camX, world.simTime);
+  }
+  if (world.roomMode === 'contra_assault' && world.player.hp > 0) {
+    renderAssaultPlayerOverlays(ctx, world, camX);
+  }
+  if (world.coopPartner && world.coopPartner.hp > 0) {
+    renderCoopPartnerBadge(ctx, world.coopPartner, camX);
+  }
+  if (world.contraBossArmorBroken === false && world.roomMode === 'contra_assault') {
+    for (let i = 0; i < world.enemies.length; i++) {
+      const e = world.enemies[i];
+      if (e.isBoss && e.hp > 0 && (e.shieldHp ?? 0) > 0) {
+        renderBossArmorHalo(ctx, e, camX, world.simTime, reduceFlash);
+      }
+    }
+  }
   if (world.contraBarrierTimer > 0 && world.player.hp > 0) {
     renderContraBarrier(ctx, world.player, camX, world.simTime, world.contraBarrierTimer, reduceFlash);
   }
@@ -2880,7 +2913,7 @@ function renderDangerOverlay(
   ctx.restore();
 }
 
-/** Flying red metallic weapon capsules in Contra Assault (zero shadowBlur). */
+/** Flying red metallic weapon capsules in Iron Assault (zero shadowBlur). */
 function renderContraCapsules(
   ctx: CanvasRenderingContext2D,
   capsules: readonly ContraCapsuleEntity[],
@@ -2970,7 +3003,7 @@ function renderContraCapsules(
   }
 }
 
-/** Bouncing Contra falcon emblem power-up pickups ([S][L][M][F][B], zero shadowBlur). */
+/** Bouncing Iron Assault emblem power-up pickups ([S][L][M][F][B], zero shadowBlur). */
 function renderContraDrops(
   ctx: CanvasRenderingContext2D,
   drops: readonly ContraPowerupDrop[],
@@ -3036,7 +3069,7 @@ function renderContraDrops(
   }
 }
 
-/** Active [B] Invulnerable Barrier dome around player in Contra Assault (zero shadowBlur). */
+/** Active [B] Invulnerable Barrier dome around player in Iron Assault (zero shadowBlur). */
 function renderContraBarrier(
   ctx: CanvasRenderingContext2D,
   player: Actor,
@@ -3071,5 +3104,312 @@ function renderContraBarrier(
   ctx.ellipse(sx, sy, 54, 72, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
+  ctx.restore();
+}
+
+/** Elevated 1-way steel catwalk platforms in Iron Assault (zero shadowBlur). */
+function renderContraPlatforms(
+  ctx: CanvasRenderingContext2D,
+  platforms: readonly ContraPlatform[],
+  camX: number,
+): void {
+  for (let i = 0; i < platforms.length; i++) {
+    const plat = platforms[i];
+    const sx = plat.x - camX;
+    if (sx + plat.width < -60 || sx > STAGE_W + 60) continue;
+    const midY = (plat.yMin + plat.yMax) * 0.5;
+    const topY = midY - plat.z;
+
+    ctx.save();
+    // Ground drop shadow under catwalk
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+    ctx.beginPath();
+    ctx.roundRect(sx + 6, midY - 12, plat.width - 12, 22, 8);
+    ctx.fill();
+
+    // Twin steel girder support pillars
+    ctx.fillStyle = '#252d3c';
+    ctx.strokeStyle = '#5a6c87';
+    ctx.lineWidth = 1.5;
+    for (const px of [sx + 18, sx + plat.width - 28]) {
+      ctx.fillRect(px, topY + 12, 10, Math.max(12, plat.z - 8));
+      ctx.strokeRect(px, topY + 12, 10, Math.max(12, plat.z - 8));
+    }
+
+    // Steel deck beam
+    const deckGrad = ctx.createLinearGradient(sx, topY, sx, topY + 16);
+    deckGrad.addColorStop(0, '#7c92b0');
+    deckGrad.addColorStop(0.4, '#39475e');
+    deckGrad.addColorStop(1, '#1b2230');
+    ctx.fillStyle = deckGrad;
+    ctx.strokeStyle = '#ffd24c';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(sx, topY, plat.width, 16, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Caution stripe accents along catwalk edge
+    ctx.fillStyle = '#ffd24c';
+    for (let x = sx + 10; x < sx + plat.width - 18; x += 26) {
+      ctx.fillRect(x, topY + 11, 12, 3);
+    }
+    ctx.restore();
+  }
+}
+
+/** Periodic Iron Assault stage traps: laser_gate, bombardment, hover_mine (zero shadowBlur). */
+function renderContraHazards(
+  ctx: CanvasRenderingContext2D,
+  hazards: readonly ContraHazardZone[],
+  camX: number,
+  simTime: number,
+  reduceFlash: boolean,
+): void {
+  const pulse = 0.5 + 0.5 * Math.sin(simTime * 12);
+  for (let i = 0; i < hazards.length; i++) {
+    const hz = hazards[i];
+    const sx = hz.x - camX;
+    if (sx < -120 || sx > STAGE_W + 120) continue;
+    const warnRatio = hz.active ? 1 : Math.max(0, 1 - (hz.period - hz.timer) / 1.1);
+
+    ctx.save();
+    if (hz.kind === 'laser_gate') {
+      // Floor emitter pylon
+      ctx.fillStyle = '#2d1c2b';
+      ctx.strokeStyle = hz.active ? '#ff4256' : '#ff9d3b';
+      ctx.lineWidth = 2;
+      ctx.fillRect(sx - 14, hz.y - 10, 28, 16);
+      ctx.strokeRect(sx - 14, hz.y - 10, 28, 16);
+
+      if (hz.active) {
+        ctx.globalCompositeOperation = 'lighter';
+        const w = Math.max(12, hz.width * 0.4);
+        ctx.fillStyle = reduceFlash ? 'rgba(255, 66, 86, 0.35)' : 'rgba(255, 59, 86, 0.65)';
+        ctx.fillRect(sx - w * 0.5, hz.y - 155, w, 155);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(sx - 3, hz.y - 155, 6, 155);
+      } else if (warnRatio > 0.1) {
+        ctx.strokeStyle = `rgba(255, 180, 66, ${(0.25 + warnRatio * 0.6).toFixed(2)})`;
+        ctx.setLineDash([8, 6]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx, hz.y - 155);
+        ctx.lineTo(sx, hz.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    } else if (hz.kind === 'hover_mine') {
+      const my = hz.y - 44 + Math.sin(simTime * 5 + i) * 7;
+      drawGroundShadow(ctx, sx, hz.y, 44, 16);
+      ctx.fillStyle = '#2a2234';
+      ctx.strokeStyle = hz.active ? '#ff4256' : '#ffd24c';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(sx, my, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = hz.active ? '#ff4256' : `rgba(255, 210, 76, ${(0.45 + pulse * 0.5).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(sx, my, 6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // bombardment target reticle
+      const r = Math.max(42, hz.width * 0.55);
+      ctx.strokeStyle = hz.active ? '#ff4256' : 'rgba(255, 168, 66, 0.72)';
+      ctx.lineWidth = hz.active ? 3 : 1.8;
+      ctx.beginPath();
+      ctx.ellipse(sx, hz.y, r, r * 0.36, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      if (hz.active) {
+        ctx.fillStyle = reduceFlash ? 'rgba(255, 92, 48, 0.2)' : 'rgba(255, 92, 48, 0.38)';
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+}
+
+/** Destructible cyan scout/supply rescue pods in Iron Assault (zero shadowBlur). */
+function renderContraRescuePods(
+  ctx: CanvasRenderingContext2D,
+  pods: readonly ContraRescuePod[],
+  camX: number,
+  simTime: number,
+): void {
+  for (let i = 0; i < pods.length; i++) {
+    const pod = pods[i];
+    if (pod.rescued) continue;
+    const sx = pod.x - camX;
+    if (sx < -80 || sx > STAGE_W + 80) continue;
+    const pulse = 0.5 + 0.5 * Math.sin(simTime * 7 + i);
+
+    drawGroundShadow(ctx, sx, pod.y, 0, 26);
+    ctx.save();
+    ctx.translate(sx, pod.y - 34);
+
+    // Armored hexagonal rescue capsule
+    ctx.fillStyle = '#18334a';
+    ctx.strokeStyle = '#5ef2ff';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(-22, -30, 44, 56, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing cyan visor window
+    ctx.fillStyle = `rgba(94, 242, 255, ${(0.45 + pulse * 0.35).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.roundRect(-13, -20, 26, 20, 6);
+    ctx.fill();
+
+    // Reward icon
+    ctx.font = '900 13px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(pod.reward === 'bomb' ? '💣' : pod.reward === 'heal' ? '✚' : '★', 0, -10);
+
+    // Mini HP bar above pod
+    const ratio = Math.max(0, Math.min(1, pod.hp / Math.max(1, pod.maxHp)));
+    ctx.fillStyle = 'rgba(0,0,0,0.72)';
+    ctx.fillRect(-20, -39, 40, 5);
+    ctx.fillStyle = '#5ef2ff';
+    ctx.fillRect(-20, -39, 40 * ratio, 5);
+    ctx.restore();
+  }
+}
+
+/** Interactive Biome Room Hazards for Campaign / Endless / Hero Trial rooms (zero shadowBlur). */
+function renderRoomHazards(
+  ctx: CanvasRenderingContext2D,
+  hazards: readonly RoomHazardEntity[],
+  camX: number,
+  simTime: number,
+  reduceFlash: boolean,
+): void {
+  const pulse = 0.5 + 0.5 * Math.sin(simTime * 6);
+  for (let i = 0; i < hazards.length; i++) {
+    const hz = hazards[i];
+    const sx = hz.x - camX;
+    if (sx < -140 || sx > STAGE_W + 140) continue;
+    const col =
+      hz.kind === 'poison_pool'
+        ? '#52e088'
+        : hz.kind === 'ice_patch'
+          ? '#8ce9ff'
+          : hz.kind === 'arc_pylon'
+            ? '#4fd2ff'
+            : hz.kind === 'void_well'
+              ? '#b46bff'
+              : '#ff6b3d';
+    ctx.save();
+    ctx.fillStyle = col;
+    ctx.globalAlpha = hz.active ? (reduceFlash ? 0.16 : 0.28 + pulse * 0.08) : 0.12;
+    ctx.beginPath();
+    ctx.ellipse(sx, hz.y, hz.radius, hz.radius * 0.36, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = col;
+    ctx.globalAlpha = hz.active ? 0.8 : 0.36;
+    ctx.lineWidth = hz.active ? 2.4 : 1.4;
+    ctx.beginPath();
+    ctx.ellipse(sx, hz.y, hz.radius, hz.radius * 0.36, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/** Crouch posture ring & 8-way aim sightline in Iron Assault (zero shadowBlur). */
+function renderAssaultPlayerOverlays(
+  ctx: CanvasRenderingContext2D,
+  world: CombatWorld,
+  camX: number,
+): void {
+  const p = world.player;
+  const sx = p.x - camX;
+  const sy = p.y - p.z;
+  ctx.save();
+  if (world.contraCrouching) {
+    ctx.strokeStyle = 'rgba(94, 242, 255, 0.72)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(sx, p.y - p.z + 2, 34, 10, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (world.contraAimAngleDeg !== 0) {
+    const rad = (world.contraAimAngleDeg * Math.PI) / 180;
+    const muzzleX = sx + p.facing * 26;
+    const muzzleY = sy - p.height * (world.contraCrouching ? 0.28 : 0.48);
+    const len = 135;
+    const endX = muzzleX + p.facing * Math.cos(rad) * len;
+    const endY = muzzleY + Math.sin(rad) * len;
+    ctx.strokeStyle = 'rgba(255, 224, 102, 0.65)';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(muzzleX, muzzleY);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+/** Boss Armor Shield energy halo for Iron Assault mechanical bosses (zero shadowBlur). */
+function renderBossArmorHalo(
+  ctx: CanvasRenderingContext2D,
+  boss: Actor,
+  camX: number,
+  simTime: number,
+  reduceFlash: boolean,
+): void {
+  const sx = boss.x - camX;
+  if (sx < -180 || sx > STAGE_W + 180) return;
+  const sy = boss.y - boss.z - boss.height * 0.46;
+  const pct = Math.max(0, Math.min(1, (boss.shieldHp ?? 0) / Math.max(1, boss.shieldMax ?? 1)));
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.strokeStyle = '#38e8ff';
+  ctx.globalAlpha = (reduceFlash ? 0.35 : 0.75) * (0.55 + 0.45 * pct);
+  ctx.lineWidth = 3.2;
+  ctx.setLineDash([16, 8]);
+  ctx.lineDashOffset = -simTime * 54;
+  ctx.beginPath();
+  ctx.ellipse(sx, sy, boss.width * 0.62, boss.height * 0.52, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+/** Cyan P2 tag & mini HP bar above 2P Co-op Partner Hero (zero shadowBlur). */
+function renderCoopPartnerBadge(
+  ctx: CanvasRenderingContext2D,
+  partner: Actor,
+  camX: number,
+): void {
+  const sx = partner.x - camX;
+  if (sx < -80 || sx > STAGE_W + 80) return;
+  const sy = partner.y - partner.z - partner.height - 20;
+  const ratio = Math.max(0, Math.min(1, partner.hp / Math.max(1, partner.maxHp)));
+  ctx.save();
+  ctx.fillStyle = 'rgba(10, 22, 38, 0.88)';
+  ctx.strokeStyle = '#38e8ff';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(sx - 28, sy - 14, 56, 20, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '900 10px Inter, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#c8f6ff';
+  ctx.fillText('P2', sx, sy - 6);
+
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(sx - 22, sy + 1, 44, 4);
+  ctx.fillStyle = '#52e088';
+  ctx.fillRect(sx - 22, sy + 1, 44 * ratio, 4);
   ctx.restore();
 }

@@ -1,13 +1,25 @@
 import type { AchievementDef, ClassId, SaveData } from '../types.ts';
 
 // ============================================================================
-// 29 Achievements (23 Core + 6 v2.0 Contra / 5-Act / 10-Hero Roster Milestones)
+// 38 Achievements (23 Core + 6 v2.0 Iron Assault / 5-Act / 10-Hero + 9 v3.0.0)
 // ============================================================================
 
 export const V2_ACHIEVEMENT_MEDALS = {
   contraFlawless: 'contra_flawless',
   campaign5ActClear: 'campaign_5act_clear',
   heroUsedPrefix: 'hero_used_',
+} as const;
+
+export const V3_ACHIEVEMENT_MEDALS = {
+  assaultHardcoreClear: 'contra_hardcore_clear',
+  assaultArcade5Clear: 'contra_arcade_5_clear',
+  heroTrialF5: 'hero_trial_f5',
+  heroTrialMasterPrefix: 'hero_trial_master_',
+  endlessMutator5: 'endless_mutator_5',
+  cursedRelicClear: 'cursed_relic_clear',
+  coopClear: 'coop_clear',
+  bossRushMasterClear: 'boss_rush_master_clear',
+  timeTrialMasterClear: 'time_trial_master_clear',
 } as const;
 
 const ALL_CLASS_IDS: readonly ClassId[] = [
@@ -73,7 +85,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     id: 'ach_goblin_snatcher',
     name: '财宝截击',
     desc: '累计击杀 2 只逃跑的贪婪秘匣妖。',
-    icon: '🪙',
+    icon: '💰',
     rewardCrystals: 35,
     target: 2,
     statKey: 'treasureGoblinsKilled',
@@ -232,11 +244,11 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     statKey: 'weeklyClears',
   },
 
-  // ---------------- v2.0.0: Contra Assault, 5-Act Campaign & 10-Hero Roster ----------------
+  // ---------------- v2.0.0: Iron Assault, 5-Act Campaign & 10-Hero Roster ----------------
   {
     id: 'ach_contra_stage1',
     name: '丛林突袭先锋',
-    desc: '在魂斗罗横版闯关模式中打通第 1 关「丛林突袭」。',
+    desc: '在铁壁突袭模式中打通第 1 关「丛林突袭」。',
     icon: '🎯',
     rewardCrystals: 35,
     target: 1,
@@ -245,7 +257,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_contra_all5',
     name: '钢铁防线征服者',
-    desc: '打通魂斗罗横版闯关模式全部 5 大要塞关卡。',
+    desc: '打通铁壁突袭模式前 5 大先锋要塞关卡。',
     icon: '🏆',
     rewardCrystals: 80,
     target: 5,
@@ -254,7 +266,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_contra_flawless',
     name: '一命通关大师',
-    desc: '在魂斗罗横版闯关模式中以满 3 命无阵亡完美通关任意关卡。',
+    desc: '在铁壁突袭模式中以满 3 命无阵亡完美通关任意关卡。',
     icon: '🛡️',
     rewardCrystals: 60,
     target: 1,
@@ -272,7 +284,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_roster_5_heroes',
     name: '群星集结',
-    desc: '使用 5 位不同职业完成过征程、挑战或魂斗罗关卡。',
+    desc: '使用 5 位不同职业完成过征程、挑战或铁壁突袭关卡。',
     icon: '🌟',
     rewardCrystals: 45,
     target: 5,
@@ -281,11 +293,94 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'ach_roster_10_heroes',
     name: '十英全精通',
-    desc: '使用全部 10 位职业完成过征程、挑战或魂斗罗关卡。',
+    desc: '使用全部 10 位职业完成过征程、挑战或铁壁突袭关卡。',
     icon: '⚔️',
     rewardCrystals: 100,
     target: 10,
     statKey: 'runsStarted',
+  },
+
+  // ---------------- v3.0.0: 99-Stage Iron Assault, Hero Trials, Mutators & Co-op ----------------
+  {
+    id: 'ach_assault_stage10',
+    name: '幽影突破者',
+    desc: '在铁壁突袭模式中突破第 10 关，攻克第一战区全部防线。',
+    icon: '🎯',
+    rewardCrystals: 55,
+    target: 10,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_assault_stage50',
+    name: '半百要塞征服者',
+    desc: '在铁壁突袭模式中突破第 50 关，跨越五大机械战区。',
+    icon: '🏆',
+    rewardCrystals: 100,
+    target: 50,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_assault_stage99',
+    name: '铁壁终焉主宰',
+    desc: '征服铁壁突袭全部 99 关，击毁苍穹轨道炮舰·终焉Ω。',
+    icon: '👑',
+    rewardCrystals: 200,
+    target: 99,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_assault_hardcore',
+    name: '一命硬核传奇',
+    desc: '在铁壁突袭「一命硬核」子模式中通关任意关卡。',
+    icon: '🛡️',
+    rewardCrystals: 75,
+    target: 1,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_assault_arcade5',
+    name: '街机五连斩',
+    desc: '在铁壁突袭「街机五连关」子模式中连续打通 5 关。',
+    icon: '🔥',
+    rewardCrystals: 90,
+    target: 5,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_hero_trial_f5',
+    name: '职业试炼宗师',
+    desc: '使用任意职业通关职业试炼塔第 5 层极限宿敌试炼。',
+    icon: '🌟',
+    rewardCrystals: 85,
+    target: 5,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_endless_mutator_5',
+    name: '异变深渊行者',
+    desc: '在启用无尽异变词条的情况下突破无尽深渊第 5 层。',
+    icon: '🌀',
+    rewardCrystals: 70,
+    target: 5,
+    statKey: 'endlessBestDepth',
+  },
+  {
+    id: 'ach_cursed_relic_clear',
+    name: '诅咒圣物驾驭者',
+    desc: '携带至少一件诅咒圣物完成一整场深渊远征通关。',
+    icon: '❖',
+    rewardCrystals: 80,
+    target: 1,
+    statKey: 'runsCleared',
+  },
+  {
+    id: 'ach_coop_clear',
+    name: '并肩破晓',
+    desc: '与 AI 搭档或本地双人伙伴协作完成任意关卡或征程通关。',
+    icon: '⚔️',
+    rewardCrystals: 65,
+    target: 1,
+    statKey: 'runsCleared',
   },
 ];
 
@@ -293,7 +388,26 @@ export const ACHIEVEMENT_MAP: Record<string, AchievementDef> = Object.fromEntrie
   ACHIEVEMENTS.map((a) => [a.id, a]),
 );
 
-/** Counts distinct hero classes recorded across challenge bests & roster medals. */
+/** Returns the highest Iron Assault stage cleared (0..99) from scores, unlocks, or medals. */
+export function getHighestAssaultStageCleared(save: SaveData): number {
+  let highest = Math.max(0, (save.records.contraUnlockedStage ?? 1) - 1);
+  const scores = save.records.contraBestScores ?? {};
+  for (const [k, v] of Object.entries(scores)) {
+    const idx = Number(k);
+    if (Number.isFinite(idx) && idx > 0 && (Number(v) || 0) > 0 && idx > highest) {
+      highest = idx;
+    }
+  }
+  for (const m of save.records.medals ?? []) {
+    if (m.startsWith('contra_clear_')) {
+      const idx = Number(m.slice('contra_clear_'.length));
+      if (Number.isFinite(idx) && idx > highest) highest = idx;
+    }
+  }
+  return Math.min(99, highest);
+}
+
+/** Counts distinct hero classes recorded across challenge bests, hero trials & roster medals. */
 export function countRosterHeroesCleared(save: SaveData): number {
   const seen = new Set<ClassId>();
   const classSet = new Set<string>(ALL_CLASS_IDS);
@@ -303,6 +417,15 @@ export function countRosterHeroesCleared(save: SaveData): number {
   }
   for (const cid of Object.keys(save.records.trialBest ?? {})) {
     if (classSet.has(cid)) seen.add(cid as ClassId);
+  }
+  for (const cid of Object.keys(save.records.bossRushMasterBest ?? {})) {
+    if (classSet.has(cid)) seen.add(cid as ClassId);
+  }
+  for (const cid of Object.keys(save.records.timeTrialMasterBest ?? {})) {
+    if (classSet.has(cid)) seen.add(cid as ClassId);
+  }
+  for (const [cid, floor] of Object.entries(save.records.heroTrialMaxFloor ?? {})) {
+    if (classSet.has(cid) && (Number(floor) || 0) >= 1) seen.add(cid as ClassId);
   }
   for (const m of save.records.medals ?? []) {
     if (m.startsWith(V2_ACHIEVEMENT_MEDALS.heroUsedPrefix)) {
@@ -338,6 +461,38 @@ const CUSTOM_ACHIEVEMENT_EVALUATORS: Record<string, (save: SaveData) => number> 
       : 0,
   ach_roster_5_heroes: (save) => countRosterHeroesCleared(save),
   ach_roster_10_heroes: (save) => countRosterHeroesCleared(save),
+
+  // v3.0.0 custom evaluators
+  ach_assault_stage10: (save) => getHighestAssaultStageCleared(save),
+  ach_assault_stage50: (save) => getHighestAssaultStageCleared(save),
+  ach_assault_stage99: (save) => getHighestAssaultStageCleared(save),
+  ach_assault_hardcore: (save) =>
+    (save.records.contraHardcoreClears?.length ?? 0) > 0 ||
+    save.records.medals.includes(V3_ACHIEVEMENT_MEDALS.assaultHardcoreClear)
+      ? 1
+      : 0,
+  ach_assault_arcade5: (save) =>
+    Math.max(
+      save.records.contraArcadeBestStage ?? 0,
+      save.records.medals.includes(V3_ACHIEVEMENT_MEDALS.assaultArcade5Clear) ? 5 : 0,
+    ),
+  ach_hero_trial_f5: (save) => {
+    const floorVals = Object.values(save.records.heroTrialMaxFloor ?? {}).map((v) => Number(v) || 0);
+    return Math.max(
+      0,
+      ...floorVals,
+      save.records.medals.includes(V3_ACHIEVEMENT_MEDALS.heroTrialF5) ? 5 : 0,
+    );
+  },
+  ach_endless_mutator_5: (save) =>
+    Math.max(
+      save.records.endlessBestMutatorDepth ?? 0,
+      save.records.medals.includes(V3_ACHIEVEMENT_MEDALS.endlessMutator5) ? 5 : 0,
+    ),
+  ach_cursed_relic_clear: (save) =>
+    save.records.medals.includes(V3_ACHIEVEMENT_MEDALS.cursedRelicClear) ? 1 : 0,
+  ach_coop_clear: (save) =>
+    save.records.medals.includes(V3_ACHIEVEMENT_MEDALS.coopClear) ? 1 : 0,
 };
 
 function getAchievementCurrentValue(save: SaveData, ach: AchievementDef): number {
@@ -346,7 +501,7 @@ function getAchievementCurrentValue(save: SaveData, ach: AchievementDef): number
   return save.stats[ach.statKey] ?? 0;
 }
 
-/** Idempotently records a v2.0 achievement medal (e.g. `contra_flawless` or `campaign_5act_clear`). */
+/** Idempotently records a v2.0/v3.0 achievement medal (e.g. `contra_flawless`, `coop_clear`). */
 export function recordAchievementMedal(save: SaveData, medal: string): SaveData {
   if (!medal || save.records.medals.includes(medal)) return save;
   return {

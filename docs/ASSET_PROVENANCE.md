@@ -20,7 +20,7 @@
 | **霜戟守望（专属长戟原创图 · 6 张）** | `portrait-warden.*`, `hero-warden-{idle,walk1,walk2,attack,skill}.*` | Google Nano Banana 图像生成（原创寒铁战戟卫戍骑士） | 2026-12-16 | 替换早期占位借用图，绿幕抠图裁边并转码 WebP |
 | **流光剑客 & 虚咒术士（12 张）** | `portrait-{blademaster,elementalist}.*`, `hero-{blademaster,elementalist}-*` | Google Nano Banana 图像生成 | 2026-12-12 | 绿幕/品红幕抠图、边缘溢色抑制、紧凑包围盒裁切 |
 | **v2.0.0 新增 6 大原创英雄（36 张）** | `portrait-{gunner,assassin,paladin,brawler,archer,mecha}.*`, `hero-{gunner,assassin,paladin,brawler,archer,mecha}-{idle,walk1,walk2,attack,skill}.*` | Google Nano Banana 3 图像生成（100% 原创设定：赤星游侠/影刃织夜/圣辉裁决/烈拳破军/翠风游隼/机甲炮师） | 2026-12-19 | 边缘泛洪 BFS 绿幕抠图、翠绿护色与圣光溢色还原、统一锚点与 `256×256` 立绘裁剪，全量转码 WebP |
-| **怪物、领主与道具（21 张）** | `enemy-*`, `boss-*`, `prop-*`, `loot-*`, `vfx-*`（含 v2.0.0 新增 `enemy-turret-bunker`, `enemy-assault-trooper`, `boss-iron-fortress`） | Google Nano Banana / Nano Banana 3 图像生成 | 2026-12-12 ~ 2026-12-19 | 绿幕/品红幕抠图、左朝向 `flipDefault` 校准与加色黑底压缩 |
+| **怪物、领主与道具（27 张）** | `enemy-*`, `boss-*`, `prop-*`, `loot-*`, `vfx-*`（含 v2.0.0 新增 `enemy-turret-bunker`, `enemy-assault-trooper`, `boss-iron-fortress` 及 v3.0.0 新增 6 大领主：`boss-astral-phantom`, `boss-frost-archon`, `boss-wall-gate`, `boss-sky-gunship`, `boss-magma-scorpion`, `boss-orbital-dreadnought`） | Google Nano Banana / Nano Banana 3 图像生成 | 2026-12-12 ~ 2026-12-20 | 边缘泛洪 BFS 绿幕抠图、发光边缘溢色还原、左朝向 `flipDefault` 校准与 WebP 压缩（战役 Act 2/4 独立领主 + 铁壁突袭机械首领全套原创） |
 | **UI 图标、技能徽章与矢量特效** | `src/ui/icons.ts`, `src/ui/skill-icons.ts`, `src/render/vfx.ts`, `electron/icon.png` | 开发者原创代码编写（SVG / Canvas 2D） | 2026-12-12 ~ 2026-12-16 | 100% 代码原创矢量图形，无第三方素材引用 |
 
 ---

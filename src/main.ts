@@ -6,13 +6,19 @@ import type {
   ClassAspectDef,
   ClassId,
   CombatRoomClearPayload,
+  ContraSubMode,
+  ContraWeaponId,
+  CoopModeConfig,
   DifficultyId,
+  EndlessMutatorDef,
+  EnemyId,
   EquipSlot,
   EquipmentItem,
   ForgeOutcome,
   GameSnapshot,
   InputState,
   QualitySetting,
+  RelicDef,
   RewardCard,
   RunMap,
   SaveData,
@@ -34,6 +40,7 @@ import {
 import { CLASSES, getClassDef } from './data/classes.ts';
 import { BOON_MAP } from './data/boons.ts';
 import { CLASS_ASPECTS, getAspectDef } from './data/aspects.ts';
+import { rollRelicDraft } from './data/relics.ts';
 import { computeEquipmentBonuses, generateEquipmentDrop } from './data/equipment.ts';
 import { computeTalentBonuses } from './data/talents.ts';
 import {
@@ -51,6 +58,7 @@ import {
 import {
   attemptForge,
   generateShopInventory,
+  reforgeEquipmentAffixes,
   salvageItem,
 } from './systems/loot-forge.ts';
 import {
@@ -136,7 +144,9 @@ import {
   applyChallengeResult,
   createChallengeRun,
   formatSeconds,
+  getChallengeStageModifier,
   getStagePlan,
+  type ChallengeDifficulty,
 } from './systems/challenge.ts';
 import { TutorialTracker } from './systems/tutorial.ts';
 import { computeCovenantEffect, covenantClearShards, mergeModifiers, COVENANTS } from './systems/covenants.ts';
@@ -159,6 +169,7 @@ import type { CovenantId, RoomModifier } from './types.ts';
 import { mountChallengeResultModal } from './ui/challenge-ui.ts';
 import {
   V2_ACHIEVEMENT_MEDALS,
+  V3_ACHIEVEMENT_MEDALS,
   claimAchievementReward,
   claimAllAchievements,
   evaluateAchievements,
@@ -166,10 +177,29 @@ import {
   recordHeroRosterProgress,
 } from './systems/achievements.ts';
 import {
+  CONTRA_MAX_BOMBS,
   CONTRA_STAGE_COUNT,
   applyContraClearToSave,
   getContraStage,
+  getContraSubModeDef,
 } from './systems/contra.ts';
+import {
+  HERO_TRIAL_FLOORS,
+  applyHeroTrialClear,
+  getHeroTrialSpec,
+  isHeroTrialFloorUnlocked,
+  type HeroTrialFloorSpec,
+} from './systems/hero-trials.ts';
+import {
+  getEndlessMilestoneRewards,
+  isEndlessMilestoneDepth,
+  recordEndlessMutatorDepth,
+  rollEndlessMutators,
+} from './systems/endless.ts';
+import {
+  decodeCloudSaveSnapshot,
+  submitLeaderboardScore,
+} from './services/online-service.ts';
 import { AudioEngine } from './engine/audio.ts';
 import { CombatWorld, type PlayerBuildBonuses } from './engine/world.ts';
 import { assets } from './render/assets.ts';
@@ -331,6 +361,28 @@ class AbyssApp {
     dash: false,
   };
   private gamepadInput: InputState = { ...EMPTY_GAMEPAD_INPUT };
+  private p2KeyInput: InputState = {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    jump: false,
+    attack: false,
+    dash: false,
+  };
+  private activeChallengeDifficulty: ChallengeDifficulty = 'standard';
+  private activeHeroTrial: HeroTrialFloorSpec | null = null;
+  private activeContraSubMode: ContraSubMode = 'standard';
+  private runEventFlags: string[] = [];
+  private activeArcadeStreak: {
+    startStage: number;
+    offset: number;
+    lives: number;
+    weapon: ContraWeaponId | null;
+    reserveWeapon: ContraWeaponId | null;
+    bombs: number;
+    score: number;
+  } | null = null;
   /** Frame-to-frame edge latch so rapid taps between fixed simulation steps never drop. */
   private inputLatch = { attack: false, jump: false, dash: false };
   /** Anti-misclick unlock timestamp (ms) after opening boon_draft. */
@@ -494,6 +546,45 @@ class AbyssApp {
       moveY: keyMove ? undefined : touchMove ? this.touchInput.moveY : gpMove ? gp.moveY : undefined,
       sprint: keyMove ? false : Boolean(this.touchInput.sprint || gp.sprint),
       airSlam: Boolean(this.touchInput.airSlam || gp.airSlam),
+      crouch: Boolean(this.keyInput.crouch),
+    };
+  }
+
+  private getEffectiveP2Input(): InputState | undefined {
+    const coop = this.save.coopConfig;
+    if (!coop?.enabled || coop.controlMode !== 'local_2p') return undefined;
+    let gpLeft = false;
+    let gpRight = false;
+    let gpUp = false;
+    let gpDown = false;
+    let gpJump = false;
+    let gpAttack = false;
+    let gpDash = false;
+    try {
+      const pads = navigator.getGamepads?.();
+      const pad2 = pads?.[1];
+      if (pad2 && pad2.connected) {
+        const ax = pad2.axes[0] ?? 0;
+        const ay = pad2.axes[1] ?? 0;
+        gpLeft = ax < -0.35 || Boolean(pad2.buttons[14]?.pressed);
+        gpRight = ax > 0.35 || Boolean(pad2.buttons[15]?.pressed);
+        gpUp = ay < -0.35 || Boolean(pad2.buttons[12]?.pressed);
+        gpDown = ay > 0.35 || Boolean(pad2.buttons[13]?.pressed);
+        gpAttack = Boolean(pad2.buttons[2]?.pressed || pad2.buttons[0]?.pressed);
+        gpJump = Boolean(pad2.buttons[1]?.pressed);
+        gpDash = Boolean(pad2.buttons[5]?.pressed || pad2.buttons[3]?.pressed);
+      }
+    } catch {
+      /* ignore browser gamepad permission quirks */
+    }
+    return {
+      left: this.p2KeyInput.left || gpLeft,
+      right: this.p2KeyInput.right || gpRight,
+      up: this.p2KeyInput.up || gpUp,
+      down: this.p2KeyInput.down || gpDown,
+      jump: this.p2KeyInput.jump || gpJump,
+      attack: this.p2KeyInput.attack || gpAttack,
+      dash: this.p2KeyInput.dash || gpDash,
     };
   }
 
@@ -506,8 +597,10 @@ class AbyssApp {
       jump: false,
       attack: false,
       dash: false,
+      crouch: false,
     };
     this.keyInput = { ...empty };
+    this.p2KeyInput = { ...empty };
     this.touchInput = { ...empty };
     this.gamepadInput = { ...EMPTY_GAMEPAD_INPUT };
     this.inputLatch = { attack: false, jump: false, dash: false };
@@ -818,6 +911,7 @@ class AbyssApp {
       this.pausedBackdropDirty = true;
       this.accumSec += dt;
       const baseInput = this.getEffectiveInput();
+      const p2Input = this.getEffectiveP2Input();
       let consumedLatch = false;
       while (this.accumSec >= FIXED_DT) {
         const stepInput: InputState =
@@ -829,7 +923,7 @@ class AbyssApp {
                 dash: baseInput.dash || this.inputLatch.dash,
               }
             : baseInput;
-        this.world.step(FIXED_DT, stepInput);
+        this.world.step(FIXED_DT, stepInput, p2Input);
         if (!consumedLatch) {
           this.inputLatch.attack = false;
           this.inputLatch.jump = false;
@@ -1598,6 +1692,7 @@ class AbyssApp {
     this.world = null;
     this.hud = null;
     this.runEquippedOverrides = {};
+    this.runEventFlags = [];
     this.pendingAspectOffer = false;
     this.aspectDraftOptions = [];
     this.destroyCombatUi();
@@ -1705,6 +1800,7 @@ class AbyssApp {
     this.hud = null;
     this.run = null;
     this.runEquippedOverrides = {};
+    this.runEventFlags = [];
     this.pendingAspectOffer = false;
     this.aspectDraftOptions = [];
     this.destroyCombatUi();
@@ -1800,13 +1896,60 @@ class AbyssApp {
           this.audio.unlock();
           this.confirmDiscardPendingRun(() => this.startNewRun());
         },
-        onStartChallenge: (kind) => {
+        onStartChallenge: (kind, difficulty = 'standard') => {
           this.audio.unlock();
-          this.startChallenge(kind);
+          this.startChallenge(kind, difficulty);
         },
-        onStartContraStage: (stageIndex) => {
+        onStartContraStage: (stageIndex, subMode = 'standard') => {
           this.audio.unlock();
-          this.startContraStage(stageIndex);
+          this.startContraStage(stageIndex, subMode);
+        },
+        onStartHeroTrial: (classId, floor) => {
+          this.audio.unlock();
+          this.startHeroTrial(classId, floor);
+        },
+        onReforgeItem: (uid) => {
+          const item = this.save.inventory.find((it) => it.uid === uid);
+          if (!item) return;
+          const res = reforgeEquipmentAffixes(item, this.save);
+          if (!res.ok) {
+            this.showToast(res.error ?? res.message, 'warn');
+            return;
+          }
+          this.save = this.evaluateAndSyncAchievements(res.save);
+          this.selectedForgeUid = res.item.uid;
+          this.persist();
+          this.audio.playSfx('forge_hammer');
+          telemetry.track('affix_reforge', {
+            classId: this.save.selectedClass,
+          });
+          this.showToast(res.message, 'epic');
+          this.renderHub();
+        },
+        onUpdateCoopConfig: (config: CoopModeConfig) => {
+          this.save = { ...this.save, coopConfig: { ...config } };
+          this.persist();
+          this.renderHub();
+        },
+        onUpdateProfileName: (name: string) => {
+          const clean = String(name || '').replace(/[<>"']/g, '').trim().slice(0, 16) || '破晓旅人';
+          this.save = { ...this.save, onlineProfileName: clean };
+          this.persist();
+          this.showToast(`排行榜昵称已保存：${clean}`, 'boon');
+          this.renderHub();
+        },
+        onImportCloudSave: (code: string) => {
+          const res = decodeCloudSaveSnapshot(code);
+          if (!res.ok) {
+            this.showToast(res.error, 'warn');
+            return;
+          }
+          this.save = this.evaluateAndSyncAchievements(res.save);
+          this.persist();
+          this.syncProgressionCosmetics(false);
+          this.audio.playSfx('epic_fanfare');
+          this.showToast('☁️ 云端存档快照导入成功！', 'epic');
+          this.renderHub();
         },
         onSelectForgeItem: (uid) => {
           this.selectedForgeUid = uid;
@@ -2064,6 +2207,7 @@ class AbyssApp {
     });
 
     this.runEquippedOverrides = {};
+    this.runEventFlags = [];
     this.pendingAspectOffer = false;
     this.aspectDraftOptions = [];
     const potionMax = 3 + talents.potionMaxBonus;
@@ -2174,9 +2318,9 @@ class AbyssApp {
       const parts: string[] = [];
       if (dAtk !== 0) parts.push(`${dAtk > 0 ? '+' : ''}${dAtk} ATK`);
       if (dHp !== 0) parts.push(`${dHp > 0 ? '+' : ''}${dHp} HP`);
-      for (const sid of ['mazhan', 'youhun', 'tianyu'] as SetId[]) {
-        const prevCnt = beforeBonuses.activeSets[sid];
-        const nextCnt = afterBonuses.activeSets[sid];
+      for (const sid of ['mazhan', 'youhun', 'tianyu', 'xinghe', 'shenghui', 'yingsha', 'ronghe'] as SetId[]) {
+        const prevCnt = beforeBonuses.activeSets[sid] ?? 0;
+        const nextCnt = afterBonuses.activeSets[sid] ?? 0;
         if (nextCnt >= 3 && prevCnt < 3) parts.push(`${SET_META[sid].name}3件激活`);
         else if (nextCnt >= 2 && prevCnt < 2) parts.push(`${SET_META[sid].name}2件激活`);
       }
@@ -2241,9 +2385,9 @@ class AbyssApp {
     const parts: string[] = [];
     if (dAtk > 0) parts.push(`+${dAtk} ATK`);
     if (dHp > 0) parts.push(`+${dHp} HP`);
-    for (const sid of ['mazhan', 'youhun', 'tianyu'] as SetId[]) {
-      const prevCnt = before.activeSets[sid];
-      const nextCnt = after.activeSets[sid];
+    for (const sid of ['mazhan', 'youhun', 'tianyu', 'xinghe', 'shenghui', 'yingsha', 'ronghe'] as SetId[]) {
+      const prevCnt = before.activeSets[sid] ?? 0;
+      const nextCnt = after.activeSets[sid] ?? 0;
       if (nextCnt >= 3 && prevCnt < 3) parts.push(`${SET_META[sid].name}3件`);
       else if (nextCnt >= 2 && prevCnt < 2) parts.push(`${SET_META[sid].name}2件`);
     }
@@ -2256,6 +2400,7 @@ class AbyssApp {
       boonIds: this.run?.boonIds ?? [],
       duoIds: this.run?.duoIds ?? [],
       equippedItems: equipped,
+      relicIds: this.run?.relicIds ?? [],
     });
     if (this.run && this.run.campBonusAtkPct > 0) {
       mods.atkPct += this.run.campBonusAtkPct;
@@ -2325,6 +2470,7 @@ class AbyssApp {
         endlessDepth: this.run.endlessDepth,
         ownedBoonIds: this.run.boonIds,
         ownedDuoIds: this.run.duoIds,
+        ownedRelicIds: this.run.relicIds ?? [],
         equippedItems: equipped,
         mods,
         audioMode: this.audio.getMode(),
@@ -2512,6 +2658,7 @@ class AbyssApp {
       potionMax: this.run.potionMax,
       shopDiscount: computeCampBonuses(this.save.camp).shopDiscount,
       noRevive: this.runCovenantEffect().noRevive,
+      eventFlags: [...this.runEventFlags],
     };
   }
 
@@ -2520,7 +2667,10 @@ class AbyssApp {
     if (!this.run || !ctx) return;
     this.scene = 'shop';
     this.syncViewportMode();
-    const eventId = pickEvent(this.run.map.seed, nodeId);
+    const eventId = pickEvent(this.run.map.seed, nodeId, {
+      act: this.run.map.currentAct,
+      eventFlags: [...this.runEventFlags],
+    });
     mountEventModal(this.modalLayer, {
       view: describeEvent(eventId, ctx),
       onChoose: (optionId) => {
@@ -2529,6 +2679,16 @@ class AbyssApp {
         const out = resolveEvent(eventId, optionId, c, this.run.map.seed, nodeId);
         if (!out) return;
         this.run = applyEventOutcome(this.run, out);
+        if (out.setFlag) {
+          if (!this.runEventFlags.includes(out.setFlag)) {
+            this.runEventFlags.push(out.setFlag);
+          }
+        }
+        if (out.reforgeCores && out.reforgeCores > 0) {
+          this.save = { ...this.save, reforgeCores: (this.save.reforgeCores ?? 0) + out.reforgeCores };
+          this.persist();
+          this.showToast(`✨ 获得 +${out.reforgeCores} 枚词缀重铸核心！`, 'epic');
+        }
         this.run.map = markNodeCleared(this.run.map);
         if (optionId !== 'leave') this.run.eventsResolved = (this.run.eventsResolved ?? 0) + 1;
         if (out.message && optionId !== 'leave') this.showToast(out.message, out.tone);
@@ -2545,6 +2705,16 @@ class AbyssApp {
             this.showToast(`获得遗物：${item.name}`, 'epic');
           }
         }
+        if (out.grantRelic) {
+          this.openRelicDraft(() => {
+            if (out.followUp === 'boon_draft') {
+              this.openBoonDraft('event', [], out.boonRarityBonus ?? 0);
+            } else {
+              this.enterMap();
+            }
+          });
+          return;
+        }
         if (out.followUp === 'boon_draft') {
           // Not saved until the draft is picked: a reload re-opens this event, and
           // the seeded roll gives the same result, so nothing is lost or re-rolled.
@@ -2553,6 +2723,78 @@ class AbyssApp {
           this.enterMap();
         }
       },
+    });
+  }
+
+  private openRelicDraft(onDone: () => void): void {
+    if (!this.run) {
+      onDone();
+      return;
+    }
+    const owned = this.run.relicIds ?? [];
+    const options: RelicDef[] = rollRelicDraft(
+      (this.run.map.seed ^ (owned.length * 7919) ^ (this.run.map.currentAct * 1013)) >>> 0,
+      owned,
+      3,
+    );
+    if (options.length === 0) {
+      onDone();
+      return;
+    }
+    this.scene = 'boon_draft';
+    this.resetAllInputs();
+    this.syncViewportMode();
+    const cardsHtml = options
+      .map(
+        (r, i) => `
+          <button class="boon-card" data-relic-idx="${i}" type="button" style="border-color:${
+            r.rarity === 'cursed' ? '#ff4d6d' : r.rarity === 'epic' ? '#ffb038' : '#5ce6ff'
+          }">
+            <div style="font-size:28px">${r.icon}</div>
+            <div style="font-size:16px;font-weight:900;color:#ffe6aa">${r.name}</div>
+            <div class="badge-pill" style="font-size:10px;border-color:${
+              r.rarity === 'cursed' ? '#ff4d6d' : '#ffd35c'
+            };color:${r.rarity === 'cursed' ? '#ff9eb0' : '#ffe6aa'}">${
+              r.rarity === 'cursed' ? '高危诅咒遗物' : r.rarity === 'epic' ? '史诗遗物' : '精良遗物'
+            }</div>
+            <div style="font-size:12px;color:#e8dff5;line-height:1.5">${r.desc}</div>
+            <div style="font-size:11px;color:#ff8ea0;font-weight:700">${r.curseDesc}</div>
+          </button>
+        `,
+      )
+      .join('');
+    this.modalLayer.innerHTML = `
+      <div class="modal-overlay" data-modal="relic-draft">
+        <div class="gothic-panel" style="width:820px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:14px;">
+          <div style="text-align:center">
+            <div style="font-size:12px;letter-spacing:0.22em;color:#ff8ea0">深渊祭坛 · 高风险高回报抉择</div>
+            <div style="font-size:24px;font-weight:900;color:#ffe6aa;margin-top:4px">选择一件深渊遗物</div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
+            ${cardsHtml}
+          </div>
+          <div style="text-align:center">
+            <button class="iron-btn" id="relic-skip-btn" type="button">婉拒诅咒，离开祭坛</button>
+          </div>
+        </div>
+      </div>
+    `;
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-relic-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.relicIdx);
+        const picked = options[idx];
+        if (picked && this.run) {
+          this.run.relicIds = [...(this.run.relicIds ?? []), picked.id];
+          this.audio.playSfx('epic_fanfare');
+          this.showToast(`${picked.icon} 铭刻遗物：【${picked.name}】！`, 'epic');
+        }
+        this.modalLayer.innerHTML = '';
+        onDone();
+      });
+    });
+    this.modalLayer.querySelector('#relic-skip-btn')?.addEventListener('click', () => {
+      this.modalLayer.innerHTML = '';
+      onDone();
     });
   }
 
@@ -2614,9 +2856,20 @@ class AbyssApp {
     endlessDepth?: number;
     seed?: number;
     bossPair?: boolean;
+    bossIdOverride?: EnemyId;
     timeTrial?: boolean;
     enemyHpMult?: number;
+    enemyAtkMult?: number;
     contraStageIndex?: number;
+    contraSubMode?: ContraSubMode;
+    arcadeStageOffset?: number;
+    initialContraLives?: number;
+    initialContraWeapon?: ContraWeaponId | null;
+    initialContraReserveWeapon?: ContraWeaponId | null;
+    initialContraBombs?: number;
+    initialContraScore?: number;
+    endlessMutators?: EndlessMutatorDef[];
+    heroTrialSpec?: HeroTrialFloorSpec;
   }): void {
     if (!this.run) return;
     this.scene = 'combat';
@@ -2638,6 +2891,14 @@ class AbyssApp {
     const bonuses = this.computeBuildBonuses();
     const elementCounts = countElementTags(this.run.boonIds);
     const activeCosmetics = resolveActiveCosmetics(this.save, this.run.classId);
+    const coopConfig = this.save.coopConfig?.enabled ? this.save.coopConfig : undefined;
+    if (coopConfig?.enabled) {
+      telemetry.track('coop_run_start', {
+        classId: this.run.classId,
+        roomMode: opts.roomMode,
+        channel: this.channel,
+      });
+    }
 
     this.world = new CombatWorld({
       classId: this.run.classId,
@@ -2650,10 +2911,23 @@ class AbyssApp {
       isDaily: this.run.isDaily,
       seed: opts.seed,
       bossPair: opts.bossPair,
+      bossIdOverride: opts.bossIdOverride,
       aspectId: this.run.aspectId ?? undefined,
       timeTrial: opts.timeTrial,
       enemyHpMult: opts.enemyHpMult,
+      enemyAtkMult: opts.enemyAtkMult,
       contraStageIndex: opts.contraStageIndex,
+      contraSubMode: opts.contraSubMode,
+      arcadeStageOffset: opts.arcadeStageOffset,
+      initialContraLives: opts.initialContraLives,
+      initialContraWeapon: opts.initialContraWeapon,
+      initialContraReserveWeapon: opts.initialContraReserveWeapon,
+      initialContraBombs: opts.initialContraBombs,
+      initialContraScore: opts.initialContraScore,
+      relicIds: this.run.relicIds,
+      endlessMutators: opts.endlessMutators,
+      heroTrialSpec: opts.heroTrialSpec,
+      coopConfig,
       cosmeticTrail: activeCosmetics.trail,
       modifier: this.run.challenge ? undefined : this.currentRoomModifier(),
       mods,
@@ -2713,6 +2987,12 @@ class AbyssApp {
         onPause: () => this.openPauseMenu(),
         onToggleFullscreen: this.toggleFullscreen,
         onSkipTutorial: () => this.finishTutorial(true),
+        onSwapWeapon: () => {
+          this.world?.swapContraWeapon();
+        },
+        onNovaBomb: () => {
+          this.world?.triggerNovaBomb();
+        },
       },
       { isDemo: this.channel === 'demo' },
     );
@@ -2735,6 +3015,14 @@ class AbyssApp {
       },
       onToggleFullscreen: this.toggleFullscreen,
       onHaptic: (pattern) => this.vibrate(pattern),
+      onSwapWeapon: () => {
+        this.audio.unlock();
+        this.world?.swapContraWeapon();
+      },
+      onNovaBomb: () => {
+        this.audio.unlock();
+        this.world?.triggerNovaBomb();
+      },
     });
 
     this.syncViewportMode();
@@ -2843,6 +3131,11 @@ class AbyssApp {
       return;
     }
 
+    if (payload.roomMode === 'hero_trial') {
+      this.handleHeroTrialCleared(payload);
+      return;
+    }
+
     if (this.run.challenge) {
       if (isBoss) this.run.bossesKilled += 1;
       this.handleChallengeStageCleared();
@@ -2850,8 +3143,23 @@ class AbyssApp {
     }
 
     if (this.world?.roomMode === 'endless_abyss') {
-      // Endless floors have no star-map node to return to: pick a boon, then the
-      // extract / descend decision again. (Previously this returned to an empty map.)
+      // Award Endless Milestone Twin-Boss rewards on every 5th depth (5, 10, 15...)
+      const depth = this.run.endlessDepth;
+      const mutCount = this.world.activeMutators.length;
+      this.save = recordEndlessMutatorDepth(this.save, depth, mutCount);
+      if (isEndlessMilestoneDepth(depth)) {
+        const ms = getEndlessMilestoneRewards(depth);
+        this.run.crystalsEarned += ms.crystals;
+        this.run.shardsEarned = (this.run.shardsEarned ?? 0) + ms.shards;
+        this.save = {
+          ...this.save,
+          reforgeCores: (this.save.reforgeCores ?? 0) + ms.reforgeCores,
+        };
+        this.persist();
+        this.showToast(`👑 ${ms.label}`, 'epic');
+      } else {
+        this.persist();
+      }
       this.openBoonDraft('endless');
       return;
     }
@@ -3052,7 +3360,8 @@ class AbyssApp {
     return getDailyModifier(this.run?.map.dailyDate ?? getDailyDateString());
   }
 
-  private startChallenge(kind: ChallengeKind): void {
+  private startChallenge(kind: ChallengeKind, difficulty: ChallengeDifficulty = 'standard'): void {
+    this.activeChallengeDifficulty = difficulty;
     this.confirmDiscardPendingRun(() => {
       clearRunSnapshot();
       this.runEquippedOverrides = {};
@@ -3067,7 +3376,7 @@ class AbyssApp {
       this.persist();
       telemetry.track('run_start', {
         classId: this.save.selectedClass,
-        difficultyId: 'normal',
+        difficultyId: difficulty === 'master' ? 'master' : 'normal',
         roomMode: kind,
         channel: this.channel,
         demoMode: this.channel === 'demo',
@@ -3123,6 +3432,7 @@ class AbyssApp {
       return;
     }
     const def = CHALLENGES[ch.kind];
+    const scaled = getChallengeStageModifier(plan, this.activeChallengeDifficulty);
     this.startCombatRoom({
       roomMode: plan.roomMode,
       act: plan.act,
@@ -3130,10 +3440,13 @@ class AbyssApp {
       bgKey: plan.bgKey,
       seed: plan.seed,
       bossPair: plan.bossPair,
+      bossIdOverride: plan.bossId,
       timeTrial: ch.kind === 'time_trial',
-      enemyHpMult: plan.enemyHpMult,
+      enemyHpMult: scaled.enemyHpMult,
+      enemyAtkMult: scaled.enemyAtkMult,
     });
-    this.showToast(`${def.name} · 第 ${ch.stage + 1}/${ch.stages} 关`, 'epic');
+    const diffTag = this.activeChallengeDifficulty === 'master' ? ' [大师]' : '';
+    this.showToast(`${def.name}${diffTag} · 第 ${ch.stage + 1}/${ch.stages} 关${plan.label ? ` · ${plan.label}` : ''}`, 'epic');
   }
 
   private handleChallengeStageCleared(): void {
@@ -3163,15 +3476,22 @@ class AbyssApp {
     const classId = run.classId;
     const kind = ch.kind;
     const seconds = ch.elapsed;
+    const diff = this.activeChallengeDifficulty;
     this.scene = 'victory_cards';
     this.resetAllInputs();
     this.syncViewportMode();
     this.updatePresence();
     this.commitRunToSave(true);
-    const applied = applyChallengeResult(this.save, kind, classId, seconds, getDailyDateString());
+    const applied = applyChallengeResult(this.save, kind, classId, seconds, getDailyDateString(), diff);
     void this.services.leaderboard
       .submit({ kind, classId }, { value: seconds, classId, date: getDailyDateString() })
       .catch(() => undefined);
+    void submitLeaderboardScore(kind === 'boss_rush' ? 'boss_rush' : 'time_trial', {
+      playerName: this.save.onlineProfileName || '破晓旅人',
+      classId,
+      score: Math.round(seconds),
+      detail: `${diff === 'master' ? '大师 · ' : ''}${CHALLENGES[kind].name}`,
+    }).catch(() => undefined);
     this.save = this.evaluateAndSyncAchievements(applied.save);
     this.persist();
     this.audio.playSfx('epic_fanfare');
@@ -3180,18 +3500,19 @@ class AbyssApp {
       def: CHALLENGES[kind],
       className: getClassDef(classId).name,
       onDone: () => this.enterHub(),
-      onRetry: () => this.startChallenge(kind),
+      onRetry: () => this.startChallenge(kind, diff),
     });
   }
 
-  private startContraStage(stageIndex: number): void {
-    const unlocked = Math.max(1, this.save.records.contraUnlockedStage ?? 1);
-    const requested = Math.max(1, Math.min(CONTRA_STAGE_COUNT, Math.round(stageIndex)));
-    if (requested > unlocked) {
-      this.showToast(`请先通关第 ${requested - 1} 关解锁该关卡！`, 'warn');
+  private startHeroTrial(classId: ClassId, floor: number): void {
+    if (!isHeroTrialFloorUnlocked(this.save, classId, floor)) {
+      this.showToast(`请先通关该职业试炼塔第 ${Math.max(1, floor - 1)} 层！`, 'warn');
       return;
     }
-    const stage = getContraStage(requested);
+    const spec = getHeroTrialSpec(classId, floor);
+    this.activeHeroTrial = spec;
+    this.save = autoEquipUsableWeapon({ ...this.save, selectedClass: classId }, classId);
+    this.persist();
     this.confirmDiscardPendingRun(() => {
       const talents = computeTalentBonuses(this.save.talents);
       const potionMax = 3 + talents.potionMaxBonus;
@@ -3199,17 +3520,16 @@ class AbyssApp {
       this.pendingAspectOffer = false;
       this.aspectDraftOptions = [];
       this.run = {
-        map: generateRunMap({ seed: 20200 + stage.stageIndex }),
-        classId: this.save.selectedClass,
-        difficultyId: this.save.selectedDifficulty,
+        map: generateRunMap({ seed: spec.seed }),
+        classId,
+        difficultyId: 'normal',
         isDaily: false,
-        hpRatio: 1,
+        hpRatio: spec.condition.startHpRatio ?? 1,
         mpRatio: 1,
         awakeningCharge: 35,
         potions: { hp: potionMax, mp: potionMax },
         potionMax,
         rerollsLeft: 0,
-        // Authentic Contra 3-Lives lives inside CombatWorld; no external revive coins
         reviveCoins: 0,
         adReviveUsed: true,
         gold: 0,
@@ -3230,33 +3550,235 @@ class AbyssApp {
         duosTriggered: 0,
         challenge: null,
       };
+      this.startCombatRoom({
+        roomMode: 'hero_trial',
+        act: spec.act,
+        layer: spec.floor - 1,
+        bgKey: spec.bgKey,
+        seed: spec.seed,
+        heroTrialSpec: spec,
+      });
+      this.showToast(`🏛️ ${spec.towerName} · ${spec.title} — ${spec.subtitle}`, 'epic');
+    });
+  }
+
+  private handleHeroTrialCleared(payload: CombatRoomClearPayload): void {
+    const spec = this.activeHeroTrial ?? (
+      payload.heroTrialClass && payload.heroTrialFloor
+        ? getHeroTrialSpec(payload.heroTrialClass, payload.heroTrialFloor)
+        : null
+    );
+    if (!spec) {
+      this.enterHub();
+      return;
+    }
+    this.scene = 'victory_cards';
+    this.resetAllInputs();
+    this.syncViewportMode();
+    this.updatePresence();
+    this.audio.playSfx('epic_fanfare');
+
+    const settled = applyHeroTrialClear(this.save, spec.classId, spec.floor);
+    let nextSave = recordHeroRosterProgress(settled.save, spec.classId);
+    if (this.save.coopConfig?.enabled) {
+      nextSave = recordAchievementMedal(nextSave, V3_ACHIEVEMENT_MEDALS.coopClear);
+    }
+    this.awardBattlePassXp(90 + spec.floor * 25, false);
+    telemetry.track('hero_trial_clear', {
+      classId: spec.classId,
+      act: spec.floor,
+      durationSec: Math.round(payload.clearTimeSec),
+      kills: payload.kills,
+      maxCombo: payload.maxCombo,
+      channel: this.channel,
+    });
+    this.save = this.evaluateAndSyncAchievements(nextSave);
+    this.persist();
+    this.syncProgressionCosmetics(true);
+    clearRunSnapshot();
+    this.run = null;
+    this.activeHeroTrial = null;
+
+    const r = settled.result;
+    const hasNext = spec.floor < HERO_TRIAL_FLOORS;
+    const linesHtml = r.rewardLines.map((l) => `<div style="font-size:13px;color:#ffe6aa">${l}</div>`).join('');
+    this.modalLayer.innerHTML = `
+      <div class="contra-clear-modal" id="hero-trial-clear-modal" role="dialog" aria-modal="true">
+        <div class="ornate-panel contra-clear-card">
+          <div class="badge-pill" style="align-self:center;border-color:#5ce6ff;color:#b8f4ff">🏛️ ${spec.towerName} · ${spec.title}</div>
+          <h2 style="margin:0;color:#ffe69b;font-size:24px">${r.isMasterClear ? '👑 职业试炼塔登顶！' : '试炼通关！'}</h2>
+          <div style="font-size:12px;color:#d6c7e6">${spec.heroName} · ${payload.clearTimeSec.toFixed(1)}s · 最高连击 ${payload.maxCombo}</div>
+          <div style="display:flex;flex-direction:column;gap:6px;padding:10px;background:rgba(16,12,26,0.75);border-radius:8px;border:1px solid rgba(255,210,76,0.35)">
+            ${linesHtml}
+          </div>
+          <div class="contra-clear-actions">
+            ${hasNext ? `<button class="gold-btn" id="trial-next-btn" type="button">挑战第 ${spec.floor + 1} 层 ▶</button>` : ''}
+            <button class="iron-btn" id="trial-replay-btn" type="button">再战本层</button>
+            <button class="iron-btn" id="trial-hub-btn" type="button">返回破晓营地</button>
+          </div>
+        </div>
+      </div>
+    `;
+    this.modalLayer.querySelector('#trial-next-btn')?.addEventListener('click', () => {
+      this.modalLayer.innerHTML = '';
+      this.startHeroTrial(spec.classId, spec.floor + 1);
+    });
+    this.modalLayer.querySelector('#trial-replay-btn')?.addEventListener('click', () => {
+      this.modalLayer.innerHTML = '';
+      this.startHeroTrial(spec.classId, spec.floor);
+    });
+    this.modalLayer.querySelector('#trial-hub-btn')?.addEventListener('click', () => {
+      this.modalLayer.innerHTML = '';
+      this.enterHub();
+    });
+  }
+
+  private startContraStage(
+    stageIndex: number,
+    subMode: ContraSubMode = 'standard',
+    arcadeCarry?: {
+      startStage: number;
+      offset: number;
+      lives: number;
+      weapon: ContraWeaponId | null;
+      reserveWeapon: ContraWeaponId | null;
+      bombs: number;
+      score: number;
+    },
+  ): void {
+    const unlocked = Math.max(1, this.save.records.contraUnlockedStage ?? 1);
+    const requested = Math.max(1, Math.min(CONTRA_STAGE_COUNT, Math.round(stageIndex)));
+    if (!arcadeCarry && requested > unlocked) {
+      this.showToast(`请先通关第 ${requested - 1} 关解锁该关卡！`, 'warn');
+      return;
+    }
+    const stage = getContraStage(requested);
+    const modeDef = getContraSubModeDef(subMode);
+    this.activeContraSubMode = subMode;
+    this.activeArcadeStreak =
+      subMode === 'arcade_5stage'
+        ? arcadeCarry ?? {
+            startStage: requested,
+            offset: 0,
+            lives: modeDef.startingLives,
+            weapon: null,
+            reserveWeapon: null,
+            bombs: Math.min(CONTRA_MAX_BOMBS, 2),
+            score: 0,
+          }
+        : null;
+
+    const launch = () => {
+      const talents = computeTalentBonuses(this.save.talents);
+      const potionMax = 3 + talents.potionMaxBonus;
+      this.runEquippedOverrides = {};
+      this.pendingAspectOffer = false;
+      this.aspectDraftOptions = [];
+      const nextRun: ActiveRunState = {
+        map: generateRunMap({ seed: 20200 + stage.stageIndex }),
+        classId: this.save.selectedClass,
+        difficultyId: this.save.selectedDifficulty,
+        isDaily: false,
+        hpRatio: 1,
+        mpRatio: 1,
+        awakeningCharge: 35,
+        potions: { hp: potionMax, mp: potionMax },
+        potionMax,
+        rerollsLeft: 0,
+        // Iron Assault lives live inside CombatWorld; no external revive coins
+        reviveCoins: 0,
+        adReviveUsed: true,
+        gold: 0,
+        crystalsEarned: 0,
+        soulsEarned: 0,
+        itemsLooted: [],
+        boonIds: [],
+        duoIds: [],
+        campBonusAtkPct: 0,
+        endlessDepth: 0,
+        extractionMult: 1,
+        kills: 0,
+        elitesKilled: 0,
+        bossesKilled: 0,
+        pillarsCleared: 0,
+        treasureGoblinsKilled: 0,
+        maxCombo: 0,
+        duosTriggered: 0,
+        challenge: null,
+      };
+      this.run = nextRun;
       telemetry.track('contra_stage_start', {
-        classId: this.run.classId,
-        difficultyId: this.run.difficultyId,
+        classId: nextRun.classId,
+        difficultyId: nextRun.difficultyId,
         contraStage: stage.stageIndex,
         channel: this.channel,
         demoMode: this.channel === 'demo',
       });
       this.startCombatRoom({
         roomMode: 'contra_assault',
-        act: stage.stageIndex,
+        act: ((stage.stageIndex - 1) % ACT_COUNT) + 1,
         layer: 0,
         bgKey: stage.bgKey,
         contraStageIndex: stage.stageIndex,
+        contraSubMode: subMode,
+        arcadeStageOffset: this.activeArcadeStreak?.offset ?? 0,
+        initialContraLives: this.activeArcadeStreak?.lives,
+        initialContraWeapon: this.activeArcadeStreak?.weapon,
+        initialContraReserveWeapon: this.activeArcadeStreak?.reserveWeapon,
+        initialContraBombs: this.activeArcadeStreak?.bombs,
+        initialContraScore: this.activeArcadeStreak?.score,
       });
-      this.showToast(`🔥 ${stage.name} · ${stage.subtitle}`, 'epic');
-    });
+      const subTag = subMode === 'arcade_5stage'
+        ? ` · 街机连打 ${(this.activeArcadeStreak?.offset ?? 0) + 1}/5`
+        : subMode === 'hardcore_1life'
+          ? ' · 极限一命'
+          : '';
+      this.showToast(`🔥 ${stage.name}${subTag} · ${stage.subtitle}`, 'epic');
+    };
+
+    if (arcadeCarry) {
+      launch();
+    } else {
+      this.confirmDiscardPendingRun(launch);
+    }
   }
 
   private handleContraStageCleared(payload: CombatRoomClearPayload): void {
     const run = this.run;
     if (!run) return;
     const stageIndex = payload.contraStageIndex ?? this.world?.contraStageIndex ?? 1;
+    const subMode = payload.contraSubMode ?? this.activeContraSubMode ?? 'standard';
     const livesLeft = payload.contraLivesLeft ?? this.world?.contraLives ?? 1;
     const score = payload.contraScore ?? this.world?.contraScore ?? 0;
     const stage = getContraStage(stageIndex);
     const classId = run.classId;
     const isEn = getLocale() === 'en-US';
+
+    // 5-Stage Arcade Streak: carry over lives/weapons/bombs/score across stages 1..4
+    if (subMode === 'arcade_5stage' && this.activeArcadeStreak) {
+      const nextOffset = this.activeArcadeStreak.offset + 1;
+      if (nextOffset < 5 && stageIndex < CONTRA_STAGE_COUNT) {
+        const carry = {
+          startStage: this.activeArcadeStreak.startStage,
+          offset: nextOffset,
+          lives: livesLeft,
+          weapon: this.world?.contraWeapon ?? null,
+          reserveWeapon: this.world?.contraReserveWeapon ?? null,
+          bombs: this.world?.contraNovaBombs ?? 1,
+          score,
+        };
+        const stepSettled = applyContraClearToSave(this.save, stageIndex, livesLeft, score, subMode, nextOffset);
+        this.save = this.evaluateAndSyncAchievements(stepSettled.save);
+        this.persist();
+        this.showToast(`🔥 街机连打 ${nextOffset}/5 突破！战利品与火力继承进入第 ${stageIndex + 1} 关！`, 'epic');
+        this.startContraStage(stageIndex + 1, 'arcade_5stage', carry);
+        return;
+      }
+    }
+
+    const arcadeProgressStage =
+      subMode === 'arcade_5stage' ? (this.activeArcadeStreak?.offset ?? 0) + 1 : undefined;
+    this.activeArcadeStreak = null;
 
     this.scene = 'victory_cards';
     this.resetAllInputs();
@@ -3264,9 +3786,19 @@ class AbyssApp {
     this.updatePresence();
     this.audio.playSfx('epic_fanfare');
 
-    // Apply Contra stage rewards, best score, unlock next stage & 10-hero roster progress
-    const settled = applyContraClearToSave(this.save, stageIndex, livesLeft, score);
+    // Apply Iron Assault stage rewards, best score, unlock next stage & 10-hero roster progress
+    const settled = applyContraClearToSave(
+      this.save,
+      stageIndex,
+      livesLeft,
+      score,
+      subMode,
+      arcadeProgressStage,
+    );
     let nextSave = recordHeroRosterProgress(settled.save, classId);
+    if (this.save.coopConfig?.enabled) {
+      nextSave = recordAchievementMedal(nextSave, V3_ACHIEVEMENT_MEDALS.coopClear);
+    }
     nextSave = {
       ...nextSave,
       stats: {
@@ -3290,6 +3822,12 @@ class AbyssApp {
     }
 
     this.awardBattlePassXp(settled.reward.battlePassXp, false);
+    void submitLeaderboardScore('iron_assault', {
+      playerName: this.save.onlineProfileName || '破晓旅人',
+      classId,
+      score,
+      detail: `Stage ${stageIndex} · ${getContraSubModeDef(subMode).name}`,
+    }).catch(() => undefined);
     telemetry.track('contra_stage_clear', {
       classId,
       difficultyId: run.difficultyId,
@@ -3312,15 +3850,16 @@ class AbyssApp {
     const hasNext = stageIndex < CONTRA_STAGE_COUNT;
     const titleText = hasNext ? t('contra.clear.title') : t('contra.clear.allClearTitle');
     const stageTitle = isEn
-      ? `Stage ${stageIndex} · ${t(`contra.stage.${stageIndex}`)}`
+      ? `Iron Assault Stage ${stageIndex} · ${stage.shortName}`
       : stage.name;
     const bestScore = this.save.records.contraBestScores?.[stageIndex] ?? score;
     const r = settled.reward;
+    const coreLine = r.reforgeCores > 0 ? ` · +${r.reforgeCores} 重铸核心` : '';
 
     this.modalLayer.innerHTML = `
       <div class="contra-clear-modal" id="contra-clear-modal" role="dialog" aria-modal="true">
         <div class="ornate-panel contra-clear-card">
-          <div class="badge-pill" style="align-self:center;border-color:#ff7b4a;color:#ffd994">${stageTitle}</div>
+          <div class="badge-pill" style="align-self:center;border-color:#ff7b4a;color:#ffd994">${stageTitle} · ${getContraSubModeDef(subMode).name}</div>
           <h2 style="margin:0;color:#ffe69b;font-size:24px">${titleText}</h2>
           <div class="contra-clear-rank" title="Rank ${r.rank}">${r.rank}</div>
           <div style="font-size:12px;color:#d6c7e6">
@@ -3337,7 +3876,7 @@ class AbyssApp {
             </div>
             <div class="contra-clear-stat">
               <span style="font-size:11px;color:#b8abc8">通关战利品</span>
-              <strong style="font-size:13px;color:#ffd24c">+${r.gold} 金币 · +${r.crystals} 💎 · +${r.shards} 残片</strong>
+              <strong style="font-size:13px;color:#ffd24c">+${r.gold} 金币 · +${r.crystals} 💎 · +${r.shards} 残片${coreLine}</strong>
             </div>
             <div class="contra-clear-stat">
               <span style="font-size:11px;color:#b8abc8">成长经验</span>
@@ -3359,11 +3898,11 @@ class AbyssApp {
 
     this.modalLayer.querySelector('#contra-next-btn')?.addEventListener('click', () => {
       this.modalLayer.innerHTML = '';
-      this.startContraStage(stageIndex + 1);
+      this.startContraStage(stageIndex + 1, subMode);
     });
     this.modalLayer.querySelector('#contra-replay-btn')?.addEventListener('click', () => {
       this.modalLayer.innerHTML = '';
-      this.startContraStage(stageIndex);
+      this.startContraStage(stageIndex, subMode);
     });
     this.modalLayer.querySelector('#contra-hub-btn')?.addEventListener('click', () => {
       this.modalLayer.innerHTML = '';
@@ -3439,8 +3978,11 @@ class AbyssApp {
           this.enterMap();
         } else {
           this.run.endlessDepth += 1;
+          const mutators = rollEndlessMutators(this.run.map.seed, this.run.endlessDepth);
+          this.run.endlessMutatorIds = mutators.map((m) => m.id);
+          const mutLabel = mutators.length > 0 ? ` · 词缀：${mutators.map((m) => m.name).join(' / ')}` : '';
           this.showToast(
-            `撕裂无尽深渊第 ${this.run.endlessDepth} 层 · 收益倍率 ×${nextMult.toFixed(1)}`,
+            `撕裂无尽深渊第 ${this.run.endlessDepth} 层 · 收益倍率 ×${nextMult.toFixed(1)}${mutLabel}`,
             'epic',
           );
           this.startCombatRoom({
@@ -3449,6 +3991,7 @@ class AbyssApp {
             layer: LAYERS_PER_ACT - 1,
             endlessDepth: this.run.endlessDepth,
             bgKey: 'bg-abyss',
+            endlessMutators: mutators,
           });
         }
       },
@@ -3811,9 +4354,41 @@ class AbyssApp {
 
     if (cleared) {
       next = recordHeroRosterProgress(next, run.classId);
+      if ((run.relicIds?.length ?? 0) > 0) {
+        next = recordAchievementMedal(next, V3_ACHIEVEMENT_MEDALS.cursedRelicClear);
+      }
+      if (this.save.coopConfig?.enabled) {
+        next = recordAchievementMedal(next, V3_ACHIEVEMENT_MEDALS.coopClear);
+      }
     }
     if (fullClear && run.map.currentAct >= ACT_COUNT) {
       next = recordAchievementMedal(next, V2_ACHIEVEMENT_MEDALS.campaign5ActClear);
+    }
+    const profileName = next.onlineProfileName || '破晓旅人';
+    if (cleared && run.isDaily && (run.combatSeconds ?? 0) > 0) {
+      void submitLeaderboardScore('daily', {
+        playerName: profileName,
+        classId: run.classId,
+        score: Math.round(run.combatSeconds ?? 0),
+        detail: `Act ${run.map.currentAct} · 每日深渊`,
+      }).catch(() => undefined);
+    }
+    if (fullClear && run.weekKey && run.weeklySeconds != null) {
+      void submitLeaderboardScore('weekly', {
+        playerName: profileName,
+        classId: run.classId,
+        score: Math.round(run.weeklySeconds),
+        detail: `周榜 ${run.weekKey}`,
+      }).catch(() => undefined);
+    }
+    if (run.endlessDepth > 0) {
+      next = recordEndlessMutatorDepth(next, run.endlessDepth, run.endlessMutatorIds?.length ?? 0);
+      void submitLeaderboardScore('endless', {
+        playerName: profileName,
+        classId: run.classId,
+        score: run.endlessDepth,
+        detail: `无尽深潜 ${run.endlessDepth} 层`,
+      }).catch(() => undefined);
     }
 
     this.save = this.evaluateAndSyncAchievements(next);
@@ -3822,6 +4397,7 @@ class AbyssApp {
     clearRunSnapshot();
     this.run = null;
     this.runEquippedOverrides = {};
+    this.runEventFlags = [];
     this.pendingAspectOffer = false;
     this.aspectDraftOptions = [];
     for (const [msg, tone] of notes) this.showToast(msg, tone);
@@ -3936,6 +4512,10 @@ class AbyssApp {
         } else if (inputBindings.matches('potionMp', e.code)) {
           this.hud?.triggerButtonPress('pot-mp');
           this.world.usePotion('mp');
+        } else if (this.world.roomMode === 'contra_assault' && e.code === 'KeyR' && !e.repeat) {
+          this.world.swapContraWeapon();
+        } else if (this.world.roomMode === 'contra_assault' && e.code === 'KeyB' && !e.repeat) {
+          this.world.triggerNovaBomb();
         }
       }
     });
@@ -3983,6 +4563,23 @@ class AbyssApp {
   }
 
   private setKeyInput(code: string, down: boolean): void {
+    // Local 2P same-screen controls (Arrow keys + Numpad 1/2/3/0) when local_2p Co-op is enabled
+    const local2p = Boolean(
+      this.save.coopConfig?.enabled && this.save.coopConfig.controlMode === 'local_2p',
+    );
+    if (local2p) {
+      if (code === 'ArrowLeft') { this.p2KeyInput.left = down; return; }
+      if (code === 'ArrowRight') { this.p2KeyInput.right = down; return; }
+      if (code === 'ArrowUp') { this.p2KeyInput.up = down; return; }
+      if (code === 'ArrowDown') { this.p2KeyInput.down = down; return; }
+      if (code === 'Numpad1' || code === 'Numpad0') { this.p2KeyInput.attack = down; return; }
+      if (code === 'Numpad2') { this.p2KeyInput.jump = down; return; }
+      if (code === 'Numpad3') { this.p2KeyInput.dash = down; return; }
+    }
+    if (code === 'KeyC') {
+      this.keyInput.crouch = down;
+      return;
+    }
     if (inputBindings.matches('moveLeft', code)) this.keyInput.left = down;
     else if (inputBindings.matches('moveRight', code)) this.keyInput.right = down;
     else if (inputBindings.matches('moveUp', code)) this.keyInput.up = down;

@@ -1,5 +1,6 @@
 import {
   COMBO_DECAY_SEC,
+  CONTRA_STAGE_COUNT,
   CONTRA_STAGE_W,
   DASH_CADENCE_PX,
   DIFFICULTIES,
@@ -38,18 +39,30 @@ import {
   computeCombatHint,
   computeCombatNavigation,
   computeDirectorState,
+  generateRoomHazards,
   getActDifficultyCurve,
   getActDirectorSpec,
   updateRunFlowRating,
 } from '../systems/stage-director.ts';
 import {
   CONTRA_BARRIER_DURATION,
+  CONTRA_MAX_BOMBS,
   CONTRA_MAX_LIVES,
   CONTRA_POWERUP_META,
+  CONTRA_START_BOMBS,
   CONTRA_WEAPON_DEFS,
   getContraStage,
+  getContraSubModeDef,
   type ContraStageDef,
 } from '../systems/contra.ts';
+import { aggregateRelicEffects } from '../data/relics.ts';
+import {
+  aggregateEndlessMutatorMods,
+  getEndlessMilestoneTwinBosses,
+  isEndlessMilestoneDepth,
+  type AggregatedEndlessMutatorMods,
+} from '../systems/endless.ts';
+import type { HeroTrialFloorSpec } from '../systems/hero-trials.ts';
 import {
   getComboFeverBonus,
   pickHigherComboRank,
@@ -87,14 +100,21 @@ import type {
   CombatRoomClearPayload,
   ComboRank,
   ContraCapsuleEntity,
+  ContraHazardZone,
+  ContraPlatform,
   ContraPowerupDrop,
   ContraPowerupKind,
+  ContraRescuePod,
   ContraRunSnapshot,
+  ContraSubMode,
   ContraWeaponId,
+  CoopModeConfig,
+  CoopPartnerSnapshot,
   DestructibleProp,
   DifficultyId,
   EliteAffixId,
   ElementTag,
+  EndlessMutatorDef,
   EnemyId,
   EquipmentItem,
   FloorDecal,
@@ -106,9 +126,11 @@ import type {
   Particle,
   ProjectileEntity,
   Rarity,
+  RoomHazardEntity,
   RoomModifier,
   RoomMode,
   SceneId,
+  SetId,
   TelegraphZone,
   VfxEvent,
   VoidRiftZone,
@@ -163,10 +185,32 @@ export interface CombatWorldOptions {
   timeTrial?: boolean;
   /** Optional explicit enemy HP multiplier override for challenge stages */
   enemyHpMult?: number;
+  /** Optional explicit enemy ATK multiplier override for Master challenges / Hero Trials */
+  enemyAtkMult?: number;
+  /** Optional explicit Boss EnemyId override (e.g. Boss Rush 5-boss sequence) */
+  bossIdOverride?: EnemyId;
   /** Equipped cosmetic dash/kill VFX trail colors (purely visual). */
   cosmeticTrail?: { id: string; primaryColor: string; secondaryColor: string } | null;
-  /** Contra Assault stage index (1..5), used when roomMode === 'contra_assault' */
+  /** Iron Assault stage index (1..99), used when roomMode === 'contra_assault' */
   contraStageIndex?: number;
+  /** Iron Assault sub-mode: standard (3 lives), hardcore_1life (1 life, 1.5x), arcade_5stage */
+  contraSubMode?: ContraSubMode;
+  /** Current 0..4 offset inside a 5-stage Arcade streak */
+  arcadeStageOffset?: number;
+  /** Optional carryover state for 5-stage Arcade streak */
+  initialContraLives?: number;
+  initialContraWeapon?: ContraWeaponId | null;
+  initialContraReserveWeapon?: ContraWeaponId | null;
+  initialContraBombs?: number;
+  initialContraScore?: number;
+  /** Owned Cursed / Epic Relic IDs for this run */
+  relicIds?: string[];
+  /** Active Endless Abyss mutators */
+  endlessMutators?: EndlessMutatorDef[];
+  /** Bespoke Hero Trial Tower floor specification */
+  heroTrialSpec?: HeroTrialFloorSpec;
+  /** Optional 2P Co-op configuration (AI Buddy or Local 2P) */
+  coopConfig?: CoopModeConfig;
   audio?: AudioEngine;
   callbacks: WorldCombatCallbacks;
 }
@@ -218,17 +262,38 @@ export class CombatWorld {
   public floatingTexts: FloatingText[] = [];
   public afterimages: AfterimageGhost[] = [];
 
-  // Contra-Style Assault Mode live state (publicly readable by renderer & tests)
+  // Iron Assault Mode live state (publicly readable by renderer & tests)
   public contraStage: ContraStageDef | null = null;
   public contraStageIndex = 1;
+  public contraSubMode: ContraSubMode = 'standard';
+  public contraMaxLives = CONTRA_MAX_LIVES;
+  public contraArcadeStageOffset = 0;
   public contraCapsules: ContraCapsuleEntity[] = [];
   public contraDrops: ContraPowerupDrop[] = [];
+  public contraPlatforms: ContraPlatform[] = [];
+  public contraHazards: ContraHazardZone[] = [];
+  public contraRescuePods: ContraRescuePod[] = [];
   public contraLives = CONTRA_MAX_LIVES;
   public contraScore = 0;
   public contraWeapon: ContraWeaponId | null = null;
+  public contraReserveWeapon: ContraWeaponId | null = null;
   public contraWeaponLevel = 1;
   public contraBarrierTimer = 0;
+  public contraNovaBombs = Math.max(2, CONTRA_START_BOMBS);
+  public contraAimAngleDeg = 0;
+  public contraCrouching = false;
+  public contraRescues = 0;
+  public contraBossArmorBroken = false;
   private contraFireCooldown = 0;
+  private contraDropThroughTimer = 0;
+  private contraHazardDamageCd = 0;
+  private contraInitialCarryover: {
+    lives?: number;
+    weapon?: ContraWeaponId | null;
+    reserveWeapon?: ContraWeaponId | null;
+    bombs?: number;
+    score?: number;
+  } = {};
   private contraTriggeredZones = new Set<string>();
   private contraTriggeredCapsules = new Set<string>();
   private contraBossSpawned = false;
@@ -236,6 +301,38 @@ export class CombatWorld {
   private contraActiveLockZoneId: string | null = null;
   private contraCameraLockX: number | null = null;
   private contraCheckpointLabel = '';
+
+  // v3.0.0 Relics, Biome Room Hazards, Endless Mutators, Hero Trials & 2P Co-op
+  public relicIds: string[] = [];
+  public roomHazards: RoomHazardEntity[] = [];
+  public activeMutators: EndlessMutatorDef[] = [];
+  public heroTrialSpec: HeroTrialFloorSpec | null = null;
+  public coopConfig: CoopModeConfig | null = null;
+  public coopPartner: Actor | null = null;
+  private coopPartnerReviveTimer = 0;
+  private coopPartnerWeapon: ContraWeaponId | null = null;
+  private coopPartnerAiCd = 0;
+  private coopPartnerSkillCd = 0;
+  private coopPartnerPrevInput: InputState = {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    jump: false,
+    attack: false,
+    dash: false,
+  };
+  private mutatorMods: AggregatedEndlessMutatorMods = aggregateEndlessMutatorMods([]);
+  private endlessMeteorTimer = 4.2;
+  private roomHazardTickCd = 0;
+  private heroTrialTimeLimitSec = 0;
+  private enemyAtkMultOverride = 1;
+  private bossIdOverride: EnemyId | null = null;
+  private relicMaxHpMult = 1;
+  private relicGoldMult = 1;
+  private relicCrystalMult = 1;
+  private roomSeed = 424242;
+  private projVzMap = new Map<number, number>();
 
   public mods: BoonCombatMods;
   public boonIds: string[];
@@ -395,6 +492,9 @@ export class CombatWorld {
     p.moveY = input.moveY;
     p.sprint = input.sprint;
     p.airSlam = input.airSlam;
+    p.swapWeapon = input.swapWeapon;
+    p.novaBomb = input.novaBomb;
+    p.crouch = input.crouch;
   }
 
   private findEnemyById(id: number): Actor | undefined {
@@ -427,8 +527,23 @@ export class CombatWorld {
     this.isDaily = Boolean(opts.isDaily);
     this.bossPair = Boolean(opts.bossPair);
     this.modifier = opts.modifier ?? null;
+    this.heroTrialSpec = opts.heroTrialSpec ?? null;
+    this.bossIdOverride = opts.bossIdOverride ?? null;
+    this.contraSubMode = opts.contraSubMode ?? 'standard';
+    this.contraMaxLives = getContraSubModeDef(this.contraSubMode).startingLives;
+    this.contraArcadeStageOffset = Math.max(0, Math.floor(opts.arcadeStageOffset ?? 0));
+    this.contraInitialCarryover = {
+      lives: opts.initialContraLives,
+      weapon: opts.initialContraWeapon,
+      reserveWeapon: opts.initialContraReserveWeapon,
+      bombs: opts.initialContraBombs,
+      score: opts.initialContraScore,
+    };
     if (this.roomMode === 'contra_assault') {
-      this.contraStageIndex = Math.max(1, Math.min(5, Math.round(opts.contraStageIndex ?? this.act ?? 1)));
+      this.contraStageIndex = Math.max(
+        1,
+        Math.min(CONTRA_STAGE_COUNT, Math.round(opts.contraStageIndex ?? this.act ?? 1)),
+      );
       this.contraStage = getContraStage(this.contraStageIndex);
       this.roomWidth = this.contraStage.stageLength || CONTRA_STAGE_W;
     } else {
@@ -436,18 +551,47 @@ export class CombatWorld {
     }
     this.bgKey =
       opts.bgKey ??
-      (this.contraStage
-        ? this.contraStage.bgKey
-        : this.roomMode === 'endless_abyss'
-          ? 'bg-abyss'
-          : getActDirectorSpec(this.act).bgKey);
+      (this.heroTrialSpec
+        ? this.heroTrialSpec.bgKey
+        : this.contraStage
+          ? this.contraStage.bgKey
+          : this.roomMode === 'endless_abyss'
+            ? 'bg-abyss'
+            : getActDirectorSpec(this.act).bgKey);
 
     const seed =
       opts.seed ??
-      ((this.act * 9187 + this.layer * 1301 + this.endlessDepth * 547 + 424242) >>> 0);
+      (this.heroTrialSpec?.seed ??
+        ((this.act * 9187 + this.layer * 1301 + this.endlessDepth * 547 + 424242) >>> 0));
+    this.roomSeed = seed;
     this.rng = createMulberry32(seed);
     this.vfxRng = createMulberry32((seed ^ 0x9e3779b9) >>> 0);
     this.mods = opts.mods ? { ...opts.mods, activeSets: { ...opts.mods.activeSets } } : createDefaultBoonMods();
+
+    // Relics, Endless Mutators & Hero Trial condition modifiers
+    this.relicIds = [...(opts.relicIds ?? [])];
+    const relicFx = aggregateRelicEffects(this.relicIds);
+    this.relicMaxHpMult = relicFx.maxHpMult;
+    this.relicGoldMult = 1 + relicFx.goldMultBonus;
+    this.relicCrystalMult = 1 + relicFx.crystalMultBonus;
+
+    this.activeMutators = [...(opts.endlessMutators ?? [])];
+    this.mutatorMods = aggregateEndlessMutatorMods(this.activeMutators);
+    if (this.mutatorMods.playerCritBonus > 0) {
+      this.mods.critRateBonus += this.mutatorMods.playerCritBonus;
+    }
+    if (this.mutatorMods.playerCdrBonus > 0) {
+      this.mods.cdrPct += this.mutatorMods.playerCdrBonus;
+    }
+
+    if (this.heroTrialSpec) {
+      const cond = this.heroTrialSpec.condition;
+      if (cond.playerAtkPct) this.mods.atkPct += cond.playerAtkPct;
+      if (cond.playerCdrPct) this.mods.cdrPct += cond.playerCdrPct;
+      if (cond.playerCritBonus) this.mods.critRateBonus += cond.playerCritBonus;
+      this.heroTrialTimeLimitSec = cond.timeLimitSec ?? 0;
+    }
+
     if (this.modifier) {
       this.mods.atkPct += this.modifier.playerAtkPct;
       this.mods.chillChance += this.modifier.chillChance;
@@ -463,23 +607,33 @@ export class CombatWorld {
     this.aspectId = opts.aspectId ?? null;
     this.cosmeticTrail = opts.cosmeticTrail ?? null;
 
-    // Calibrate zero-boon Time Trial stages cleanly in both live runs and headless playtest
+    // Calibrate zero-boon Time Trial & Challenge / Hero Trial multipliers cleanly
     const inferredTimeTrial =
       Boolean(opts.timeTrial) ||
       (this.roomMode === 'combat' &&
         this.boonIds.length === 0 &&
-        (opts.seed === 71001 || opts.seed === 71002 || opts.seed === 71003));
+        (opts.seed === 71001 || opts.seed === 71002 || opts.seed === 71003 || opts.seed === 71004 || opts.seed === 71005));
     if (opts.enemyHpMult !== undefined && Number.isFinite(opts.enemyHpMult)) {
       this.timeTrialHpMult = clamp(opts.enemyHpMult, 0.25, 3);
+    } else if (this.heroTrialSpec) {
+      this.timeTrialHpMult = clamp(this.heroTrialSpec.condition.enemyHpMult, 0.5, 3);
     } else if (inferredTimeTrial) {
       this.timeTrialHpMult = this.act <= 1 ? 0.9 : this.act === 2 ? 0.76 : 0.48;
+    }
+    if (opts.enemyAtkMult !== undefined && Number.isFinite(opts.enemyAtkMult)) {
+      this.enemyAtkMultOverride = clamp(opts.enemyAtkMult, 0.5, 3);
+    } else if (this.heroTrialSpec) {
+      this.enemyAtkMultOverride = clamp(this.heroTrialSpec.condition.enemyAtkMult, 0.5, 3);
     }
 
     this.bonuses = opts.playerBonuses ?? {};
     const diffPotionDelta =
       this.difficultyId === 'king' ? -2 : this.difficultyId === 'master' ? -1 : 0;
-    const minPots = this.difficultyId === 'king' ? 1 : 2;
-    this.potionMax = Math.max(minPots, (this.bonuses.potionMax ?? 3) + diffPotionDelta);
+    const minPots = this.difficultyId === 'king' || relicFx.potionDelta < 0 ? 1 : 2;
+    this.potionMax = Math.max(
+      minPots,
+      (this.bonuses.potionMax ?? 3) + diffPotionDelta + relicFx.potionDelta,
+    );
     const mpBonusPots = this.classId === 'elementalist' ? 1 : 0;
     this.potions = opts.initialPotions
       ? {
@@ -493,11 +647,18 @@ export class CombatWorld {
     this.runFlowRating = opts.initialFlowRating ?? 0;
     this.touchLayout = Boolean(opts.touchLayout);
 
+    const startHpRatio = this.heroTrialSpec?.condition.startHpRatio ?? opts.initialHpRatio ?? 1;
     this.player = this.createPlayer(
-      opts.initialHpRatio ?? 1,
+      startHpRatio,
       opts.initialMpRatio ?? 1,
       opts.initialAwakening ?? 35,
     );
+
+    // Optional 2P Co-op Partner Hero (AI Buddy or Local 2P)
+    this.coopConfig = opts.coopConfig?.enabled ? { ...opts.coopConfig } : null;
+    if (this.coopConfig?.enabled) {
+      this.coopPartner = this.createCoopPartner(this.coopConfig.partnerClassId);
+    }
     this.waveStartHpRatio = this.player.hp / Math.max(1, this.player.maxHp);
     this.directorState = computeDirectorState({
       act: this.act,
@@ -533,7 +694,8 @@ export class CombatWorld {
       120,
       Math.round(
         (def.maxHp + (this.bonuses.flatHp ?? 0) + this.mods.maxHpBonus) *
-          (this.modifier?.playerHpMult ?? 1),
+          (this.modifier?.playerHpMult ?? 1) *
+          this.relicMaxHpMult,
       ),
     );
     const maxMp = Math.max(
@@ -632,7 +794,31 @@ export class CombatWorld {
       return;
     }
 
+    // Generate interactive biome hazards for campaign / endless / hero trial rooms
+    this.roomHazards = generateRoomHazards(this.act, this.roomSeed, this.roomMode);
+
     const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
+    if (this.roomMode === 'hero_trial' && this.heroTrialSpec) {
+      const spec = this.heroTrialSpec;
+      this.totalWaves = Math.max(1, spec.waves.length);
+      this.waveIndex = 1;
+      if (spec.condition.timeLimitSec && spec.condition.timeLimitSec > 0) {
+        this.roomTrialState = {
+          kind: 'speed',
+          target: spec.condition.timeLimitSec,
+          label: `${spec.towerName} · ${spec.condition.label}`,
+          rewardCrystals: 0,
+          rewardGold: 0,
+          completed: false,
+          failed: false,
+          rewarded: false,
+        };
+      }
+      this.spawnProp('crate', 560, FLOOR_MIN_Y + 32);
+      this.spawnProp('explosive_barrel', 1020, midY);
+      this.spawnHeroTrialWave(1);
+      return;
+    }
     const themes: ReadonlyArray<'explosive' | 'frost' | 'blitz' | 'trial'> = [
       'explosive',
       'frost',
@@ -730,7 +916,7 @@ export class CombatWorld {
       // Light classes were being pinned between both bosses from the first second.
       this.spawnPairBoss('boss_tau');
       this.pairLordPending = true;
-      this.announceWave('终章 · 牛头王先行降临，魔君随后赶到!', 2.6);
+      this.announceWave('终章 · 铁角督军先行降临，深渊魔君随后赶到!', 2.6);
       return;
     }
 
@@ -738,24 +924,24 @@ export class CombatWorld {
       this.totalWaves = 1;
       this.waveIndex = 1;
       const actSpec = getActDirectorSpec(this.act);
-      const bossId: EnemyId = actSpec.bossId;
+      const bossId: EnemyId = this.bossIdOverride ?? actSpec.bossId;
       const spawnedBoss = this.spawnEnemy(bossId, 1320, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
-      spawnedBoss.name = actSpec.bossName;
-      if (actSpec.bossVariant) {
-        spawnedBoss.bossVariant = actSpec.bossVariant;
+      if (!this.bossIdOverride) {
+        spawnedBoss.name = actSpec.bossName;
+        if (actSpec.bossVariant) {
+          spawnedBoss.bossVariant = actSpec.bossVariant;
+        }
       }
       if (bossId === 'boss_tau') {
         this.spawnEnemy('goblin', 1060, FLOOR_MIN_Y + 42);
         this.spawnEnemy('goblin_thrower', 1480, FLOOR_MAX_Y - 38);
-      } else if (bossId === 'boss_iron_fortress') {
-        this.spawnEnemy('assault_trooper', 1060, FLOOR_MIN_Y + 42);
-        this.spawnEnemy('turret_bunker', 1520, FLOOR_MAX_Y - 38);
-      } else if (this.act <= 2) {
-        // Act 2 Boss (Projection) escorts keep pressure fair without double-demon pileups
+      } else if (bossId === 'boss_astral_phantom') {
         this.spawnEnemy('lugaru', 1080, FLOOR_MIN_Y + 44);
         this.spawnEnemy('goblin_thrower', 1480, FLOOR_MAX_Y - 40);
-      } else if (this.act === 4) {
-        // Act 4 Sky Citadel Archon escorts
+      } else if (bossId === 'boss_iron_fortress' || bossId === 'boss_wall_gate') {
+        this.spawnEnemy('assault_trooper', 1060, FLOOR_MIN_Y + 42);
+        this.spawnEnemy('turret_bunker', 1520, FLOOR_MAX_Y - 38);
+      } else if (bossId === 'boss_frost_archon') {
         this.spawnEnemy('shield_warden', 1080, FLOOR_MIN_Y + 44);
         this.spawnEnemy('abyss_caller', 1480, FLOOR_MAX_Y - 40);
       } else {
@@ -767,7 +953,21 @@ export class CombatWorld {
     }
 
     if (this.roomMode === 'endless_abyss') {
-      if (this.endlessDepth > 0 && this.endlessDepth % 3 === 0) {
+      if (isEndlessMilestoneDepth(this.endlessDepth)) {
+        this.totalWaves = 1;
+        this.waveIndex = 1;
+        const [bossAId, bossBId] = getEndlessMilestoneTwinBosses(this.endlessDepth);
+        const bossA = this.spawnEnemy(bossAId, 1180, FLOOR_MIN_Y + 62);
+        const bossB = this.spawnEnemy(bossBId, 1460, FLOOR_MAX_Y - 62);
+        bossA.maxHp = Math.round(bossA.maxHp * 0.68);
+        bossA.hp = bossA.maxHp;
+        bossB.maxHp = Math.round(bossB.maxHp * 0.68);
+        bossB.hp = bossB.maxHp;
+        this.announceWave(
+          `无尽深渊 ${this.endlessDepth} 层 · 双王里程碑 [${bossA.name} & ${bossB.name}]!`,
+          2.6,
+        );
+      } else if (this.endlessDepth > 0 && this.endlessDepth % 3 === 0) {
         this.totalWaves = 1;
         this.waveIndex = 1;
         const lordDef = getEnemyDef('boss_abyss_lord');
@@ -870,6 +1070,14 @@ export class CombatWorld {
     for (const plan of plans) {
       if (wave === 1) this.spawnEnemy(plan.enemyId, plan.x, plan.y);
       else this.spawnWaveEnemy(plan.enemyId, plan.x, plan.y);
+    }
+
+    // Endless Mutator: Extra Elites Vanguard adds 1 elite per wave
+    if (isEndless && this.mutatorMods.extraElites) {
+      const extraX = clamp(this.player.x + 380, ROOM_LEFT_PAD + 140, this.roomWidth - ROOM_RIGHT_PAD - 140);
+      const extraY = FLOOR_MIN_Y + 42 + this.rng() * Math.max(20, FLOOR_MAX_Y - FLOOR_MIN_Y - 84);
+      const extra = wave === 1 ? this.spawnEnemy('elite_lugaru', extraX, extraY) : this.spawnWaveEnemy('elite_lugaru', extraX, extraY);
+      extra.isElite = true;
     }
 
     // Blitz room theme: guarantee a Treasure Goblin rush in Wave 2
@@ -997,6 +1205,7 @@ export class CombatWorld {
           endlessHpScale *
           this.directorState.hpMult *
           this.timeTrialHpMult *
+          this.mutatorMods.enemyHpMult *
           (this.modifier?.enemyHpMult ?? 1),
       ),
     );
@@ -1008,6 +1217,8 @@ export class CombatWorld {
           curve.atkScale *
           endlessAtkScale *
           this.directorState.atkMult *
+          this.enemyAtkMultOverride *
+          this.mutatorMods.enemyAtkMult *
           (this.modifier?.enemyAtkMult ?? 1),
       ),
     );
@@ -1447,7 +1658,7 @@ export class CombatWorld {
     return true;
   }
 
-  public step(rawDt: number, input: InputState): void {
+  public step(rawDt: number, input: InputState, p2Input?: InputState): void {
     const realDt = clamp(sanitizeNumber(rawDt, 0), 0, 0.05);
     if (realDt <= 0) return;
     let dt = realDt;
@@ -1458,7 +1669,7 @@ export class CombatWorld {
     if (this.hurtFlashTimer > 0) this.hurtFlashTimer = Math.max(0, this.hurtFlashTimer - realDt);
     if (this.hurtHapticCooldown > 0) this.hurtHapticCooldown = Math.max(0, this.hurtHapticCooldown - realDt);
     const hpBefore = this.player.hp;
-    this.stepInner(dt, input);
+    this.stepInner(dt, input, p2Input);
     const lost = hpBefore - this.player.hp;
     if (lost > 0) {
       const heavy = lost >= this.player.maxHp * 0.08 || this.player.hp < this.player.maxHp * 0.3;
@@ -1479,7 +1690,7 @@ export class CombatWorld {
     this.slowmoTimer = Math.max(this.slowmoTimer, seconds);
   }
 
-  private stepInner(dt: number, input: InputState): void {
+  private stepInner(dt: number, input: InputState, p2Input?: InputState): void {
 
     this.simTime += dt;
     if (!this.roomCleared && !this.gameOverTriggered) {
@@ -1553,8 +1764,11 @@ export class CombatWorld {
 
     const combatCtx = this.buildCombatContext();
 
-    // Update Player
+    // Update Player & optional 2P Co-op Partner
     this.updatePlayer(dt, input, combatCtx);
+    if (this.coopPartner) {
+      this.updateCoopPartner(dt, p2Input, combatCtx);
+    }
 
     // Update Enemies AI & Kinematics (refresh live director pacing twice a second)
     if (Math.floor(this.simTime * 2) !== Math.floor((this.simTime - dt) * 2)) {
@@ -1579,7 +1793,8 @@ export class CombatWorld {
     this.updateContraAndFortressAi(dt);
 
     // Keep reusable combatCtx actors synced if boss phase spawned adds
-    if (this.allActorsBuf.length !== this.enemies.length + 1) {
+    const expectedActorCount = this.enemies.length + 1 + (this.coopPartner ? 1 : 0);
+    if (this.allActorsBuf.length !== expectedActorCount) {
       this.syncAllActorsBuf();
     }
 
@@ -1603,13 +1818,29 @@ export class CombatWorld {
     this.updateProps(dt);
     this.updateBossPylons(dt);
     this.updateLoots(dt);
+    if (this.roomHazards.length > 0) {
+      this.updateRoomHazards(dt, combatCtx);
+    }
+    if (this.activeMutators.length > 0) {
+      this.updateEndlessMutators(dt);
+    }
     if (this.roomMode === 'contra_assault') {
       this.updateContraStage(dt, combatCtx);
     }
     this.updateRoomTrial();
+    if (
+      this.roomMode === 'hero_trial' &&
+      this.heroTrialTimeLimitSec > 0 &&
+      this.runTime > this.heroTrialTimeLimitSec &&
+      !this.roomCleared &&
+      !this.gameOverTriggered
+    ) {
+      this.gameOverTriggered = true;
+      this.callbacks.onGameOver('试炼超时，未能在规定时间内肃清战场！');
+    }
     this.updateTransientVisuals(dt);
 
-    // Smooth camera tracking (supports Contra Assault 5400px scrolling + ambush/boss arena locks)
+    // Smooth camera tracking (supports Iron Assault 5400px scrolling + ambush/boss arena locks)
     const maxCamX = Math.max(0, this.roomWidth - STAGE_W);
     if (this.roomMode === 'contra_assault') {
       const desiredCamX =
@@ -1627,7 +1858,7 @@ export class CombatWorld {
       this.cameraX += (targetCamX - this.cameraX) * Math.min(1, dt * 8);
     }
 
-    // Check player death -> Contra 3-Lives Respawn or GameOver
+    // Check player death -> Iron Assault Respawn or GameOver
     if (this.player.hp <= 0 && !this.gameOverTriggered) {
       if (this.roomMode === 'contra_assault' && this.contraLives > 1) {
         this.contraLives -= 1;
@@ -1708,8 +1939,45 @@ export class CombatWorld {
     const jumpPressed = input.jump && !this.prevInput.jump;
     const dashPressed = input.dash && !this.prevInput.dash;
     const airSlamPressed = Boolean(input.airSlam && !this.prevInput.airSlam);
+    const swapWeaponPressed = Boolean(input.swapWeapon && !this.prevInput.swapWeapon);
+    const novaBombPressed = Boolean(input.novaBomb && !this.prevInput.novaBomb);
     const leftPressed = input.left && !this.prevInput.left;
     const rightPressed = input.right && !this.prevInput.right;
+
+    if (this.contraDropThroughTimer > 0) {
+      this.contraDropThroughTimer = Math.max(0, this.contraDropThroughTimer - dt);
+    }
+    if (this.roomMode === 'contra_assault') {
+      if (swapWeaponPressed) this.swapContraWeapon();
+      if (novaBombPressed) this.triggerNovaBomb();
+    }
+
+    const supportZ = this.roomMode === 'contra_assault' ? this.getSupportingPlatformZ(p) : 0;
+    const isGrounded = p.z <= supportZ + 3;
+
+    if (this.roomMode === 'contra_assault') {
+      const wantsCrouch =
+        isGrounded &&
+        p.state !== 'dead' &&
+        p.state !== 'dash' &&
+        (Boolean(input.crouch) || (input.down && !input.left && !input.right));
+      this.contraCrouching = wantsCrouch;
+      // 8-way tactical aim angle for Iron Assault
+      if (input.up && !input.left && !input.right) {
+        this.contraAimAngleDeg = -90;
+      } else if (input.up && (input.left || input.right)) {
+        this.contraAimAngleDeg = -45;
+      } else if (input.down && !isGrounded && (input.left || input.right)) {
+        this.contraAimAngleDeg = 45;
+      } else if (input.down && !isGrounded) {
+        this.contraAimAngleDeg = 90;
+      } else {
+        this.contraAimAngleDeg = 0;
+      }
+    } else {
+      this.contraCrouching = false;
+      this.contraAimAngleDeg = 0;
+    }
 
     let rawX =
       input.moveX !== undefined && Number.isFinite(input.moveX)
@@ -1728,7 +1996,7 @@ export class CombatWorld {
     const dirX = Math.abs(rawX) > 0.08 ? Math.sign(rawX) : 0;
     const dirY = Math.abs(rawY) > 0.08 ? Math.sign(rawY) : 0;
 
-    if (p.z <= 2) {
+    if (isGrounded) {
       this.coyoteTimer = 0.09;
     } else if (this.coyoteTimer > 0) {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
@@ -1925,44 +2193,57 @@ export class CombatWorld {
         } else if (input.attack && p.z <= 6 && p.state !== 'dash' && !this.airSlamActive) {
           this.startComboAttack(rawX);
         } else if (!this.airSlamActive) {
-          // Jump (with input buffer + coyote window)
-          if (this.jumpBufferTimer > 0 && (p.z <= 2 || this.coyoteTimer > 0)) {
+          // Jump (with input buffer + coyote window + Iron Assault 1-way platform drop-through)
+          if (this.jumpBufferTimer > 0 && (isGrounded || this.coyoteTimer > 0)) {
             this.jumpBufferTimer = 0;
             this.coyoteTimer = 0;
-            p.vz = classDef.jumpVz;
-            p.state = 'jump';
-            p.jumpTakeoffTimer = 0.14;
-            this.emitJumpDust(p);
+            if (this.roomMode === 'contra_assault' && supportZ > 2 && input.down) {
+              // Drop cleanly through 1-way catwalk platform
+              this.contraDropThroughTimer = 0.24;
+              this.contraCrouching = false;
+              p.z = Math.max(0, p.z - 6);
+              p.vz = -140;
+              p.state = 'jump';
+            } else {
+              this.contraCrouching = false;
+              p.vz = classDef.jumpVz;
+              p.state = 'jump';
+              p.jumpTakeoffTimer = 0.14;
+              this.emitJumpDust(p);
+            }
           }
 
           // Horizontal & Lane movement (supports continuous analog stick & outer-rim sprint)
           const feverMoveSpd = getComboFeverBonus(this.comboRank).moveSpeedPct;
           const speedMult = 1 + clamp(this.mods.moveSpeedPct + feverMoveSpd, -0.3, 1.15);
-          if (dirX !== 0 && this.prevMoveDirX !== 0 && dirX === -this.prevMoveDirX && Math.abs(p.vx) > 220 && p.z <= 2) {
+          if (dirX !== 0 && this.prevMoveDirX !== 0 && dirX === -this.prevMoveDirX && Math.abs(p.vx) > 220 && isGrounded) {
             this.emitVfx({
               kind: 'footstep',
               x: p.x,
               y: p.y,
-              z: 0,
+              z: supportZ,
               color: 'rgba(235, 222, 198, 0.72)',
               duration: 0.25,
             });
-            this.emitParticles(p.x, p.y, 2, 'rgba(220, 206, 182, 0.78)', 4, 95, false);
+            this.emitParticles(p.x, p.y, supportZ + 2, 'rgba(220, 206, 182, 0.78)', 4, 95, false);
           }
           this.prevMoveDirX = dirX;
 
           if (dirX !== 0) p.facing = dirX > 0 ? 1 : -1;
 
           const wantsDash =
+            !this.contraCrouching &&
             (this.dashKeyBuffer || Boolean(input.sprint) || p.state === 'dash') &&
             Math.abs(rawX) > 0.15;
-          const hasMoveInput = dirX !== 0 || dirY !== 0;
-          const targetVx = wantsDash
-            ? rawX * classDef.dashSpeed * speedMult
-            : rawX * classDef.moveSpeedX * speedMult;
-          const targetVy = rawY * classDef.moveSpeedY * speedMult;
+          const hasMoveInput = !this.contraCrouching && (dirX !== 0 || dirY !== 0);
+          const targetVx = this.contraCrouching
+            ? 0
+            : wantsDash
+              ? rawX * classDef.dashSpeed * speedMult
+              : rawX * classDef.moveSpeedX * speedMult;
+          const targetVy = this.contraCrouching ? 0 : rawY * classDef.moveSpeedY * speedMult;
           // Crisp ~60ms accel / ~70ms decel ramp so starting/stopping feels cohesive, never snappy or muddy
-          const blendRate = p.z > 2 ? 16 : hasMoveInput ? 24 : 22;
+          const blendRate = !isGrounded ? 16 : hasMoveInput ? 24 : 22;
           const blend = Math.min(1, dt * blendRate);
           p.vx += (targetVx - p.vx) * blend;
           p.vy += (targetVy - p.vy) * blend;
@@ -1972,7 +2253,7 @@ export class CombatWorld {
           }
           this.dashKeyBuffer = false;
           if (wantsDash) {
-            if (p.z <= 2) p.state = 'dash';
+            if (isGrounded) p.state = 'dash';
             if (Math.floor(this.simTime * 20) !== Math.floor((this.simTime - dt) * 20)) {
               const dashTint =
                 this.cosmeticTrail && this.cosmeticTrail.id !== 'default'
@@ -1980,7 +2261,7 @@ export class CombatWorld {
                   : classDef.accent;
               this.emitAfterimage(p, dashTint);
             }
-          } else if (p.z > 2) {
+          } else if (!isGrounded) {
             p.state = 'jump';
           } else {
             p.state = hasMoveInput ? 'walk' : 'idle';
@@ -2764,9 +3045,13 @@ export class CombatWorld {
       actor.landSquashTimer = Math.max(0, (actor.landSquashTimer ?? 0) - dt);
     }
 
-    // Z vertical gravity
-    if (actor.z > 0 || actor.vz !== 0) {
-      if (actor.isPlayer && this.airSlamActive && actor.z > 10) {
+    // Z vertical gravity (+ 1-way elevated steel catwalk platform landing in Iron Assault)
+    const platFloorZ =
+      actor.isPlayer && this.roomMode === 'contra_assault' && this.contraDropThroughTimer <= 0
+        ? this.getPlatformLandingZ(actor)
+        : 0;
+    if (actor.z > platFloorZ || actor.vz !== 0) {
+      if (actor.isPlayer && actor.id === this.player.id && this.airSlamActive && actor.z > 10) {
         if (Math.floor(this.simTime * 25) !== Math.floor((this.simTime - dt) * 25)) {
           this.emitAfterimage(actor, getClassDef(this.classId).accent);
         }
@@ -2774,7 +3059,42 @@ export class CombatWorld {
       const prevZ = actor.z;
       actor.z += actor.vz * dt;
       actor.vz -= GRAVITY * dt;
-      if (actor.z <= 0) {
+      // One-way platform landing when descending onto an elevated catwalk
+      let landedPlatformZ = 0;
+      if (
+        actor.isPlayer &&
+        this.roomMode === 'contra_assault' &&
+        this.contraDropThroughTimer <= 0 &&
+        actor.vz <= 0
+      ) {
+        for (let pi = 0; pi < this.contraPlatforms.length; pi++) {
+          const plat = this.contraPlatforms[pi];
+          if (
+            actor.x >= plat.x - 14 &&
+            actor.x <= plat.x + plat.width + 14 &&
+            actor.y >= plat.yMin - 18 &&
+            actor.y <= plat.yMax + 18 &&
+            prevZ >= plat.z - 8 &&
+            actor.z <= plat.z + 6 &&
+            plat.z > landedPlatformZ
+          ) {
+            landedPlatformZ = plat.z;
+          }
+        }
+      }
+      if (landedPlatformZ > 0) {
+        actor.z = landedPlatformZ;
+        actor.vz = 0;
+        if (actor.id === this.player.id) {
+          this.airComboCount = 0;
+          if (this.airSlamActive) this.airSlamActive = false;
+        }
+        if (prevZ > landedPlatformZ + 10) {
+          actor.landSquashTimer = 0.14;
+          if (actor.id === this.player.id) this.audio?.playSfx('land');
+        }
+        if (actor.state === 'jump') actor.state = 'idle';
+      } else if (actor.z <= 0) {
         // Classic DNF/arcade 1-time juggle ground-bounce for launched non-boss enemies
         if (
           !actor.isPlayer &&
@@ -3228,10 +3548,10 @@ export class CombatWorld {
       }
     }
 
-    // Contra Assault equipped special weapon overrides basic attacks (normal / air / dash)
+    // Iron Assault equipped special weapon overrides basic attacks (normal / air / dash)
     if (
       this.roomMode === 'contra_assault' &&
-      actor.isPlayer &&
+      actor.id === this.player.id &&
       this.contraWeapon &&
       (move.kind === 'normal' || move.kind === 'air' || move.kind === 'dash')
     ) {
@@ -3246,8 +3566,13 @@ export class CombatWorld {
 
     // Spawn projectile if move has one
     if (move.projectile) {
+      const aimRad =
+        actor.id === this.player.id && this.roomMode === 'contra_assault' && move.kind === 'normal'
+          ? (this.contraAimAngleDeg * Math.PI) / 180
+          : 0;
       const baseProjCfg = {
-        speed: move.projectile.speed,
+        speed: aimRad !== 0 ? Math.cos(aimRad) * move.projectile.speed : move.projectile.speed,
+        vz: aimRad !== 0 ? -Math.sin(aimRad) * move.projectile.speed * 0.8 : 0,
         radius: move.projectile.radius,
         color: move.projectile.color,
         life: move.projectile.life,
@@ -3327,7 +3652,7 @@ export class CombatWorld {
       }
     }
 
-    // Player attacks also hit destructible props & Abyss Pillar
+    // Player attacks also hit destructible props, Rescue Pods & Abyss Pillar
     if (actor.isPlayer) {
       const hitCenterX = actor.x + actor.facing * move.offsetX;
       for (const prop of this.props) {
@@ -3339,6 +3664,20 @@ export class CombatWorld {
         if (overlapX && overlapY) {
           const propDmg = Math.max(12, Math.round(actor.atk * move.dmgMult));
           this.damageProp(prop, propDmg);
+        }
+      }
+      if (this.contraRescuePods.length > 0) {
+        for (let ri = 0; ri < this.contraRescuePods.length; ri++) {
+          const pod = this.contraRescuePods[ri];
+          if (pod.rescued || pod.hp <= 0) continue;
+          if (
+            Math.abs(pod.x - hitCenterX) <= move.rangeX * 0.5 + 48 &&
+            Math.abs(pod.y - actor.y) <= move.rangeY * 0.5 + 52
+          ) {
+            pod.hp = Math.max(0, pod.hp - Math.max(14, Math.round(actor.atk * move.dmgMult)));
+            this.emitParticles(pod.x, pod.y, 44, '#5ef2ff', 6, 170, true);
+            if (pod.hp <= 0) this.rescueContraPod(pod);
+          }
         }
       }
     }
@@ -3607,6 +3946,7 @@ export class CombatWorld {
     cfg: {
       speed: number;
       vy?: number;
+      vz?: number;
       radius: number;
       color: string;
       life: number;
@@ -3633,13 +3973,18 @@ export class CombatWorld {
           (owner.isPlayer ? 1 + this.mods.atkPct : 1),
       ),
     );
+    const crouching = owner.id === this.player.id && this.contraCrouching;
+    const projId = this.allocId();
+    if (cfg.vz && Math.abs(cfg.vz) > 1) {
+      this.projVzMap.set(projId, cfg.vz);
+    }
     this.projectiles.push({
-      id: this.allocId(),
+      id: projId,
       ownerId: owner.id,
       isPlayerOwned: owner.isPlayer,
       x: owner.x + owner.facing * 42,
       y: owner.y,
-      z: owner.z + owner.height * 0.48,
+      z: owner.z + owner.height * (crouching ? 0.28 : 0.48),
       vx: owner.facing * cfg.speed,
       vy: cfg.vy ?? 0,
       radius: cfg.radius,
@@ -3671,6 +4016,10 @@ export class CombatWorld {
       proj.life -= dt;
       proj.x += proj.vx * dt;
       proj.y += proj.vy * dt;
+      const pvz = this.projVzMap.get(proj.id);
+      if (pvz) {
+        proj.z = Math.max(4, proj.z + pvz * dt);
+      }
       proj.trailTimer = (proj.trailTimer ?? 0) + dt;
       if (proj.trailTimer >= 0.04) {
         proj.trailTimer = 0;
@@ -3680,8 +4029,10 @@ export class CombatWorld {
       if (
         proj.life <= 0 ||
         proj.x < 0 ||
-        proj.x > this.roomWidth
+        proj.x > this.roomWidth ||
+        proj.z > 420
       ) {
+        this.projVzMap.delete(proj.id);
         this.projectiles.splice(i, 1);
         continue;
       }
@@ -3691,9 +4042,15 @@ export class CombatWorld {
       } else {
         this.playerOnlyTargetBuf[0] = this.player;
       }
-      const targets = proj.isPlayerOwned ? this.enemies : this.playerOnlyTargetBuf;
+      const targets = proj.isPlayerOwned
+        ? this.enemies
+        : this.coopPartner && this.coopPartner.hp > 0 && this.coopPartner.state !== 'dead'
+          ? [this.player, this.coopPartner]
+          : this.playerOnlyTargetBuf;
       const owner = proj.isPlayerOwned
-        ? this.player
+        ? this.coopPartner && proj.ownerId === this.coopPartner.id
+          ? this.coopPartner
+          : this.player
         : this.findEnemyById(proj.ownerId) ?? this.player;
 
       let remove = false;
@@ -3701,6 +4058,15 @@ export class CombatWorld {
         if (target.state === 'dead' || target.hp <= 0) continue;
         if (target.invulnTimer > 0) continue;
         if (proj.hitIds.includes(target.id)) continue;
+        // Crouching in Iron Assault ducks cleanly under high horizontal enemy projectiles!
+        if (
+          !proj.isPlayerOwned &&
+          target.id === this.player.id &&
+          this.contraCrouching &&
+          proj.z > target.z + 58
+        ) {
+          continue;
+        }
 
         const dx = Math.abs(target.x - proj.x);
         const dy = Math.abs(target.y - proj.y);
@@ -3819,17 +4185,38 @@ export class CombatWorld {
         }
       }
 
-      // Player projectiles can also shoot flying Contra capsules & break crates/pillars/barricades
+      // Player projectiles can also shoot flying Iron Assault capsules, rescue pods & break crates/pillars/barricades
       if (!remove && proj.isPlayerOwned && this.contraCapsules.length > 0) {
         for (let ci = this.contraCapsules.length - 1; ci >= 0; ci--) {
           const cap = this.contraCapsules[ci];
           if (
-            Math.abs(cap.x - proj.x) <= proj.radius + 44 &&
-            Math.abs(cap.y - proj.y) <= proj.radius + 82
+            Math.abs(cap.x - proj.x) <= proj.radius + 46 &&
+            Math.abs(cap.y - proj.y) <= proj.radius + 88
           ) {
             cap.hp -= 1;
             if (cap.hp <= 0) {
               this.popContraCapsule(ci);
+            }
+            if (!proj.pierce) {
+              remove = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!remove && proj.isPlayerOwned && this.contraRescuePods.length > 0) {
+        for (let ri = 0; ri < this.contraRescuePods.length; ri++) {
+          const pod = this.contraRescuePods[ri];
+          if (pod.rescued || pod.hp <= 0) continue;
+          if (
+            Math.abs(pod.x - proj.x) <= proj.radius + 44 &&
+            Math.abs(pod.y - proj.y) <= proj.radius + 54
+          ) {
+            pod.hp = Math.max(0, pod.hp - proj.dmg);
+            this.emitParticles(pod.x, pod.y, 42, '#5ef2ff', 5, 160, true);
+            if (pod.hp <= 0) {
+              this.rescueContraPod(pod);
             }
             if (!proj.pierce) {
               remove = true;
@@ -3857,6 +4244,7 @@ export class CombatWorld {
       }
 
       if (remove) {
+        this.projVzMap.delete(proj.id);
         const idx = this.projectiles.indexOf(proj);
         if (idx >= 0) this.projectiles.splice(idx, 1);
       }
@@ -4218,7 +4606,10 @@ export class CombatWorld {
         child.hp = child.maxHp;
       }
     }
-    if (affixes.includes('volatile') && !this.sweepingBossAdds) {
+    if (
+      (affixes.includes('volatile') || (this.mutatorMods.deathExplode && !victim.isBoss)) &&
+      !this.sweepingBossAdds
+    ) {
       const blast = {
         x: victim.x,
         y: victim.y,
@@ -4245,8 +4636,12 @@ export class CombatWorld {
       });
     }
 
-    const gold = Math.round(def.goldReward * diff.goldMult * this.extractionMult);
-    const crystals = Math.max(1, Math.round(def.crystalReward * diff.crystalMult * this.extractionMult));
+    const mutLootMult = 1 + this.mutatorMods.lootMultBonus;
+    const gold = Math.round(def.goldReward * diff.goldMult * this.extractionMult * this.relicGoldMult * mutLootMult);
+    const crystals = Math.max(
+      1,
+      Math.round(def.crystalReward * diff.crystalMult * this.extractionMult * this.relicCrystalMult * mutLootMult),
+    );
     this.spawnLoot('gold', victim.x, victim.y, gold);
     this.spawnLoot('crystals', victim.x + 18, victim.y, crystals);
 
@@ -4445,7 +4840,11 @@ export class CombatWorld {
         });
         this.waveStartTime = this.runTime;
         this.waveStartHpRatio = hpNow;
-        this.spawnCombatWave(this.waveIndex);
+        if (this.roomMode === 'hero_trial' && this.heroTrialSpec) {
+          this.spawnHeroTrialWave(this.waveIndex);
+        } else {
+          this.spawnCombatWave(this.waveIndex);
+        }
       }
       return;
     }
@@ -4517,7 +4916,8 @@ export class CombatWorld {
       }
 
       if (this.roomMode === 'contra_assault') {
-        this.contraScore += this.contraLives * 1000;
+        const modeDef = getContraSubModeDef(this.contraSubMode);
+        this.contraScore = Math.round((this.contraScore + this.contraLives * 1000) * modeDef.scoreMult);
         this.audio?.playSfx('epic_fanfare');
       }
 
@@ -4548,7 +4948,17 @@ export class CombatWorld {
               contraStageIndex: this.contraStageIndex,
               contraScore: this.contraScore,
               contraLivesLeft: this.contraLives,
+              contraSubMode: this.contraSubMode,
             }
+          : {}),
+        ...(this.roomMode === 'hero_trial' && this.heroTrialSpec
+          ? {
+              heroTrialClass: this.heroTrialSpec.classId,
+              heroTrialFloor: this.heroTrialSpec.floor,
+            }
+          : {}),
+        ...(this.activeMutators.length > 0
+          ? { endlessMutators: this.activeMutators.map((m) => m.id) }
           : {}),
       };
 
@@ -4675,6 +5085,9 @@ export class CombatWorld {
     const buf = this.allActorsBuf;
     buf.length = 0;
     buf.push(this.player);
+    if (this.coopPartner) {
+      buf.push(this.coopPartner);
+    }
     for (let i = 0; i < this.enemies.length; i++) {
       buf.push(this.enemies[i]);
     }
@@ -4768,12 +5181,7 @@ export class CombatWorld {
               this.spawnWaveEnemy('abyss_demon', leftAnchor, FLOOR_MIN_Y + 44);
               this.spawnWaveEnemy('abyss_demon', rightAnchor, FLOOR_MAX_Y - 44);
               if (this.act >= 2) {
-                if (this.roomMode === 'contra_assault') {
-      this.setupContraStage();
-      return;
-    }
-
-    const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
+                const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
                 this.spawnProp('boss_pylon', 680, midY - 36);
                 this.spawnProp('boss_pylon', 1280, midY + 36);
                 this.callbacks.onToast('双生虚空充能柱现世！优先击碎瓦解领主霸体！', 'epic');
@@ -4806,6 +5214,8 @@ export class CombatWorld {
         aspectId: this.aspectId,
         assistMode: this.assistMode,
         feverCritBonus: getComboFeverBonus(this.comboRank).critRateBonus,
+        relicIds: this.relicIds,
+        bossArmorExposed: this.contraBossArmorBroken,
         voidRifts: this.voidRifts,
         projectiles: this.projectiles,
         rng: this.rng,
@@ -4882,6 +5292,8 @@ export class CombatWorld {
     this.combatCtxCache.aspectId = this.aspectId;
     this.combatCtxCache.assistMode = this.assistMode;
     this.combatCtxCache.feverCritBonus = getComboFeverBonus(this.comboRank).critRateBonus;
+    this.combatCtxCache.relicIds = this.relicIds;
+    this.combatCtxCache.bossArmorExposed = this.contraBossArmorBroken;
     return this.combatCtxCache;
   }
 
@@ -5201,9 +5613,13 @@ export class CombatWorld {
         perfectDodgeBuffTimer: Math.round((this.player.perfectDodgeBuffTimer ?? 0) * 100) / 100,
         skillCooldowns: { ...this.player.skillCooldowns },
         activeSets: {
-          mazhan: this.mods.activeSets.mazhan,
-          youhun: this.mods.activeSets.youhun,
-          tianyu: this.mods.activeSets.tianyu,
+          mazhan: this.mods.activeSets.mazhan ?? 0,
+          youhun: this.mods.activeSets.youhun ?? 0,
+          tianyu: this.mods.activeSets.tianyu ?? 0,
+          xinghe: this.mods.activeSets.xinghe ?? 0,
+          shenghui: this.mods.activeSets.shenghui ?? 0,
+          yingsha: this.mods.activeSets.yingsha ?? 0,
+          ronghe: this.mods.activeSets.ronghe ?? 0,
         },
       },
       boss: bossActor
@@ -5306,7 +5722,7 @@ export class CombatWorld {
               stageIndex: this.contraStageIndex,
               stageName: this.contraStage.name,
               lives: this.contraLives,
-              maxLives: CONTRA_MAX_LIVES,
+              maxLives: this.contraMaxLives,
               score: this.contraScore,
               weapon: this.contraWeapon,
               weaponLevel: this.contraWeaponLevel,
@@ -5321,28 +5737,248 @@ export class CombatWorld {
               stageWidth: this.roomWidth,
               bossActive: this.contraBossSpawned && this.hasBossAlive(),
               checkpointLabel: this.contraCheckpointLabel,
+              subMode: this.contraSubMode,
+              reserveWeapon: this.contraReserveWeapon,
+              novaBombs: this.contraNovaBombs,
+              maxNovaBombs: CONTRA_MAX_BOMBS,
+              aimAngleDeg: this.contraAimAngleDeg,
+              crouching: this.contraCrouching,
+              rescues: this.contraRescues,
+              bossArmorPct:
+                bossActor && (bossActor.shieldMax ?? 0) > 0
+                  ? Math.max(0, Math.min(100, Math.round(((bossActor.shieldHp ?? 0) / Math.max(1, bossActor.shieldMax ?? 1)) * 100)))
+                  : 0,
+              arcadeStageOffset: this.contraArcadeStageOffset,
             }
           : null,
+      contraPlatforms: this.contraPlatforms.length > 0 ? this.contraPlatforms : undefined,
+      contraHazards: this.contraHazards.length > 0 ? this.contraHazards : undefined,
+      contraRescuePods: this.contraRescuePods.length > 0 ? this.contraRescuePods : undefined,
+      roomHazards: this.roomHazards.length > 0 ? this.roomHazards : undefined,
+      activeMutators: this.activeMutators.length > 0 ? this.activeMutators : undefined,
+      activeRelicIds: this.relicIds.length > 0 ? this.relicIds : undefined,
+      coopPartner: this.coopPartner
+        ? {
+            classId: this.coopPartner.classId ?? 'gunner',
+            name: this.coopPartner.name,
+            hp: Math.max(0, Math.round(this.coopPartner.hp)),
+            maxHp: Math.max(1, Math.round(this.coopPartner.maxHp)),
+            mp: Math.max(0, Math.round(this.coopPartner.mp)),
+            maxMp: Math.max(1, Math.round(this.coopPartner.maxMp)),
+            alive: this.coopPartner.hp > 0 && this.coopPartner.state !== 'dead',
+            reviveTimer: Math.round(this.coopPartnerReviveTimer * 10) / 10,
+            weapon: this.coopPartnerWeapon,
+            controlMode: this.coopConfig?.controlMode ?? 'ai_buddy',
+          }
+        : null,
     };
   }
 
   // ==========================================================================
-  // Contra-Style Side-Scrolling Stage Assault & Iron Fortress Boss AI (v2.0.0)
+  // Iron Assault (99-Stage Tactical Side-Scroller), Boss AI, Hazards & 2P Co-op
   // ==========================================================================
+
+  private getSupportingPlatformZ(actor: Actor): number {
+    if (this.contraPlatforms.length === 0 || this.contraDropThroughTimer > 0) return 0;
+    let bestZ = 0;
+    for (let i = 0; i < this.contraPlatforms.length; i++) {
+      const plat = this.contraPlatforms[i];
+      if (
+        actor.x >= plat.x - 14 &&
+        actor.x <= plat.x + plat.width + 14 &&
+        actor.y >= plat.yMin - 18 &&
+        actor.y <= plat.yMax + 18 &&
+        Math.abs(actor.z - plat.z) <= 8 &&
+        plat.z > bestZ
+      ) {
+        bestZ = plat.z;
+      }
+    }
+    return bestZ;
+  }
+
+  private getPlatformLandingZ(actor: Actor): number {
+    if (this.contraPlatforms.length === 0 || this.contraDropThroughTimer > 0) return 0;
+    let bestZ = 0;
+    for (let i = 0; i < this.contraPlatforms.length; i++) {
+      const plat = this.contraPlatforms[i];
+      if (
+        actor.x >= plat.x - 14 &&
+        actor.x <= plat.x + plat.width + 14 &&
+        actor.y >= plat.yMin - 18 &&
+        actor.y <= plat.yMax + 18 &&
+        actor.z >= plat.z - 6 &&
+        plat.z > bestZ
+      ) {
+        bestZ = plat.z;
+      }
+    }
+    return bestZ;
+  }
+
+  public swapContraWeapon(): boolean {
+    if (this.roomMode !== 'contra_assault') return false;
+    if (!this.contraReserveWeapon) return false;
+    const prev = this.contraWeapon;
+    this.contraWeapon = this.contraReserveWeapon;
+    this.contraReserveWeapon = prev;
+    this.contraWeaponLevel = 1;
+    const meta = CONTRA_POWERUP_META[this.contraWeapon];
+    this.emitVfx({
+      kind: 'cast_ring',
+      x: this.player.x,
+      y: this.player.y,
+      z: this.player.z + 6,
+      radius: 72,
+      color: meta.color,
+      duration: 0.34,
+    });
+    this.emitText(this.player.x, this.player.y, this.player.z + 150, `🔁 切换 ${meta.label}`, meta.color, true);
+    this.audio?.playSfx('coin_pickup');
+    return true;
+  }
+
+  public triggerNovaBomb(): boolean {
+    if (
+      this.roomMode !== 'contra_assault' ||
+      this.contraNovaBombs <= 0 ||
+      this.player.hp <= 0 ||
+      this.roomCleared
+    ) {
+      return false;
+    }
+    this.contraNovaBombs = Math.max(0, this.contraNovaBombs - 1);
+    const combatCtx = this.buildCombatContext();
+    const midY = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
+    const centerX = this.cameraX + STAGE_W * 0.5;
+
+    // Clear all enemy projectiles & pending telegraphs
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const pr = this.projectiles[i];
+      if (!pr.isPlayerOwned) {
+        this.projVzMap.delete(pr.id);
+        this.projectiles.splice(i, 1);
+      }
+    }
+    this.telegraphs = [];
+    this.player.invulnTimer = Math.max(this.player.invulnTimer, 1.25);
+
+    this.emitVfx({
+      kind: 'nova_bomb',
+      x: centerX,
+      y: midY,
+      z: 80,
+      radius: 760,
+      color: '#38e8ff',
+      duration: 0.65,
+    });
+    this.emitParticles(this.player.x, this.player.y, this.player.z + 70, '#38e8ff', 28, 340, true);
+    this.shakeTimer = Math.max(this.shakeTimer, 0.38);
+    this.audio?.playSfx('barrel_explode');
+    this.emitText(this.player.x, this.player.y, this.player.z + 175, '💥 破晓清屏轰炸!', '#38e8ff', true);
+    this.callbacks.onToast(`💥 破晓清屏轰炸！剩余核弹 ×${this.contraNovaBombs}`, 'epic');
+    this.callbacks.onHaptic?.([22, 34, 48]);
+
+    const bombDmg = Math.max(260, Math.round(this.player.atk * (1 + this.mods.atkPct) * 6.5));
+    const minX = this.cameraX - 80;
+    const maxX = this.cameraX + STAGE_W + 160;
+    for (const enemy of [...this.enemies]) {
+      if (enemy.state === 'dead' || enemy.hp <= 0) continue;
+      if (enemy.x < minX || enemy.x > maxX) continue;
+      applyRawElementDamage(combatCtx, this.player, enemy, bombDmg, '#38e8ff');
+      if (enemy.toughness !== undefined) {
+        applyToughnessDamage(combatCtx, enemy, 85);
+      }
+    }
+    for (let ci = this.contraCapsules.length - 1; ci >= 0; ci--) {
+      const cap = this.contraCapsules[ci];
+      if (cap.x >= minX && cap.x <= maxX) {
+        this.popContraCapsule(ci);
+      }
+    }
+    for (let ri = 0; ri < this.contraRescuePods.length; ri++) {
+      const pod = this.contraRescuePods[ri];
+      if (!pod.rescued && pod.x >= minX && pod.x <= maxX) {
+        pod.hp = 0;
+        this.rescueContraPod(pod);
+      }
+    }
+    return true;
+  }
+
+  private rescueContraPod(pod: ContraRescuePod): void {
+    if (pod.rescued) return;
+    pod.rescued = true;
+    pod.hp = 0;
+    this.contraRescues += 1;
+    this.contraScore += 500;
+    this.emitVfx({
+      kind: 'rescue_beam',
+      x: pod.x,
+      y: pod.y,
+      z: 20,
+      radius: 96,
+      color: '#5ef2ff',
+      duration: 0.56,
+    });
+    this.emitParticles(pod.x, pod.y, 60, '#5ef2ff', 16, 230, true);
+    this.audio?.playSfx('coin_pickup');
+
+    if (pod.reward === 'bomb') {
+      if (this.contraNovaBombs < CONTRA_MAX_BOMBS) {
+        this.contraNovaBombs += 1;
+        this.emitText(pod.x, pod.y, 140, '📦 救援补给 · 清屏核弹 +1!', '#38e8ff', true);
+        this.callbacks.onToast(`📦 破舱救援成功！获得清屏核弹 +1（当前 ×${this.contraNovaBombs}）`, 'boon');
+      } else {
+        this.contraScore += 800;
+        this.emitText(pod.x, pod.y, 140, '📦 救援补给 · +1300 分!', '#ffd24c', true);
+      }
+    } else if (pod.reward === 'heal') {
+      const heal = Math.max(40, Math.round(this.player.maxHp * 0.35));
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+      this.emitText(pod.x, pod.y, 140, `📦 救援医疗 +${heal} HP!`, '#52e088', true);
+      this.callbacks.onToast(`📦 破舱救援成功！恢复 ${heal} 点生命与 +500 分！`, 'boon');
+    } else {
+      this.contraScore += 1000;
+      this.emitText(pod.x, pod.y, 140, '📦 战术情报 +1500 分!', '#ffd24c', true);
+      this.callbacks.onToast('📦 破舱救援成功！夺取战术情报 +1500 分！', 'epic');
+    }
+  }
 
   private setupContraStage(): void {
     const stage = this.contraStage ?? getContraStage(this.contraStageIndex);
     this.contraStage = stage;
+    const modeDef = getContraSubModeDef(this.contraSubMode);
+    this.contraMaxLives = modeDef.startingLives;
     this.totalWaves = stage.ambushZones.length + 1;
     this.waveIndex = 1;
-    this.contraLives = CONTRA_MAX_LIVES;
-    this.contraScore = 0;
-    this.contraWeapon = null;
+    this.contraLives = clamp(
+      this.contraInitialCarryover.lives ?? this.contraMaxLives,
+      1,
+      this.contraMaxLives,
+    );
+    this.contraScore = Math.max(0, this.contraInitialCarryover.score ?? 0);
+    this.contraWeapon = this.contraInitialCarryover.weapon ?? null;
+    this.contraReserveWeapon = this.contraInitialCarryover.reserveWeapon ?? null;
     this.contraWeaponLevel = 1;
     this.contraBarrierTimer = 0;
+    this.contraNovaBombs = clamp(
+      this.contraInitialCarryover.bombs ?? Math.max(2, CONTRA_START_BOMBS),
+      0,
+      CONTRA_MAX_BOMBS,
+    );
+    this.contraAimAngleDeg = 0;
+    this.contraCrouching = false;
+    this.contraRescues = 0;
+    this.contraBossArmorBroken = false;
+    this.contraDropThroughTimer = 0;
+    this.contraHazardDamageCd = 0;
     this.contraFireCooldown = 0;
     this.contraCapsules = [];
     this.contraDrops = [];
+    this.contraPlatforms = stage.platforms.map((p) => ({ ...p }));
+    this.contraHazards = stage.hazards.map((h) => ({ ...h }));
+    this.contraRescuePods = stage.rescuePods.map((r) => ({ ...r }));
     this.contraTriggeredZones.clear();
     this.contraTriggeredCapsules.clear();
     this.contraBossSpawned = false;
@@ -5379,7 +6015,8 @@ export class CombatWorld {
     opening.maxHp = opening.hp;
     opening.atk = Math.max(6, Math.round(opening.atk * stage.atkMult));
 
-    this.announceWave(`🔥 ${stage.name} · ${stage.subtitle}`, 2.5);
+    const modeTag = this.contraSubMode === 'standard' ? '' : ` [${modeDef.name}]`;
+    this.announceWave(`🔥 ${stage.name}${modeTag} · ${stage.subtitle}`, 2.5);
   }
 
   private updateContraStage(dt: number, _combatCtx: CombatContext): void {
@@ -5389,12 +6026,56 @@ export class CombatWorld {
     if (this.contraFireCooldown > 0) {
       this.contraFireCooldown = Math.max(0, this.contraFireCooldown - dt);
     }
+    if (this.contraHazardDamageCd > 0) {
+      this.contraHazardDamageCd = Math.max(0, this.contraHazardDamageCd - dt);
+    }
     if (this.contraBarrierTimer > 0) {
       this.contraBarrierTimer = Math.max(0, this.contraBarrierTimer - dt);
       this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.12);
     }
 
     const px = this.player.x;
+    const py = this.player.y;
+    const pz = this.player.z;
+
+    // 0. Tick stage hazards (laser_gate / bombardment / hover_mine)
+    for (let hi = 0; hi < this.contraHazards.length; hi++) {
+      const hz = this.contraHazards[hi];
+      const wasActive = hz.active;
+      hz.timer = (hz.timer + dt) % Math.max(0.5, hz.period);
+      hz.active = hz.timer < hz.activeDuration;
+      if (!wasActive && hz.active && hz.x >= this.cameraX - 120 && hz.x <= this.cameraX + STAGE_W + 120) {
+        this.emitVfx({
+          kind: 'hazard_eruption',
+          x: hz.x,
+          y: hz.y,
+          z: hz.kind === 'hover_mine' ? 38 : 14,
+          radius: Math.max(56, hz.width * 0.6),
+          color: hz.kind === 'laser_gate' ? '#ff3b56' : hz.kind === 'hover_mine' ? '#ffd24c' : '#ff6b3d',
+          duration: 0.36,
+        });
+      }
+      if (hz.active && this.contraHazardDamageCd <= 0 && this.player.invulnTimer <= 0 && this.player.hp > 0) {
+        const hit =
+          hz.kind === 'laser_gate'
+            ? Math.abs(px - hz.x) <= hz.width * 0.5 + 16 && pz < 115
+            : hz.kind === 'hover_mine'
+              ? Math.abs(px - hz.x) <= hz.width * 0.5 + 24 && Math.abs(py - hz.y) <= 64 && pz < 92
+              : Math.abs(px - hz.x) <= hz.width * 0.5 + 22 && Math.abs(py - hz.y) <= 74 && pz < 70;
+        if (hit) {
+          this.contraHazardDamageCd = 0.68;
+          const mitigation = 100 / (100 + this.player.def * 2.2);
+          const reduction = Math.max(0.25, 1 - this.mods.dmgReductionPct - (this.assistMode ? 0.3 : 0));
+          const dmg = Math.max(6, Math.round(hz.damage * mitigation * reduction));
+          this.player.hp = Math.max(0, this.player.hp - absorbWithManaBarrier(this.player, dmg));
+          this.player.flashTimer = 0.14;
+          this.hurtFlashTimer = 0.25;
+          this.shakeTimer = Math.max(this.shakeTimer, 0.18);
+          this.emitText(px, py, pz + this.player.height + 16, `-${dmg}`, '#ff4d6d', true);
+          this.audio?.playSfx('hit_heavy');
+        }
+      }
+    }
 
     // 1. Trigger ambush zones as player advances rightward
     for (const zone of stage.ambushZones) {
@@ -5441,7 +6122,7 @@ export class CombatWorld {
       }
     }
 
-    // 3. Trigger Stage Fortress Boss
+    // 3. Trigger Stage Mech Boss (+ Boss Armor Shield!)
     if (!this.contraBossSpawned && px >= stage.boss.triggerX) {
       this.contraBossSpawned = true;
       this.contraActiveLockZoneId = 'boss';
@@ -5453,18 +6134,18 @@ export class CombatWorld {
       boss.hp = Math.max(300, Math.round(boss.hp * stage.boss.hpMult));
       boss.maxHp = boss.hp;
       boss.atk = Math.max(12, Math.round(boss.atk * stage.boss.atkMult));
+      if (stage.boss.armorRatio > 0) {
+        boss.shieldMax = Math.max(120, Math.round(boss.maxHp * stage.boss.armorRatio));
+        boss.shieldHp = boss.shieldMax;
+        this.contraBossArmorBroken = false;
+      }
       this.audio?.playBgm('boss');
       this.shakeTimer = Math.max(this.shakeTimer, 0.32);
       this.announceWave(`🚨 WARNING · ${stage.boss.name} 出现!`, 2.6);
     }
 
-    // 4. Spawn Boss Phase-2 escorts when Fortress Boss drops under 55% HP
-    if (
-      this.contraBossSpawned &&
-      !this.contraBossPhase2EscortsSpawned &&
-      stage.boss.phase2Escorts &&
-      stage.boss.phase2Escorts.length > 0
-    ) {
+    // 4. Boss Armor Shield Break & Phase-2 Escorts
+    if (this.contraBossSpawned) {
       let bossActor: Actor | null = null;
       for (let i = 0; i < this.enemies.length; i++) {
         const e = this.enemies[i];
@@ -5473,7 +6154,36 @@ export class CombatWorld {
           break;
         }
       }
-      if (bossActor && bossActor.hp <= bossActor.maxHp * 0.55) {
+      if (
+        bossActor &&
+        !this.contraBossArmorBroken &&
+        (bossActor.shieldMax ?? 0) > 0 &&
+        (bossActor.shieldHp ?? 0) <= 0
+      ) {
+        this.contraBossArmorBroken = true;
+        this.contraScore += 1000;
+        this.emitVfx({
+          kind: 'shield_break',
+          x: bossActor.x,
+          y: bossActor.y,
+          z: bossActor.height * 0.45,
+          radius: 190,
+          color: '#38e8ff',
+          duration: 0.54,
+        });
+        this.emitParticles(bossActor.x, bossActor.y, bossActor.height * 0.45, '#38e8ff', 22, 300, true);
+        this.shakeTimer = Math.max(this.shakeTimer, 0.28);
+        this.audio?.playSfx('stagger_break');
+        this.emitText(bossActor.x, bossActor.y, bossActor.height + 24, '🛡️ 装甲击破! +1000', '#38e8ff', true);
+        this.callbacks.onToast('🛡️ 破甲成功！首领核心暴露（承受 +30% 伤害）！', 'epic');
+      }
+      if (
+        !this.contraBossPhase2EscortsSpawned &&
+        stage.boss.phase2Escorts &&
+        stage.boss.phase2Escorts.length > 0 &&
+        bossActor &&
+        bossActor.hp <= bossActor.maxHp * 0.55
+      ) {
         this.contraBossPhase2EscortsSpawned = true;
         for (const esc of stage.boss.phase2Escorts) {
           const e = this.spawnWaveEnemy(esc.enemyId, esc.x, esc.y);
@@ -5533,7 +6243,7 @@ export class CombatWorld {
       }
     }
 
-    // 6. Step bouncing Contra Power-Up Drops & pickup checks
+    // 6. Step bouncing Power-Up Drops & pickup checks
     for (let i = this.contraDrops.length - 1; i >= 0; i--) {
       const drop = this.contraDrops[i];
       drop.age += dt;
@@ -5615,13 +6325,17 @@ export class CombatWorld {
       if (this.contraWeapon === drop.kind) {
         this.contraWeaponLevel = Math.min(2, this.contraWeaponLevel + 1);
       } else {
+        if (this.contraWeapon) {
+          this.contraReserveWeapon = this.contraWeapon;
+        }
         this.contraWeapon = drop.kind;
         this.contraWeaponLevel = 1;
       }
       this.contraScore += 300;
       const lvTag = this.contraWeaponLevel >= 2 ? ' Lv.2 (+25%)' : '';
+      const swapHint = this.contraReserveWeapon ? `（[R] 切备用 ${CONTRA_POWERUP_META[this.contraReserveWeapon].shortBadge}）` : '';
       this.emitText(this.player.x, this.player.y, 160, `🔥 ${meta.label}${lvTag}!`, meta.color, true);
-      this.callbacks.onToast(`🔥 装备强化武器：${meta.label}${lvTag}！`, 'epic');
+      this.callbacks.onToast(`🔥 装备强化武器：${meta.label}${lvTag}${swapHint}！`, 'epic');
     }
     this.emitVfx({
       kind: 'cast_ring',
@@ -5642,14 +6356,19 @@ export class CombatWorld {
     this.contraFireCooldown = Math.max(0.08, def.fireInterval * 0.72);
     const element: ElementTag =
       weaponId === 'laser' ? 'thunder' : weaponId === 'fire' || weaponId === 'spread' ? 'blood' : 'thunder';
+    const aimDeg = actor.id === this.player.id ? this.contraAimAngleDeg : 0;
+    const aimRad = (aimDeg * Math.PI) / 180;
 
     for (let i = 0; i < def.anglesDeg.length; i++) {
-      const rad = (def.anglesDeg[i] * Math.PI) / 180;
-      const speedX = Math.cos(rad) * def.speed;
-      const speedY = Math.sin(rad) * def.speed * 0.65;
+      const fanRad = (def.anglesDeg[i] * Math.PI) / 180;
+      const horizSpeed = Math.cos(aimRad) * def.speed;
+      const speedX = Math.cos(fanRad) * horizSpeed;
+      const speedY = Math.sin(fanRad) * def.speed * 0.65;
+      const speedZ = -Math.sin(aimRad) * def.speed * 0.85;
       this.spawnProjectile(actor, {
-        speed: speedX,
+        speed: Math.abs(speedX) < 35 && aimDeg !== 0 ? 45 : speedX,
         vy: speedY,
+        vz: speedZ,
         radius: def.projectileRadius,
         color: def.color,
         life: def.projectileLife,
@@ -5672,8 +6391,9 @@ export class CombatWorld {
         kind: 'laser_beam',
         x: actor.x + actor.facing * 48,
         y: actor.y,
-        z: actor.z + actor.height * 0.48,
+        z: actor.z + actor.height * (this.contraCrouching ? 0.28 : 0.48),
         facing: actor.facing,
+        angle: aimRad,
         radius: 360,
         color: def.color,
         duration: 0.24,
@@ -5684,6 +6404,395 @@ export class CombatWorld {
     } else {
       this.audio?.playSfx('slash_light');
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // Hero Trial Waves, Biome Room Hazards, Endless Mutators & 2P Co-op Partner
+  // --------------------------------------------------------------------------
+
+  private spawnHeroTrialWave(waveNum: number): void {
+    const spec = this.heroTrialSpec;
+    if (!spec) return;
+    const waveDef = spec.waves[Math.max(0, Math.min(spec.waves.length - 1, waveNum - 1))];
+    if (!waveDef) return;
+    let idx = 0;
+    const spanY = Math.max(40, FLOOR_MAX_Y - FLOOR_MIN_Y - 64);
+    for (const entry of waveDef.enemies) {
+      for (let c = 0; c < entry.count; c++) {
+        const spawnX = clamp(
+          940 + (idx % 4) * 145 + (this.rng() - 0.5) * 60,
+          ROOM_LEFT_PAD + 140,
+          this.roomWidth - ROOM_RIGHT_PAD - 100,
+        );
+        const spawnY = clamp(
+          FLOOR_MIN_Y + 32 + ((idx * 0.37) % 1) * spanY,
+          FLOOR_MIN_Y + 18,
+          FLOOR_MAX_Y - 18,
+        );
+        const enemy =
+          waveNum === 1
+            ? this.spawnEnemy(entry.id, spawnX, spawnY)
+            : this.spawnWaveEnemy(entry.id, spawnX, spawnY);
+        if (entry.isElite) enemy.isElite = true;
+        idx++;
+      }
+    }
+    this.announceWave(
+      `🏛️ ${spec.towerName} ${spec.title} · 第 ${waveNum}/${this.totalWaves} 波`,
+      2.2,
+    );
+  }
+
+  private updateRoomHazards(dt: number, combatCtx: CombatContext): void {
+    if (this.roomHazardTickCd > 0) {
+      this.roomHazardTickCd = Math.max(0, this.roomHazardTickCd - dt);
+    }
+    const p = this.player;
+    for (let i = 0; i < this.roomHazards.length; i++) {
+      const hz = this.roomHazards[i];
+      const isPool = hz.kind === 'poison_pool' || hz.kind === 'ice_patch';
+      if (!isPool) {
+        const wasActive = hz.active;
+        hz.timer = (hz.timer + dt) % Math.max(1.5, hz.period);
+        hz.active = hz.timer >= hz.period - 1.25;
+        if (!wasActive && hz.active) {
+          this.emitVfx({
+            kind: 'hazard_eruption',
+            x: hz.x,
+            y: hz.y,
+            z: 14,
+            radius: hz.radius * 1.15,
+            color:
+              hz.kind === 'lava_geyser'
+                ? '#ff6b3d'
+                : hz.kind === 'arc_pylon'
+                  ? '#4fd2ff'
+                  : '#b46bff',
+            duration: 0.45,
+          });
+        }
+      } else {
+        hz.active = true;
+      }
+
+      if (!hz.active || this.roomCleared || this.clearDelayTimer >= 0) continue;
+
+      if (hz.kind === 'void_well' && p.hp > 0 && p.z < 50) {
+        const dist = Math.hypot(p.x - hz.x, (p.y - hz.y) * 1.35);
+        if (dist <= hz.radius * 1.45 && dist > 14) {
+          applyPullForce(p, hz.x, hz.y, hz.radius * 1.45, 95, dt);
+        }
+      }
+
+      if (this.roomHazardTickCd <= 0 && p.hp > 0 && p.invulnTimer <= 0 && p.z < (isPool ? 22 : 55)) {
+        const dist = Math.hypot(p.x - hz.x, (p.y - hz.y) * 1.35);
+        if (dist <= hz.radius) {
+          this.roomHazardTickCd = isPool ? 0.9 : 0.72;
+          if (hz.kind === 'ice_patch') {
+            p.chillTimer = Math.max(p.chillTimer, 1.4);
+          } else {
+            const baseDmg = hz.kind === 'poison_pool' ? 14 + this.act * 5 : 22 + this.act * 8;
+            const dmg = Math.max(4, Math.round(baseDmg * (this.assistMode ? 0.6 : 1)));
+            p.hp = Math.max(0, p.hp - absorbWithManaBarrier(p, dmg));
+            p.flashTimer = 0.1;
+            this.emitText(p.x, p.y, p.height + 14, `-${dmg}`, hz.kind === 'poison_pool' ? '#52e088' : '#ff7a33', false);
+          }
+        }
+      }
+
+      // Environmental hazards also chip enemies standing inside
+      if (this.roomHazardTickCd <= 0 && hz.kind !== 'ice_patch') {
+        for (let ei = 0; ei < this.enemies.length; ei++) {
+          const e = this.enemies[ei];
+          if (e.state === 'dead' || e.hp <= 0 || e.isBoss || e.z > 40) continue;
+          if (Math.hypot(e.x - hz.x, (e.y - hz.y) * 1.35) <= hz.radius) {
+            applyRawElementDamage(combatCtx, this.player, e, 16 + this.act * 6, '#ff9d3b');
+          }
+        }
+      }
+    }
+  }
+
+  private updateEndlessMutators(dt: number): void {
+    if (!this.mutatorMods.meteorStorm || this.roomCleared || this.clearDelayTimer >= 0) return;
+    let aliveCount = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (this.enemies[i].hp > 0 && this.enemies[i].state !== 'dead') {
+        aliveCount++;
+        break;
+      }
+    }
+    if (aliveCount === 0) return;
+    this.endlessMeteorTimer -= dt;
+    if (this.endlessMeteorTimer <= 0) {
+      this.endlessMeteorTimer = 4.4;
+      const mx = clamp(
+        this.player.x + (this.rng() - 0.5) * 180,
+        ROOM_LEFT_PAD + 70,
+        this.roomWidth - ROOM_RIGHT_PAD - 70,
+      );
+      const my = clamp(
+        this.player.y + (this.rng() - 0.5) * 80,
+        FLOOR_MIN_Y + 20,
+        FLOOR_MAX_Y - 20,
+      );
+      const meteorDmg = Math.round(32 + this.endlessDepth * 5);
+      this.pendingBlasts.push({ x: mx, y: my, timer: 1.05, radius: 92, dmg: meteorDmg });
+      this.telegraphs.push({
+        id: this.allocId(),
+        kind: 'circle',
+        x: mx,
+        y: my,
+        radius: 92,
+        width: 184,
+        height: 184,
+        timer: 1.05,
+        duration: 1.05,
+        color: '#ff7a33',
+        dmgMult: 0,
+        sourceId: -1,
+        triggered: false,
+      });
+    }
+  }
+
+  private createCoopPartner(classId: ClassId): Actor {
+    const def = getClassDef(classId);
+    const maxHp = Math.max(120, Math.round(this.player.maxHp * 0.85));
+    const maxMp = Math.max(80, Math.round(def.maxMp));
+    const atk = Math.max(14, Math.round(this.player.atk * 0.85));
+    return {
+      id: this.allocId(),
+      isPlayer: true,
+      classId,
+      name: `${def.name} (P2)`,
+      x: clamp(this.player.x - 68, ROOM_LEFT_PAD + 30, this.roomWidth - ROOM_RIGHT_PAD - 30),
+      y: clamp(this.player.y + 28, FLOOR_MIN_Y + 12, FLOOR_MAX_Y - 12),
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      facing: 1,
+      width: 62,
+      depth: 38,
+      height: 152,
+      hp: maxHp,
+      maxHp,
+      mp: maxMp,
+      maxMp,
+      atk,
+      def: def.baseDef,
+      critRate: def.critRate,
+      critDmg: def.critDmg,
+      moveSpeedX: def.moveSpeedX,
+      moveSpeedY: def.moveSpeedY,
+      state: 'idle',
+      stateTimer: 0,
+      moveId: null,
+      moveTimer: 0,
+      moveHitTick: 0,
+      moveHitTargets: [],
+      comboStep: 0,
+      comboWindowTimer: 0,
+      hitstunTimer: 0,
+      invulnTimer: 0.6,
+      superArmorTimer: 0,
+      superArmor: false,
+      awakeningCharge: 0,
+      skillCooldowns: {},
+      walkDistAccum: 0,
+      walkPhase: 0,
+      animTime: 0,
+      spriteKey: def.sprites.idle,
+      flashTimer: 0,
+      weaponEnhanceLevel: this.player.weaponEnhanceLevel,
+      bleedTimer: 0,
+      bleedDps: 0,
+      bleedStacks: 0,
+      shockTimer: 0,
+      chillStacks: 0,
+      chillTimer: 0,
+      freezeTimer: 0,
+      voidMarkTimer: 0,
+      dodgeCooldown: 0,
+      perfectDodgeBuffTimer: 0,
+    };
+  }
+
+  private updateCoopPartner(
+    dt: number,
+    p2Input: InputState | undefined,
+    combatCtx: CombatContext,
+  ): void {
+    const partner = this.coopPartner;
+    if (!partner || !partner.classId) return;
+    const classDef = getClassDef(partner.classId);
+
+    // Handle downed auto-revive timer (8s)
+    if (partner.hp <= 0) {
+      partner.state = 'dead';
+      partner.vx = 0;
+      partner.vy = 0;
+      if (this.coopPartnerReviveTimer <= 0) {
+        this.coopPartnerReviveTimer = 8.0;
+        this.emitText(partner.x, partner.y, 130, 'P2 倒下 · 8s 后自动复苏', '#7dd3fc', true);
+      } else {
+        this.coopPartnerReviveTimer = Math.max(0, this.coopPartnerReviveTimer - dt);
+        if (this.coopPartnerReviveTimer <= 0) {
+          partner.hp = Math.round(partner.maxHp * 0.65);
+          partner.mp = partner.maxMp;
+          partner.state = 'idle';
+          partner.x = clamp(this.player.x - 56, ROOM_LEFT_PAD + 30, this.roomWidth - ROOM_RIGHT_PAD - 30);
+          partner.y = this.player.y;
+          partner.z = 0;
+          partner.invulnTimer = 2.0;
+          this.emitVfx({
+            kind: 'rescue_beam',
+            x: partner.x,
+            y: partner.y,
+            z: 10,
+            radius: 88,
+            color: '#38e8ff',
+            duration: 0.48,
+          });
+          this.emitText(partner.x, partner.y, 150, 'P2 重返战场!', '#38e8ff', true);
+        }
+      }
+      return;
+    }
+
+    partner.mp = Math.min(partner.maxMp, partner.mp + 6 * dt);
+    if (this.coopPartnerAiCd > 0) this.coopPartnerAiCd = Math.max(0, this.coopPartnerAiCd - dt);
+    if (this.coopPartnerSkillCd > 0) this.coopPartnerSkillCd = Math.max(0, this.coopPartnerSkillCd - dt);
+    if ((partner.dodgeCooldown ?? 0) > 0) {
+      partner.dodgeCooldown = Math.max(0, (partner.dodgeCooldown ?? 0) - dt);
+    }
+
+    const canAct =
+      partner.freezeTimer <= 0 &&
+      partner.hitstunTimer <= 0 &&
+      partner.state !== 'hitstun' &&
+      partner.state !== 'knockdown';
+
+    if (canAct && this.coopConfig?.controlMode === 'local_2p' && p2Input) {
+      const atkEdge = p2Input.attack && !this.coopPartnerPrevInput.attack;
+      const jumpEdge = p2Input.jump && !this.coopPartnerPrevInput.jump;
+      const dashEdge = p2Input.dash && !this.coopPartnerPrevInput.dash;
+      const inMove = partner.state === 'attack' || partner.state === 'skill';
+      if (!inMove) {
+        if (dashEdge && (partner.dodgeCooldown ?? 0) <= 0) {
+          partner.dodgeCooldown = 0.7;
+          partner.invulnTimer = Math.max(partner.invulnTimer, 0.25);
+          partner.vx = partner.facing * classDef.dashSpeed * 1.1;
+          partner.state = 'dash';
+          this.emitAfterimage(partner, '#38e8ff');
+        } else if (atkEdge || p2Input.attack) {
+          if (this.coopPartnerSkillCd <= 0 && p2Input.dash) {
+            const sk = getAnyMoveDef(classDef.skills[0]?.moveId);
+            if (sk) {
+              this.startActorMove(partner, sk);
+              this.coopPartnerSkillCd = 4.5;
+            }
+          } else {
+            const stepIdx = partner.comboStep % classDef.comboMoves.length;
+            const mv = getAnyMoveDef(classDef.comboMoves[stepIdx]);
+            if (mv) {
+              partner.comboStep = (stepIdx + 1) % classDef.comboMoves.length;
+              this.startActorMove(partner, mv);
+            }
+          }
+        } else {
+          if (jumpEdge && partner.z <= 2) {
+            partner.vz = classDef.jumpVz;
+            partner.state = 'jump';
+          }
+          const rx = (p2Input.right ? 1 : 0) - (p2Input.left ? 1 : 0);
+          const ry = (p2Input.down ? 1 : 0) - (p2Input.up ? 1 : 0);
+          if (rx !== 0) partner.facing = rx > 0 ? 1 : -1;
+          partner.vx = rx * classDef.moveSpeedX;
+          partner.vy = ry * classDef.moveSpeedY;
+          if (partner.z <= 2) partner.state = rx !== 0 || ry !== 0 ? 'walk' : 'idle';
+        }
+      }
+      this.coopPartnerPrevInput.left = p2Input.left;
+      this.coopPartnerPrevInput.right = p2Input.right;
+      this.coopPartnerPrevInput.up = p2Input.up;
+      this.coopPartnerPrevInput.down = p2Input.down;
+      this.coopPartnerPrevInput.jump = p2Input.jump;
+      this.coopPartnerPrevInput.attack = p2Input.attack;
+      this.coopPartnerPrevInput.dash = p2Input.dash;
+    } else if (canAct && partner.state !== 'attack' && partner.state !== 'skill') {
+      // Smart AI Buddy: leash near P1, engage nearest alive enemy, weave class skills
+      let target: Actor | null = null;
+      let bestDist = 760;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.state === 'dead' || e.hp <= 0) continue;
+        const d = Math.hypot(e.x - partner.x, (e.y - partner.y) * 1.35);
+        if (d < bestDist) {
+          bestDist = d;
+          target = e;
+        }
+      }
+      const distToP1 = Math.hypot(this.player.x - partner.x, this.player.y - partner.y);
+      if (distToP1 > 440 || !target) {
+        const goalX = this.player.x - this.player.facing * 72;
+        const goalY = clamp(this.player.y + 24, FLOOR_MIN_Y + 14, FLOOR_MAX_Y - 14);
+        const dx = goalX - partner.x;
+        const dy = goalY - partner.y;
+        if (Math.hypot(dx, dy) > 46) {
+          partner.facing = dx >= 0 ? 1 : -1;
+          partner.vx = Math.sign(dx) * classDef.moveSpeedX * (distToP1 > 340 ? 1.15 : 0.88);
+          partner.vy = Math.abs(dy) > 14 ? Math.sign(dy) * classDef.moveSpeedY * 0.85 : 0;
+          partner.state = 'walk';
+        } else {
+          partner.vx = 0;
+          partner.vy = 0;
+          partner.state = 'idle';
+        }
+      } else {
+        const isRanged = classDef.archetype === 'ranged';
+        const engageX = isRanged ? 320 : 108;
+        const dx = target.x - partner.x;
+        const dy = target.y - partner.y;
+        partner.facing = dx >= 0 ? 1 : -1;
+        if (Math.abs(dx) <= engageX && Math.abs(dy) <= 68 && this.coopPartnerAiCd <= 0) {
+          partner.vx = 0;
+          partner.vy = 0;
+          if (this.coopPartnerSkillCd <= 0 && classDef.skills.length > 0) {
+            const slotIdx = this.rng() < 0.5 ? 0 : Math.min(1, classDef.skills.length - 1);
+            const sk = getAnyMoveDef(classDef.skills[slotIdx]?.moveId);
+            if (sk) {
+              this.startActorMove(partner, sk);
+              this.coopPartnerSkillCd = 4.8 + this.rng() * 1.6;
+              this.coopPartnerAiCd = 0.45;
+            }
+          } else {
+            const stepIdx = partner.comboStep % classDef.comboMoves.length;
+            const mv = getAnyMoveDef(classDef.comboMoves[stepIdx]);
+            if (mv) {
+              partner.comboStep = (stepIdx + 1) % classDef.comboMoves.length;
+              this.startActorMove(partner, mv);
+              this.coopPartnerAiCd = isRanged ? 0.34 : 0.24;
+            }
+          }
+        } else {
+          const desiredX = Math.abs(dx) > engageX ? Math.sign(dx) : 0;
+          partner.vx = desiredX * classDef.moveSpeedX * 0.94;
+          partner.vy = Math.abs(dy) > 22 ? Math.sign(dy) * classDef.moveSpeedY * 0.9 : 0;
+          partner.state = desiredX !== 0 || partner.vy !== 0 ? 'walk' : 'idle';
+        }
+      }
+    }
+
+    // Keep P2 inside camera viewport during Iron Assault arena locks
+    if (this.roomMode === 'contra_assault' && this.contraCameraLockX !== null) {
+      partner.x = clamp(partner.x, this.cameraX + 42, this.cameraX + STAGE_W - 42);
+    }
+
+    this.stepActorMotionAndMove(partner, dt, combatCtx);
+    tickActorStatuses(combatCtx, partner, this.player, dt);
+    this.updateActorSpriteKey(partner);
   }
 
   private updateContraAndFortressAi(_dt: number): void {
@@ -5744,39 +6853,241 @@ export class CombatWorld {
         continue;
       }
 
-      if (enemy.enemyId === 'boss_iron_fortress') {
-        const hpRatio = enemy.hp / Math.max(1, enemy.maxHp);
-        const prevPhase = enemy.bossPhase ?? 1;
-        const nextPhase: 1 | 2 | 3 = hpRatio <= 0.32 ? 3 : hpRatio <= 0.65 ? 2 : 1;
-        if (nextPhase > prevPhase) {
-          enemy.bossPhase = nextPhase;
-          this.announceWave(
-            nextPhase === 2
-              ? `PHASE 2 · ${enemy.name} 核心超载 · 磁轨炮启动!`
-              : `PHASE 3 · ${enemy.name} 终极饱和轰炸模式!`,
-            2.3,
-          );
-          this.shakeTimer = Math.max(this.shakeTimer, 0.34);
-          this.emitVfx({
-            kind: 'missile_blast',
-            x: enemy.x,
-            y: enemy.y,
-            z: 60,
-            radius: 170,
-            color: '#ff6b3d',
-            duration: 0.46,
+      const eid = enemy.enemyId;
+      if (
+        eid !== 'boss_iron_fortress' &&
+        eid !== 'boss_astral_phantom' &&
+        eid !== 'boss_frost_archon' &&
+        eid !== 'boss_wall_gate' &&
+        eid !== 'boss_sky_gunship' &&
+        eid !== 'boss_magma_scorpion' &&
+        eid !== 'boss_orbital_dreadnought'
+      ) {
+        continue;
+      }
+
+      // Unified 3-Phase Boss Transition for all 7 bespoke Campaign & Iron Assault Bosses
+      const hpRatio = enemy.hp / Math.max(1, enemy.maxHp);
+      const prevPhase = enemy.bossPhase ?? 1;
+      const nextPhase: 1 | 2 | 3 = hpRatio <= 0.32 ? 3 : hpRatio <= 0.65 ? 2 : 1;
+      if (nextPhase > prevPhase) {
+        enemy.bossPhase = nextPhase;
+        const phaseColor =
+          eid === 'boss_astral_phantom'
+            ? '#5ce6ff'
+            : eid === 'boss_frost_archon'
+              ? '#7dd3fc'
+              : eid === 'boss_orbital_dreadnought'
+                ? '#a855f7'
+                : '#ff6b3d';
+        this.announceWave(
+          nextPhase === 2
+            ? `PHASE 2 · ${enemy.name} 狂暴觉醒 · 高能武装展开!`
+            : `PHASE 3 · ${enemy.name} 终极饱和歼灭模式!`,
+          2.3,
+        );
+        this.shakeTimer = Math.max(this.shakeTimer, 0.34);
+        this.emitVfx({
+          kind: eid === 'boss_frost_archon' ? 'frost_shatter' : eid === 'boss_astral_phantom' ? 'void_rift' : 'missile_blast',
+          x: enemy.x,
+          y: enemy.y,
+          z: 60,
+          radius: 175,
+          color: phaseColor,
+          duration: 0.48,
+        });
+      }
+
+      if (enemy.state === 'attack' || enemy.state === 'skill') continue;
+
+      const dx = player.x - enemy.x;
+      const dy = player.y - enemy.y;
+      const absDx = Math.abs(dx);
+      enemy.facing = dx >= 0 ? 1 : -1;
+
+      const spawnBossTelegraphs = (count: number, radius: number, color: string, dmgMult: number) => {
+        for (let s = 0; s < count; s++) {
+          this.telegraphs.push({
+            id: this.allocId(),
+            kind: 'circle',
+            x: clamp(player.x + (s === 0 ? 0 : (this.rng() - 0.5) * 240), ROOM_LEFT_PAD + 60, this.roomWidth - ROOM_RIGHT_PAD - 60),
+            y: clamp(player.y + (s === 0 ? 0 : (this.rng() - 0.5) * 100), FLOOR_MIN_Y + 20, FLOOR_MAX_Y - 20),
+            radius,
+            width: radius * 2,
+            height: radius * 2,
+            timer: 0.92 + s * 0.24,
+            duration: 0.92 + s * 0.24,
+            color,
+            dmgMult,
+            sourceId: enemy.id,
+            triggered: false,
           });
         }
+      };
 
-        if (enemy.state === 'attack' || enemy.state === 'skill') continue;
-
-        const dx = player.x - enemy.x;
-        const dy = player.y - enemy.y;
-        enemy.facing = dx >= 0 ? 1 : -1;
-
+      if (eid === 'boss_wall_gate') {
+        // Immobile Twin-Cannon Armored Wall Gate
+        enemy.vx = 0;
+        enemy.vy = 0;
+        enemy.state = 'idle';
+        if ((enemy.aiCooldown ?? 0) <= 0 && absDx <= 920) {
+          const roll = this.rng();
+          const moveId =
+            absDx < 240 && roll < 0.45
+              ? 'boss_gate_shockwave'
+              : nextPhase >= 2 && roll < 0.52
+                ? 'boss_gate_core_laser'
+                : 'boss_gate_crossfire';
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = nextPhase === 3 ? 1.05 : nextPhase === 2 ? 1.35 : 1.65;
+          }
+        }
+      } else if (eid === 'boss_astral_phantom') {
+        // Act 2 Boss: agile blink-striker
+        if (absDx > 290) {
+          enemy.vx = Math.sign(dx) * 185;
+          enemy.state = 'walk';
+        } else if (absDx < 120) {
+          enemy.vx = -Math.sign(dx || -1) * 110;
+          enemy.state = 'walk';
+        } else {
+          enemy.vx = 0;
+          enemy.state = 'idle';
+        }
+        enemy.vy = Math.abs(dy) > 22 ? Math.sign(dy) * 115 : 0;
+        if ((enemy.aiCooldown ?? 0) <= 0 && absDx <= 780) {
+          const roll = this.rng();
+          let moveId = 'boss_astral_scythe';
+          if (roll < 0.36 && absDx > 160) {
+            moveId = 'boss_astral_blink';
+            this.emitAfterimage(enemy, '#5ce6ff');
+            enemy.x = clamp(player.x + (player.facing > 0 ? -130 : 130), ROOM_LEFT_PAD + 80, this.roomWidth - ROOM_RIGHT_PAD - 80);
+            enemy.y = clamp(player.y, FLOOR_MIN_Y + 18, FLOOR_MAX_Y - 18);
+            enemy.facing = player.x >= enemy.x ? 1 : -1;
+          } else if (nextPhase >= 2 && roll > 0.62) {
+            moveId = 'boss_astral_meteors';
+            spawnBossTelegraphs(nextPhase >= 3 ? 3 : 2, 86, '#b46bff', 1.15);
+          }
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = nextPhase === 3 ? 1.1 : nextPhase === 2 ? 1.4 : 1.7;
+          }
+        }
+      } else if (eid === 'boss_frost_archon') {
+        // Act 4 Boss: floating glacial archon
+        if (absDx > 340) {
+          enemy.vx = Math.sign(dx) * 140;
+          enemy.state = 'walk';
+        } else if (absDx < 160) {
+          enemy.vx = -Math.sign(dx || -1) * 90;
+          enemy.state = 'walk';
+        } else {
+          enemy.vx = 0;
+          enemy.state = 'idle';
+        }
+        enemy.vy = Math.abs(dy) > 24 ? Math.sign(dy) * 98 : 0;
+        if ((enemy.aiCooldown ?? 0) <= 0 && absDx <= 820) {
+          const roll = this.rng();
+          let moveId = 'boss_archon_spear';
+          if (absDx < 250 && roll < 0.42) {
+            moveId = 'boss_archon_nova';
+            spawnBossTelegraphs(nextPhase >= 3 ? 2 : 1, 96, '#7dd3fc', 1.2);
+          } else if (nextPhase >= 2 && roll > 0.52) {
+            moveId = 'boss_archon_salvo';
+          }
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = nextPhase === 3 ? 1.12 : nextPhase === 2 ? 1.42 : 1.72;
+          }
+        }
+      } else if (eid === 'boss_sky_gunship') {
+        // Iron Assault Boss 3: agile low-altitude strafing gunship
+        if (absDx > 440) {
+          enemy.vx = Math.sign(dx) * 165;
+          enemy.state = 'walk';
+        } else if (absDx < 200) {
+          enemy.vx = -Math.sign(dx || -1) * 115;
+          enemy.state = 'walk';
+        } else {
+          enemy.vx = 0;
+          enemy.state = 'idle';
+        }
+        enemy.vy = Math.abs(dy) > 20 ? Math.sign(dy) * 125 : 0;
+        if ((enemy.aiCooldown ?? 0) <= 0 && absDx <= 900) {
+          const roll = this.rng();
+          let moveId = 'boss_gunship_vulcan';
+          if (absDx < 320 && Math.abs(dy) < 88 && roll < 0.36) {
+            moveId = 'boss_gunship_dive';
+          } else if (roll > 0.52) {
+            moveId = 'boss_gunship_carpet';
+            spawnBossTelegraphs(nextPhase >= 3 ? 3 : 2, 88, '#ff523b', 1.18);
+          }
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = nextPhase === 3 ? 1.05 : nextPhase === 2 ? 1.35 : 1.65;
+          }
+        }
+      } else if (eid === 'boss_magma_scorpion') {
+        // Iron Assault Boss 4: armored brawler + tail laser
+        if (absDx > 240) {
+          enemy.vx = Math.sign(dx) * 130;
+          enemy.state = 'walk';
+        } else {
+          enemy.vx = 0;
+          enemy.state = 'idle';
+        }
+        enemy.vy = Math.abs(dy) > 24 ? Math.sign(dy) * 85 : 0;
+        if ((enemy.aiCooldown ?? 0) <= 0 && absDx <= 860) {
+          const roll = this.rng();
+          let moveId = 'boss_scorpion_claws';
+          if (absDx > 260 && roll < 0.56) {
+            moveId = 'boss_scorpion_tail_laser';
+          } else if (nextPhase >= 2 && roll > 0.55) {
+            moveId = 'boss_scorpion_tremor';
+            spawnBossTelegraphs(nextPhase >= 3 ? 3 : 2, 92, '#ff6a3d', 1.24);
+          }
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = nextPhase === 3 ? 1.1 : nextPhase === 2 ? 1.38 : 1.68;
+          }
+        }
+      } else if (eid === 'boss_orbital_dreadnought') {
+        // Iron Assault Boss 5 / Stage 99 Final Dreadnought
+        if (absDx > 430) {
+          enemy.vx = Math.sign(dx) * 105;
+          enemy.state = 'walk';
+        } else if (absDx < 220) {
+          enemy.vx = -Math.sign(dx || -1) * 65;
+          enemy.state = 'walk';
+        } else {
+          enemy.vx = 0;
+          enemy.state = 'idle';
+        }
+        enemy.vy = Math.abs(dy) > 26 ? Math.sign(dy) * 76 : 0;
+        if ((enemy.aiCooldown ?? 0) <= 0 && absDx <= 940) {
+          const roll = this.rng();
+          let moveId = 'boss_dread_pylon_pulse';
+          if (absDx > 230 && roll < 0.46) {
+            moveId = 'boss_dread_railgun';
+          } else if (roll >= 0.46) {
+            moveId = 'boss_dread_orbital_barrage';
+            spawnBossTelegraphs(nextPhase >= 3 ? 3 : 2, 94, '#a855f7', 1.28);
+          }
+          const m = getAnyMoveDef(moveId);
+          if (m) {
+            this.startActorMove(enemy, m);
+            enemy.aiCooldown = nextPhase === 3 ? 1.0 : nextPhase === 2 ? 1.3 : 1.6;
+          }
+        }
+      } else if (eid === 'boss_iron_fortress') {
         // Iron Fortress repositions slowly along its defense line
         const idealDist = 360;
-        const absDx = Math.abs(dx);
         if (absDx > idealDist + 90) {
           enemy.vx = Math.sign(dx) * 72;
           enemy.state = 'walk';
@@ -5798,25 +7109,7 @@ export class CombatWorld {
             moveId = 'boss_fortress_laser';
           } else if (roll < 0.68) {
             moveId = 'boss_fortress_mortar';
-            // Spawn 1..2 telegraphed mortar impact circles near player
-            const strikes = nextPhase >= 3 ? 2 : 1;
-            for (let s = 0; s < strikes; s++) {
-              this.telegraphs.push({
-                id: this.allocId(),
-                kind: 'circle',
-                x: clamp(player.x + (s === 0 ? 0 : (this.rng() - 0.5) * 210), ROOM_LEFT_PAD + 60, this.roomWidth - ROOM_RIGHT_PAD - 60),
-                y: clamp(player.y + (s === 0 ? 0 : (this.rng() - 0.5) * 90), FLOOR_MIN_Y + 20, FLOOR_MAX_Y - 20),
-                radius: 86,
-                width: 172,
-                height: 172,
-                timer: 0.95 + s * 0.25,
-                duration: 0.95 + s * 0.25,
-                color: '#ff523b',
-                dmgMult: 1.2,
-                sourceId: enemy.id,
-                triggered: false,
-              });
-            }
+            spawnBossTelegraphs(nextPhase >= 3 ? 2 : 1, 86, '#ff523b', 1.2);
           }
           const m = getAnyMoveDef(moveId);
           if (m) {

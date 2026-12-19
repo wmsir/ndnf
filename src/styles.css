@@ -2988,8 +2988,30 @@ body {
 }
 
 .stage-shell.is-mobile .combat-hud-top {
-  grid-template-columns: minmax(0, auto) minmax(80px, 1fr) auto;
-  gap: 6px;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 6px;
+}
+
+.stage-shell.is-mobile .hud-left-col {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.stage-shell.is-mobile .hud-right-col {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+.stage-shell.is-mobile .hud-top-center {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: center;
+  width: 100%;
+}
+
+.stage-shell.touch-active .hud-contra-bar .hud-contra-btn {
+  display: none;
 }
 
 .stage-shell.is-mobile .hud-player-box {
@@ -5661,7 +5683,7 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
   flex-shrink: 0;
 }
 
-/* Contra Assault Mode Card & 5-Stage Selector on Expedition Hub */
+/* Iron Assault Mode Card & 99-Stage Selector on Expedition Hub */
 .contra-mode-card {
   display: flex;
   flex-direction: column;
@@ -5799,7 +5821,7 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
   filter: brightness(1.12);
 }
 
-/* Contra Assault Combat Top HUD Strip (cached & dirty-checked in hud.ts) */
+/* Iron Assault Combat Top HUD Strip (cached & dirty-checked in hud.ts) */
 .hud-top-center {
   display: flex;
   flex-direction: column;
@@ -5947,7 +5969,7 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
   }
 }
 
-/* Contra Stage Clear Victory Modal (mounted by main.ts) */
+/* Iron Assault Stage Clear Victory Modal (mounted by main.ts) */
 .contra-clear-modal {
   position: fixed;
   inset: 0;
@@ -6072,4 +6094,771 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
   background: #ffd24c;
   border-color: #fff1a8;
   box-shadow: 0 0 8px rgba(255, 210, 76, 0.55);
+}
+
+/* ============================================================================
+   v3.0.0 UI Components: 99-Stage Iron Assault, 50F Hero Trials, Reforge,
+   2P Co-op, Online Leaderboard & Cloud Save, HUD Enhancements & Touch Assault
+   ============================================================================ */
+
+/* Iron Assault 3 Sub-Mode Pills & 10 Tactical Sector Tabs */
+.assault-submode-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.assault-submode-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 166, 92, 0.34);
+  background: rgba(20, 12, 24, 0.86);
+  color: #e6d7d0;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.assault-submode-btn span {
+  font-size: 9px;
+  color: #ffd24c;
+  opacity: 0.9;
+}
+
+.assault-submode-btn.active {
+  border-color: #ffd24c;
+  background: linear-gradient(180deg, rgba(146, 42, 28, 0.92), rgba(74, 18, 16, 0.96));
+  color: #fff6dc;
+  box-shadow: 0 0 8px rgba(255, 126, 62, 0.38);
+}
+
+.assault-sector-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.assault-sector-tab {
+  appearance: none;
+  padding: 3px 2px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 146, 98, 0.28);
+  background: rgba(16, 10, 22, 0.84);
+  color: #d8c8c4;
+  font-size: 9.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  min-width: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.assault-sector-tab.active {
+  border-color: #ffd24c;
+  background: rgba(126, 44, 24, 0.92);
+  color: #fff2c6;
+}
+
+.assault-sector-tab.is-locked-sector:not(.active) {
+  opacity: 0.52;
+}
+
+.assault-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.contra-stage-btn.is-milestone:not(.is-locked) {
+  border-color: rgba(255, 210, 76, 0.58);
+}
+
+/* Challenge Header & Master Difficulty Toggle */
+.challenge-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.challenge-diff-toggle {
+  display: inline-flex;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 6px;
+  background: rgba(14, 10, 22, 0.86);
+  border: 1px solid #3f3554;
+}
+
+.challenge-diff-btn {
+  appearance: none;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #bcb2cf;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.challenge-diff-btn.active {
+  border-color: rgba(255, 210, 76, 0.65);
+  background: linear-gradient(180deg, rgba(108, 42, 34, 0.9), rgba(52, 18, 22, 0.95));
+  color: #ffe8a6;
+}
+
+.challenge-card.is-master {
+  border-color: rgba(255, 118, 66, 0.62) !important;
+}
+
+/* Hero Trial Tower (10 Heroes × 5 Floors = 50F) */
+.trial-tower-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(114, 198, 255, 0.44);
+  background: linear-gradient(135deg, rgba(18, 28, 52, 0.82), rgba(18, 13, 30, 0.92));
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+.trial-tower-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.trial-tower-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: #c8ecff;
+}
+
+.trial-floor-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+}
+
+.trial-floor-btn {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 5px 3px;
+  border-radius: 6px;
+  border: 1px solid rgba(114, 198, 255, 0.34);
+  background: rgba(14, 14, 28, 0.86);
+  color: #e6e4f4;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+
+.trial-floor-btn:hover:not(:disabled) {
+  border-color: #7ee3ff;
+  transform: translateY(-1px);
+}
+
+.trial-floor-btn.is-selected {
+  border-color: #ffd24c;
+  background: linear-gradient(180deg, rgba(36, 68, 114, 0.92), rgba(18, 26, 52, 0.96));
+  box-shadow: 0 0 8px rgba(79, 210, 255, 0.36);
+}
+
+.trial-floor-btn.is-cleared:not(.is-selected) {
+  border-color: rgba(82, 224, 136, 0.56);
+  background: rgba(16, 40, 32, 0.78);
+}
+
+.trial-floor-btn.is-locked,
+.trial-floor-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  border-style: dashed;
+}
+
+.trial-floor-num {
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #ffe4a6;
+}
+
+.trial-floor-state {
+  font-size: 9px;
+  font-weight: 800;
+  color: #9beeff;
+}
+
+.trial-detail-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(10, 10, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 10.5px;
+  color: #d6d0e8;
+  line-height: 1.38;
+}
+
+.trial-reward-line {
+  font-size: 10px;
+  font-weight: 800;
+  color: #ffd88a;
+}
+
+.trial-start-btn {
+  width: 100%;
+  padding: 6px 10px !important;
+  font-size: 11.5px !important;
+}
+
+/* 2P Co-op Panel */
+.coop-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(110, 200, 255, 0.3);
+  background: rgba(16, 18, 34, 0.84);
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+.coop-panel.is-enabled {
+  border-color: rgba(82, 224, 136, 0.58);
+  background: linear-gradient(135deg, rgba(16, 38, 42, 0.85), rgba(18, 14, 30, 0.92));
+}
+
+.coop-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.coop-panel-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: #bfefff;
+}
+
+.coop-toggle-btn {
+  appearance: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(110, 200, 255, 0.45);
+  background: rgba(20, 26, 44, 0.9);
+  color: #d4e8ff;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.coop-toggle-btn.active {
+  border-color: #52e088;
+  background: rgba(20, 74, 46, 0.92);
+  color: #b8ffd2;
+}
+
+.coop-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.coop-mode-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.coop-mode-btn {
+  appearance: none;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid #403856;
+  background: rgba(16, 13, 26, 0.88);
+  color: #cfc6e2;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.coop-mode-btn.active {
+  border-color: #5ec8ff;
+  background: rgba(24, 58, 92, 0.92);
+  color: #e2f6ff;
+}
+
+.coop-partner-row,
+.coop-room-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.coop-select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid #4a4064;
+  background: #141022;
+  color: #fff2d4;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.coop-code-input {
+  width: 78px;
+  min-width: 68px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid #4d4268;
+  background: rgba(10, 8, 18, 0.9);
+  color: #ffd875;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.coop-hint {
+  font-size: 10px;
+  color: #b7b0cb;
+  line-height: 1.38;
+}
+
+/* Camp Forge Affix Reforge & Affix Pills */
+.forge-action-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.forge-affix-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.forge-affix-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  background: rgba(46, 22, 74, 0.72);
+  color: #ebd4ff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.reforge-btn {
+  border-color: rgba(192, 132, 252, 0.65) !important;
+  color: #f2deff !important;
+}
+
+.reforge-btn:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+/* Online Leaderboard & Cloud Save Panel */
+.leaderboard-panel {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.lb-profile-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lb-board-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.lb-board-tab {
+  appearance: none;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid #443a5c;
+  background: rgba(16, 13, 28, 0.88);
+  color: #cfc6e2;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.lb-board-tab.active {
+  border-color: #ffd24c;
+  background: linear-gradient(180deg, rgba(122, 74, 24, 0.9), rgba(56, 30, 14, 0.95));
+  color: #fff3cc;
+}
+
+.lb-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.lb-row {
+  display: grid;
+  grid-template-columns: 38px minmax(80px, 1.1fr) minmax(66px, 0.75fr) minmax(72px, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(16, 13, 26, 0.78);
+  font-size: 11.5px;
+}
+
+.lb-row.is-self {
+  border-color: rgba(255, 210, 76, 0.7);
+  background: rgba(68, 44, 18, 0.62);
+}
+
+.lb-rank {
+  font-weight: 900;
+  color: #ffd24c;
+}
+
+.lb-name {
+  font-weight: 800;
+  color: #fff1d4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb-self-tag {
+  font-style: normal;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #ffd24c;
+  color: #1c1104;
+  font-weight: 900;
+  margin-left: 3px;
+}
+
+.lb-class {
+  color: #9beeff;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb-detail {
+  color: #b5adc8;
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb-metric {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 900;
+  color: #8effb5;
+  white-space: nowrap;
+}
+
+.cloud-code-area {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #483d62;
+  background: rgba(10, 8, 18, 0.9);
+  color: #d8f2ff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  resize: vertical;
+  word-break: break-all;
+}
+
+/* Relics Chip Strip (Map Drawer & Combat HUD) */
+.relic-chip-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.relic-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(192, 132, 252, 0.55);
+  background: rgba(42, 16, 62, 0.84);
+  color: #f3e0ff;
+  font-size: 11px;
+}
+
+.relic-chip.rarity-cursed {
+  border-color: rgba(255, 66, 94, 0.65);
+  background: rgba(68, 14, 28, 0.86);
+  color: #ffc2ce;
+}
+
+.relic-chip.rarity-epic {
+  border-color: rgba(255, 176, 56, 0.65);
+  background: rgba(64, 38, 14, 0.86);
+  color: #ffe4a8;
+}
+
+/* v3.0 Combat HUD Extensions (Reserve/Bomb buttons, P2 Pill, Boss Armor, Mod Strip) */
+.hud-contra-btn {
+  appearance: none;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(94, 200, 255, 0.68);
+  background: rgba(16, 42, 68, 0.9);
+  color: #ccf2ff;
+  font-size: 10px;
+  font-weight: 900;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: filter 0.12s ease, transform 0.1s ease;
+}
+
+.hud-contra-btn:hover:not(:disabled) {
+  filter: brightness(1.18);
+  transform: translateY(-1px);
+}
+
+.hud-contra-btn.is-bomb {
+  border-color: rgba(255, 134, 62, 0.78);
+  background: rgba(94, 28, 14, 0.92);
+  color: #ffe2a6;
+}
+
+.hud-contra-btn.is-empty,
+.hud-contra-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.hud-p2-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(79, 210, 255, 0.65);
+  background: rgba(12, 26, 44, 0.88);
+  color: #c8f2ff;
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.hud-p2-pill.is-hidden {
+  display: none;
+}
+
+.hud-p2-pill.is-down {
+  border-color: rgba(255, 90, 108, 0.7);
+  color: #ffb8c2;
+}
+
+.hud-boss-armor {
+  width: 100%;
+  height: 5px;
+  margin-top: 3px;
+  border-radius: 999px;
+  background: rgba(10, 16, 28, 0.86);
+  border: 1px solid rgba(94, 200, 255, 0.45);
+  overflow: hidden;
+}
+
+.hud-boss-armor.is-hidden {
+  display: none;
+}
+
+.hud-boss-armor-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4fd2ff, #b6f0ff);
+  transition: width 0.12s linear;
+}
+
+.hud-mod-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.hud-mod-strip.is-hidden {
+  display: none;
+}
+
+.hud-mod-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 196, 88, 0.48);
+  background: rgba(20, 14, 34, 0.86);
+  color: #ffe8b8;
+  font-size: 9.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Mobile Touch Iron Assault Buttons (Reserve Weapon Swap R & Nova Bomb B) */
+.touch-assault-btns {
+  position: absolute;
+  right: 232px;
+  bottom: 118px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 6;
+  pointer-events: auto;
+}
+
+.touch-assault-btn {
+  appearance: none;
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(94, 200, 255, 0.78);
+  background: radial-gradient(circle at 35% 25%, #1d5d84 0%, #0d1e34 100%);
+  color: #eaf8ff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65), 0 0 10px rgba(79, 210, 255, 0.35);
+  touch-action: none;
+  cursor: pointer;
+}
+
+.touch-assault-btn.touch-assault-bomb {
+  border-color: rgba(255, 148, 66, 0.85);
+  background: radial-gradient(circle at 35% 25%, #a83a1e 0%, #3a100c 100%);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65), 0 0 12px rgba(255, 92, 48, 0.45);
+}
+
+.touch-assault-btn:active {
+  transform: scale(0.92);
+}
+
+.touch-assault-btn.is-empty {
+  opacity: 0.42;
+  filter: saturate(0.4);
+}
+
+.touch-assault-ico {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.touch-assault-badge {
+  position: absolute;
+  bottom: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(10, 8, 18, 0.92);
+  border: 1px solid rgba(255, 218, 128, 0.55);
+  color: #ffe8a6;
+  font-size: 8.5px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+/* Mobile Portrait & Landscape Safety Locks for v3.0 Components */
+.stage-shell.is-portrait .assault-submode-bar,
+.stage-shell.is-portrait .assault-sector-tabs,
+.stage-shell.is-portrait .assault-stage-grid,
+.stage-shell.is-portrait .trial-tower-card,
+.stage-shell.is-portrait .trial-floor-grid,
+.stage-shell.is-portrait .coop-panel,
+.stage-shell.is-portrait .leaderboard-panel {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.stage-shell.is-portrait .lb-row {
+  grid-template-columns: 32px minmax(64px, 1fr) minmax(52px, 0.7fr) auto;
+  font-size: 11px;
+  padding: 5px 7px;
+}
+
+.stage-shell.is-portrait .lb-detail {
+  display: none;
+}
+
+@media (max-width: 900px), (max-height: 540px) {
+  .hud-contra-btn {
+    padding: 1px 4px;
+    font-size: 9px;
+  }
+
+  .hud-p2-pill {
+    padding: 1px 6px;
+    font-size: 9.5px;
+  }
+
+  .hud-mod-chip {
+    font-size: 9px;
+    padding: 0 5px;
+  }
 }

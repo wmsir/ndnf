@@ -3,21 +3,65 @@ import type {
   ChallengeRecords,
   ChallengeRunState,
   ClassId,
+  EnemyId,
   RoomMode,
   SaveData,
 } from '../types.ts';
 
 /**
- * Challenge modes: short, replayable runs that skip the star map.
+ * Challenge modes (v3.0.0): 5-Act All-Star Boss Rush & 5-Act Full Campaign Time Trial,
+ * with Standard vs Master difficulty toggle and Bronze/Silver/Gold/Platinum medals.
  *
- * - Boss Rush (首领连战): the bosses back to back. HP carries over, a boon is picked at
- *   the start and between bosses, and 30% HP is restored between bosses. No revive coins.
- * - Time Trial (深渊竞速): three fixed-seed combat rooms (acts 1→3) against the clock.
- *   Same layout every time, so times are comparable; medals pay out once each.
+ * - Boss Rush (首领连战): all 5 campaign bosses back-to-back across Acts 1..5,
+ *   ending on a Twin-Lord Abyss Throne finale (`bossPair: true`). HP carries over,
+ *   a boon is picked at the start and between stages, and 35% HP + full MP are restored.
+ * - Time Trial (深渊竞速): 5 fixed-seed combat rooms spanning Acts 1..5 against the clock.
+ *   Same layout every time so times are comparable; Platinum/Gold/Silver/Bronze medals pay out once each.
  *
- * Both record a personal best per class. Rewards are crystals/gold only, never power
- * that can't also be earned in normal expeditions.
+ * Rewards are purely in-game currencies (gold, crystals, reforge cores) — zero pay-to-win.
  */
+
+export type ChallengeDifficulty = 'standard' | 'master';
+
+export interface ChallengeDifficultyDef {
+  id: ChallengeDifficulty;
+  name: string;
+  badge: string;
+  hpMult: number;
+  atkMult: number;
+  rewardMult: number;
+  bonusReforgeCores: number;
+  desc: string;
+}
+
+export const CHALLENGE_DIFFICULTY_META: Record<ChallengeDifficulty, ChallengeDifficultyDef> = {
+  standard: {
+    id: 'standard',
+    name: '标准难度',
+    badge: 'STD',
+    hpMult: 1.0,
+    atkMult: 1.0,
+    rewardMult: 1.0,
+    bonusReforgeCores: 0,
+    desc: '固定标准数值，公平记录并对比各职业个人最佳成绩。',
+  },
+  master: {
+    id: 'master',
+    name: '大师难度',
+    badge: 'MASTER',
+    hpMult: 1.55,
+    atkMult: 1.42,
+    rewardMult: 1.6,
+    bonusReforgeCores: 1,
+    desc: '首领与敌军全面强化（生命 1.55× / 攻击 1.42×），通关享 1.6× 收益并额外获赠词缀重铸核心。',
+  },
+};
+
+export function getChallengeDifficultyDef(
+  difficulty: ChallengeDifficulty = 'standard',
+): ChallengeDifficultyDef {
+  return CHALLENGE_DIFFICULTY_META[difficulty] ?? CHALLENGE_DIFFICULTY_META.standard;
+}
 
 export interface ChallengeStagePlan {
   roomMode: RoomMode;
@@ -26,10 +70,14 @@ export interface ChallengeStagePlan {
   bgKey: string;
   /** Fixed seed for time-trial rooms so every attempt is the same course */
   seed?: number;
-  /** Both bosses at once (Boss Rush finale) */
+  /** Featured boss enemyId for Boss Rush stages */
+  bossId?: EnemyId;
+  /** Both finale bosses at once (Boss Rush Stage 5) */
   bossPair?: boolean;
   /** Optional stage-specific enemy HP multiplier (e.g. Time Trial zero-boon pacing) */
   enemyHpMult?: number;
+  /** Optional human-readable stage caption */
+  label?: string;
 }
 
 export interface ChallengeDef {
@@ -54,43 +102,123 @@ export const CHALLENGES: Record<ChallengeKind, ChallengeDef> = {
     kind: 'boss_rush',
     name: '首领连战',
     icon: '👑',
-    desc: '固定普通难度，连续挑战首领，终章牛头王先登场、魔君随后赶到，中途无法复活。开局和每击败一关各选一个祝福，过关恢复 30% 生命并回满魔力。',
+    desc: '连续挑战五幕全明星首领（铁角督军 → 星陨秘影 → 铁穹堡垒 → 苍穹执政官 → 终焉双王），中途无法复活。开局与每过一关各选祝福，并恢复 35% 生命与全额魔力，支持大师难度冲榜。',
     stages: [
-      { roomMode: 'boss', act: 1, layer: 5, bgKey: 'bg-ruins' },
-      { roomMode: 'boss', act: 2, layer: 5, bgKey: 'bg-abyss' },
-      // The finale fields two bosses, so they use second-act strength; at third-act
-      // strength light classes with only a few boons could not survive it.
-      { roomMode: 'boss', act: 2, layer: 5, bgKey: 'bg-abyss', bossPair: true },
+      {
+        roomMode: 'boss',
+        act: 1,
+        layer: 6,
+        bgKey: 'bg-forest',
+        bossId: 'boss_tau',
+        label: '第一战 · 铁角督军',
+      },
+      {
+        roomMode: 'boss',
+        act: 2,
+        layer: 6,
+        bgKey: 'bg-ruins',
+        bossId: 'boss_astral_phantom',
+        label: '第二战 · 星陨秘影',
+      },
+      {
+        roomMode: 'boss',
+        act: 3,
+        layer: 6,
+        bgKey: 'bg-volcano',
+        bossId: 'boss_iron_fortress',
+        label: '第三战 · 铁穹堡垒',
+      },
+      {
+        roomMode: 'boss',
+        act: 4,
+        layer: 6,
+        bgKey: 'bg-citadel',
+        bossId: 'boss_frost_archon',
+        label: '第四战 · 苍穹执政官',
+      },
+      {
+        roomMode: 'boss',
+        act: 5,
+        layer: 6,
+        bgKey: 'bg-abyss',
+        bossId: 'boss_abyss_lord',
+        bossPair: true,
+        enemyHpMult: 0.78,
+        label: '终战 · 深渊王座双王',
+      },
     ],
-    healBetween: 0.3,
+    healBetween: 0.35,
     boonBetween: true,
     boonAtStart: true,
-    clearReward: { gold: 360, crystals: 30 },
-    firstClearBonusCrystals: 20,
+    clearReward: { gold: 520, crystals: 45 },
+    firstClearBonusCrystals: 25,
   },
   time_trial: {
     kind: 'time_trial',
     name: '深渊竞速',
     icon: '⏱️',
-    desc: '固定普通难度，三个固定布局的战斗房间连续计时，越快越好。按用时获得铜、银、金牌，每块奖牌首次达成额外奖励。',
+    desc: '横跨五幕的固定布局极速冲刺，连续计时决胜。按总用时评定铜、银、金与白金奖牌，每枚奖牌首次达成额外奖励结晶，支持大师难度挑战。',
     stages: [
-      { roomMode: 'combat', act: 1, layer: 2, bgKey: 'bg-forest', seed: 71001, enemyHpMult: 0.9 },
-      { roomMode: 'combat', act: 2, layer: 2, bgKey: 'bg-ruins', seed: 71002, enemyHpMult: 0.76 },
-      { roomMode: 'combat', act: 3, layer: 2, bgKey: 'bg-abyss', seed: 71003, enemyHpMult: 0.48 },
+      {
+        roomMode: 'combat',
+        act: 1,
+        layer: 2,
+        bgKey: 'bg-forest',
+        seed: 71001,
+        enemyHpMult: 0.9,
+        label: '第一幕 · 幽影林海',
+      },
+      {
+        roomMode: 'combat',
+        act: 2,
+        layer: 2,
+        bgKey: 'bg-ruins',
+        seed: 71002,
+        enemyHpMult: 0.78,
+        label: '第二幕 · 星陨废墟',
+      },
+      {
+        roomMode: 'combat',
+        act: 3,
+        layer: 2,
+        bgKey: 'bg-volcano',
+        seed: 71003,
+        enemyHpMult: 0.56,
+        label: '第三幕 · 熔核火山',
+      },
+      {
+        roomMode: 'combat',
+        act: 4,
+        layer: 2,
+        bgKey: 'bg-citadel',
+        seed: 71004,
+        enemyHpMult: 0.48,
+        label: '第四幕 · 苍穹高塔',
+      },
+      {
+        roomMode: 'combat',
+        act: 5,
+        layer: 2,
+        bgKey: 'bg-abyss',
+        seed: 71005,
+        enemyHpMult: 0.44,
+        label: '第五幕 · 深渊王座',
+      },
     ],
     healBetween: 0,
     boonBetween: false,
-    clearReward: { gold: 240, crystals: 15 },
-    firstClearBonusCrystals: 10,
+    clearReward: { gold: 340, crystals: 25 },
+    firstClearBonusCrystals: 15,
   },
 };
 
-export type MedalId = 'bronze' | 'silver' | 'gold';
+export type MedalId = 'bronze' | 'silver' | 'gold' | 'platinum';
 
-/** Total-time thresholds in seconds (any clear earns bronze). */
+/** Total-time thresholds in seconds across the 5-stage course (any clear earns bronze). */
 export const TRIAL_MEDALS: { id: MedalId; name: string; maxSeconds: number; crystals: number }[] = [
-  { id: 'gold', name: '金牌', maxSeconds: 125, crystals: 60 },
-  { id: 'silver', name: '银牌', maxSeconds: 165, crystals: 35 },
+  { id: 'platinum', name: '白金奖牌', maxSeconds: 135, crystals: 100 },
+  { id: 'gold', name: '金牌', maxSeconds: 185, crystals: 60 },
+  { id: 'silver', name: '银牌', maxSeconds: 245, crystals: 35 },
   { id: 'bronze', name: '铜牌', maxSeconds: Infinity, crystals: 20 },
 ];
 
@@ -100,6 +228,18 @@ export function createChallengeRun(kind: ChallengeKind): ChallengeRunState {
 
 export function getStagePlan(state: ChallengeRunState): ChallengeStagePlan | null {
   return CHALLENGES[state.kind].stages[state.stage] ?? null;
+}
+
+/** Combines stage-specific HP pacing with Standard/Master difficulty scaling. */
+export function getChallengeStageModifier(
+  plan: ChallengeStagePlan,
+  difficulty: ChallengeDifficulty = 'standard',
+): { enemyHpMult: number; enemyAtkMult: number } {
+  const diff = getChallengeDifficultyDef(difficulty);
+  return {
+    enemyHpMult: Number(((plan.enemyHpMult ?? 1) * diff.hpMult).toFixed(3)),
+    enemyAtkMult: diff.atkMult,
+  };
 }
 
 /** Records a cleared stage. Returns the new state and whether the whole challenge is done. */
@@ -125,6 +265,7 @@ export function getTrialMedal(totalSeconds: number): MedalId {
 
 export interface ChallengeResult {
   kind: ChallengeKind;
+  difficulty: ChallengeDifficulty;
   classId: ClassId;
   seconds: number;
   isNewBest: boolean;
@@ -132,13 +273,14 @@ export interface ChallengeResult {
   medal: MedalId | null;
   goldReward: number;
   crystalReward: number;
-  /** Lines for the result screen, e.g. "首次获得金牌 +60 结晶" */
+  reforgeCoreReward: number;
+  /** Lines for the result screen, e.g. "首次获得白金奖牌 +100 结晶" */
   rewardLines: string[];
 }
 
 /**
- * Applies a finished challenge to the save: best time, clear counters, medal and clear
- * rewards. Pure: returns a new save.
+ * Applies a finished challenge to the save: best time (per difficulty & class),
+ * clear counters, cascading medal rewards, and Master reforge cores. Pure: returns a new save.
  */
 export function applyChallengeResult(
   save: SaveData,
@@ -146,33 +288,57 @@ export function applyChallengeResult(
   classId: ClassId,
   seconds: number,
   today: string,
+  difficulty: ChallengeDifficulty = 'standard',
 ): { save: SaveData; result: ChallengeResult } {
   const def = CHALLENGES[kind];
+  const diffMeta = getChallengeDifficultyDef(difficulty);
   const secs = Math.max(0.1, Math.round(seconds * 10) / 10);
-  const bestKey = kind === 'boss_rush' ? 'bossRushBest' : 'trialBest';
-  const previousBest = save.records[bestKey][classId] ?? null;
+
+  const isMaster = difficulty === 'master';
+  const prevStandardBestMap = kind === 'boss_rush' ? save.records.bossRushBest : save.records.trialBest;
+  const prevMasterBestMap =
+    kind === 'boss_rush'
+      ? (save.records.bossRushMasterBest ?? {})
+      : (save.records.timeTrialMasterBest ?? {});
+
+  const activeBestMap = isMaster ? prevMasterBestMap : prevStandardBestMap;
+  const previousBest = activeBestMap[classId] ?? null;
   const isNewBest = previousBest === null || secs < previousBest;
 
   const rewardLines: string[] = [];
-  const gold = def.clearReward.gold;
-  let crystals = def.clearReward.crystals;
-  rewardLines.push(`通关奖励 +${def.clearReward.gold} 金币、+${def.clearReward.crystals} 结晶`);
+  const gold = Math.round(def.clearReward.gold * diffMeta.rewardMult);
+  let crystals = Math.round(def.clearReward.crystals * diffMeta.rewardMult);
+  const reforgeCoreReward = diffMeta.bonusReforgeCores;
+  rewardLines.push(
+    `${isMaster ? '大师' : ''}通关奖励 +${gold} 金币、+${crystals} 结晶${
+      reforgeCoreReward > 0 ? `、+${reforgeCoreReward} 重铸核心` : ''
+    }`,
+  );
 
   const medals = [...save.records.medals];
-  const dailyKey = `${kind}_day_${today}`;
+  const dailyPrefix = isMaster ? `${kind}_master_day_` : `${kind}_day_`;
+  const dailyKey = `${dailyPrefix}${today}`;
   if (!medals.includes(dailyKey)) {
-    crystals += def.firstClearBonusCrystals;
-    rewardLines.push(`今日首次通关 +${def.firstClearBonusCrystals} 结晶`);
+    const dailyBonus = Math.round(def.firstClearBonusCrystals * diffMeta.rewardMult);
+    crystals += dailyBonus;
+    rewardLines.push(`今日首次${isMaster ? '大师' : ''}通关 +${dailyBonus} 结晶`);
   }
-  // Keep only today's daily markers so the list stays small.
-  const kept = medals.filter((m) => !m.startsWith(`${kind}_day_`));
+  // Keep only today's daily marker for this kind+difficulty bucket so the list stays compact.
+  const kept = medals.filter((m) => !m.startsWith(dailyPrefix));
   kept.push(dailyKey);
+
+  if (isMaster) {
+    const masterMedal = kind === 'boss_rush' ? 'boss_rush_master_clear' : 'time_trial_master_clear';
+    if (!kept.includes(masterMedal)) {
+      kept.push(masterMedal);
+    }
+  }
 
   let medal: MedalId | null = null;
   if (kind === 'time_trial') {
     medal = getTrialMedal(secs);
-    // Earning gold also grants silver and bronze rewards not yet collected.
-    const order: MedalId[] = ['bronze', 'silver', 'gold'];
+    // Reaching a faster tier cascades all lower uncollected medal rewards as well.
+    const order: MedalId[] = ['bronze', 'silver', 'gold', 'platinum'];
     const reached = order.slice(0, order.indexOf(medal) + 1);
     for (const id of reached) {
       const key = `trial_${id}`;
@@ -185,19 +351,24 @@ export function applyChallengeResult(
     }
   }
 
+  const nextBestValue = isNewBest ? secs : (previousBest ?? secs);
   const records: ChallengeRecords = {
     ...save.records,
-    [bestKey]: {
-      ...save.records[bestKey],
-      [classId]: isNewBest ? secs : previousBest,
-    },
     medals: kept,
+    ...(isMaster
+      ? kind === 'boss_rush'
+        ? { bossRushMasterBest: { ...prevMasterBestMap, [classId]: nextBestValue } }
+        : { timeTrialMasterBest: { ...prevMasterBestMap, [classId]: nextBestValue } }
+      : kind === 'boss_rush'
+        ? { bossRushBest: { ...prevStandardBestMap, [classId]: nextBestValue } }
+        : { trialBest: { ...prevStandardBestMap, [classId]: nextBestValue } }),
   };
 
   const next: SaveData = {
     ...save,
     gold: save.gold + gold,
     abyssCrystals: save.abyssCrystals + crystals,
+    reforgeCores: (save.reforgeCores ?? 0) + reforgeCoreReward,
     records,
     stats: {
       ...save.stats,
@@ -210,6 +381,7 @@ export function applyChallengeResult(
     save: next,
     result: {
       kind,
+      difficulty,
       classId,
       seconds: secs,
       isNewBest,
@@ -217,6 +389,7 @@ export function applyChallengeResult(
       medal,
       goldReward: gold,
       crystalReward: crystals,
+      reforgeCoreReward,
       rewardLines,
     },
   };

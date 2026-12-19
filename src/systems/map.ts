@@ -58,8 +58,8 @@ export const ACT_MAP_META: Record<1 | 2 | 3 | 4 | 5, ActMapMeta> = {
     bgKey: 'bg-ruins',
     title: '灰烬遗迹 · 守卫高墙',
     shortName: '荒漠遗迹',
-    bossId: 'boss_abyss_lord',
-    bossLabel: '星陨秘影 · 裂隙化身',
+    bossId: 'boss_astral_phantom',
+    bossLabel: '星陨秘影 · 裂隙领主',
   },
   3: {
     act: 3,
@@ -74,7 +74,7 @@ export const ACT_MAP_META: Record<1 | 2 | 3 | 4 | 5, ActMapMeta> = {
     bgKey: 'bg-citadel',
     title: '苍穹浮城 · 霜星圣殿',
     shortName: '苍穹浮城',
-    bossId: 'boss_abyss_lord',
+    bossId: 'boss_frost_archon',
     bossLabel: '苍穹执政官 · 霜星圣影',
   },
   5: {

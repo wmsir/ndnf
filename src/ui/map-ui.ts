@@ -13,6 +13,7 @@ import type {
 } from '../types.ts';
 import { ACT_COUNT, RARITY_META, SET_META } from '../data/constants.ts';
 import { BOON_MAP, DUO_MAP } from '../data/boons.ts';
+import { getRelicDef } from '../data/relics.ts';
 import { getActMapMeta, getActNodesByLayer, getAvailableNodeIds } from '../systems/map.ts';
 import { assets } from '../render/assets.ts';
 import { getActDirectorSpec, recommendNextNode } from '../systems/stage-director.ts';
@@ -143,6 +144,8 @@ export interface MapScreenState {
   inRunEquippedUids?: Set<string>;
   /** Active Weapon Core Aspect chosen for this run, if any. */
   activeAspect?: ClassAspectDef | null;
+  /** Cursed / Epic relics acquired during this run. */
+  ownedRelicIds?: string[];
 }
 
 export interface MapScreenHandlers {
@@ -311,6 +314,21 @@ export function mountMapScreen(
     })
     .join(' / ');
 
+  const ownedRelics = (state.ownedRelicIds ?? [])
+    .map((id) => getRelicDef(id))
+    .filter((r): r is NonNullable<typeof r> => Boolean(r));
+  const relicsHtml =
+    ownedRelics.length > 0
+      ? `<div class="relic-chip-strip">
+          ${ownedRelics
+            .map(
+              (r) =>
+                `<span class="relic-chip rarity-${r.rarity}" title="${esc(`${r.name}：${r.desc} ${r.curseDesc}`)}"><span>${cleanIcon(r.icon)}</span><strong>${esc(r.name)}</strong></span>`,
+            )
+            .join('')}
+        </div>`
+      : '';
+
   const totalActs = Math.max(1, state.runMap.acts || ACT_COUNT);
   const actHeader = formatActHeaderBadge(viewAct, totalActs);
   const actStepperHtml = Array.from({ length: totalActs }, (_, i) => {
@@ -318,7 +336,7 @@ export function mountMapScreen(
     const isCurr = a === viewAct;
     const isDone = a < viewAct;
     const aMeta = getActMapMeta(a);
-    return `<span class="map-act-step ${isCurr ? 'is-current' : ''} ${isDone ? 'is-done' : ''}" title="第 ${a}/${totalActs} 幕 · ${esc(aMeta.title)}">${a}</span>`;
+    return `<span class="map-act-step ${isCurr ? 'is-current' : ''} ${isDone ? 'is-done' : ''}" title="第 ${a}/${totalActs} 幕 · ${esc(aMeta.title)}（首领：${esc(aMeta.bossLabel)}）">${a}</span>`;
   }).join('');
 
   container.innerHTML = `
@@ -336,6 +354,7 @@ export function mountMapScreen(
           ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周 ${esc(state.runMap.weekKey)}</span>` : ''}
           ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join('、'))}">🔥${state.covenantHeat}</span>` : ''}
           ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 无尽 ${state.endlessDepth}层</span>` : ''}
+          ${ownedRelics.length > 0 ? `<span class="badge-pill" style="border-color:#c084fc;color:#e9d5ff" title="${esc(ownedRelics.map((r) => r.name).join('、'))}">❖ 遗物 ${ownedRelics.length}</span>` : ''}
           <span class="badge-pill" style="border-color:#ff9d3b;color:#ffd19c">×${state.extractionMult.toFixed(1)}</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0;">
@@ -394,6 +413,15 @@ export function mountMapScreen(
               ? `<div>
                   <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">⚒️ 武器核心蜕变</div>
                   ${aspectHtml}
+                </div>`
+              : ''
+          }
+
+          ${
+            relicsHtml
+              ? `<div>
+                  <div style="font-size:12px;font-weight:800;color:#d8b4fe;margin-bottom:6px;">❖ 禁忌圣物 (${ownedRelics.length})</div>
+                  ${relicsHtml}
                 </div>`
               : ''
           }

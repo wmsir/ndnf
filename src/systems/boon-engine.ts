@@ -15,6 +15,7 @@ import {
   ELEMENT_BONDS,
 } from '../data/boons.ts';
 import { computeEquipmentBonuses } from '../data/equipment.ts';
+import { aggregateRelicEffects } from '../data/relics.ts';
 
 // ============================================================================
 // Element Tag Counting & Bond / Duo Evaluation
@@ -115,6 +116,7 @@ export function aggregateBoonMods(params: {
   boonIds: string[];
   duoIds: string[];
   equippedItems?: EquipmentItem[];
+  relicIds?: string[];
 }): BoonCombatMods {
   const mods = createDefaultBoonMods();
   const counts = countElementTags(params.boonIds);
@@ -164,6 +166,12 @@ export function aggregateBoonMods(params: {
       void: mods.elementDmgPct.void + eqBonus.elementDmgPct.void,
     };
     applyPartialMods(mods, eqBonus.setMods);
+  }
+
+  // 4b. Cursed & Epic Relics (optional v3.0 run relics)
+  if (params.relicIds && params.relicIds.length > 0) {
+    const relicFx = aggregateRelicEffects(params.relicIds);
+    applyPartialMods(mods, relicFx.mods);
   }
 
   // 5. Safety clamps for balance stability

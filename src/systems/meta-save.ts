@@ -2,6 +2,7 @@ import type {
   ActiveRunState,
   ChallengeRecords,
   ClassId,
+  CoopModeConfig,
   CosmeticLoadout,
   EquipSlot,
   EquipmentItem,
@@ -11,6 +12,8 @@ import type {
 } from '../types.ts';
 import { createDefaultCamp, createDefaultCodex, createDefaultWeekly, normalizeProgression } from './progression.ts';
 import {
+  CONTRA_STAGE_COUNT,
+  HERO_TRIAL_FLOORS,
   MAX_INVENTORY_SIZE,
   RARITY_META,
   SAVE_STORAGE_KEY,
@@ -92,6 +95,21 @@ export function createDefaultRecords(): ChallengeRecords {
     medals: [],
     contraUnlockedStage: 1,
     contraBestScores: {},
+    contraHardcoreClears: [],
+    contraArcadeBestStage: 0,
+    heroTrialMaxFloor: {},
+    bossRushMasterBest: {},
+    timeTrialMasterBest: {},
+    endlessBestMutatorDepth: 0,
+  };
+}
+
+export function createDefaultCoopConfig(): CoopModeConfig {
+  return {
+    enabled: false,
+    partnerClassId: 'gunner',
+    controlMode: 'ai_buddy',
+    roomCode: null,
   };
 }
 
@@ -114,7 +132,7 @@ function normalizeContraBestScores(v: unknown): Record<number, number> {
     if (
       Number.isInteger(stageIdx) &&
       stageIdx >= 1 &&
-      stageIdx <= 5 &&
+      stageIdx <= CONTRA_STAGE_COUNT &&
       typeof s === 'number' &&
       Number.isFinite(s) &&
       s > 0
@@ -123,6 +141,48 @@ function normalizeContraBestScores(v: unknown): Record<number, number> {
     }
   }
   return out;
+}
+
+function normalizeStageNumberArray(v: unknown): number[] {
+  if (!Array.isArray(v)) return [];
+  const unique = new Set<number>();
+  for (const item of v) {
+    if (typeof item === 'number' && Number.isInteger(item) && item >= 1 && item <= CONTRA_STAGE_COUNT) {
+      unique.add(item);
+    }
+  }
+  return Array.from(unique).sort((a, b) => a - b);
+}
+
+function normalizeHeroTrialFloors(v: unknown): Partial<Record<ClassId, number>> {
+  const out: Partial<Record<ClassId, number>> = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [k, f] of Object.entries(v as Record<string, unknown>)) {
+    if (k in CLASSES && typeof f === 'number' && Number.isFinite(f) && f >= 0) {
+      out[k as ClassId] = Math.max(0, Math.min(HERO_TRIAL_FLOORS, Math.floor(f)));
+    }
+  }
+  return out;
+}
+
+function normalizeCoopConfig(v: unknown): CoopModeConfig {
+  const base = createDefaultCoopConfig();
+  if (!v || typeof v !== 'object') return base;
+  const raw = v as Partial<CoopModeConfig>;
+  const partnerClassId: ClassId =
+    raw.partnerClassId && raw.partnerClassId in CLASSES ? raw.partnerClassId : base.partnerClassId;
+  const controlMode: CoopModeConfig['controlMode'] =
+    raw.controlMode === 'local_2p' ? 'local_2p' : 'ai_buddy';
+  const roomCode =
+    typeof raw.roomCode === 'string' && raw.roomCode.trim().length > 0
+      ? raw.roomCode.trim().slice(0, 12).toUpperCase()
+      : null;
+  return {
+    enabled: Boolean(raw.enabled),
+    partnerClassId,
+    controlMode,
+    roomCode,
+  };
 }
 
 export const SAVE_BACKUP_KEY = `${SAVE_STORAGE_KEY}:backup`;
@@ -190,6 +250,9 @@ export function createDefaultSave(): SaveData {
     camp: createDefaultCamp(),
     codex: createDefaultCodex(),
     weekly: createDefaultWeekly(),
+    reforgeCores: 0,
+    coopConfig: createDefaultCoopConfig(),
+    onlineProfileName: '破晓旅人',
   };
 }
 
@@ -228,10 +291,26 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     medals: asStringArray(rawRecords.medals),
     contraUnlockedStage: Math.max(
       1,
-      Math.min(5, Math.floor(asFiniteNumber(rawRecords.contraUnlockedStage, 1))),
+      Math.min(CONTRA_STAGE_COUNT, Math.floor(asFiniteNumber(rawRecords.contraUnlockedStage, 1))),
     ),
     contraBestScores: normalizeContraBestScores(rawRecords.contraBestScores),
+    contraHardcoreClears: normalizeStageNumberArray(rawRecords.contraHardcoreClears),
+    contraArcadeBestStage: Math.max(
+      0,
+      Math.min(CONTRA_STAGE_COUNT, Math.floor(asFiniteNumber(rawRecords.contraArcadeBestStage, 0))),
+    ),
+    heroTrialMaxFloor: normalizeHeroTrialFloors(rawRecords.heroTrialMaxFloor),
+    bossRushMasterBest: normalizeBestTimes(rawRecords.bossRushMasterBest),
+    timeTrialMasterBest: normalizeBestTimes(rawRecords.timeTrialMasterBest),
+    endlessBestMutatorDepth: Math.max(
+      0,
+      Math.floor(asFiniteNumber(rawRecords.endlessBestMutatorDepth, 0)),
+    ),
   };
+  const onlineProfileName =
+    typeof parsed.onlineProfileName === 'string' && parsed.onlineProfileName.trim().length > 0
+      ? parsed.onlineProfileName.trim().slice(0, 20)
+      : '破晓旅人';
   // Players from before the tutorial existed already know the controls.
   const tutorialDone =
     parsed.tutorial && typeof parsed.tutorial === 'object'
@@ -285,6 +364,9 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     records,
     tutorial: { combatDone: tutorialDone },
     ...normalizeProgression(parsed),
+    reforgeCores: Math.max(0, Math.floor(asFiniteNumber(parsed.reforgeCores, 0))),
+    coopConfig: normalizeCoopConfig(parsed.coopConfig),
+    onlineProfileName,
   };
 }
 

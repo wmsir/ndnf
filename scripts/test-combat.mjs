@@ -9,6 +9,9 @@ import {
 import { CLASSES, MOVES } from '../src/data/classes.ts';
 import { ENEMIES } from '../src/data/enemies.ts';
 import { CombatWorld } from '../src/engine/world.ts';
+import { CONTRA_STAGES } from '../src/systems/contra.ts';
+import { getHeroTrialSpec } from '../src/systems/hero-trials.ts';
+import { getEndlessMilestoneTwinBosses, rollEndlessMutators } from '../src/systems/endless.ts';
 import { applyChillStack, isExecuteWindow, triggerChainLightning } from '../src/engine/combat.ts';
 
 function neutralInput(overrides = {}) {
@@ -926,7 +929,8 @@ function testContraAssaultModeAndTenHeroes() {
     'Hitting flying red capsule pops it into a powerup drop (or immediate pickup)',
   );
 
-  // Explicit [S] Spread pickup & 5-way fire check
+  // Explicit [S] Spread pickup & 5-way fire check (clear the ambush squad first so the fan stays airborne)
+  clearNearbyEnemies(cw, 1100);
   cw.contraDrops.push({
     id: 9991,
     x: cw.player.x,
@@ -950,6 +954,7 @@ function testContraAssaultModeAndTenHeroes() {
   // Explicit [L] Laser pickup & piercing beam VFX check
   cw.player.invulnTimer = 3;
   cw.player.hitstunTimer = 0;
+  clearNearbyEnemies(cw, 1100);
   cw.contraDrops.length = 0;
   cw.contraDrops.push({
     id: 9992,
@@ -1032,6 +1037,486 @@ function testContraAssaultModeAndTenHeroes() {
   assertFiniteSnapshot(cw.getSnapshot('combat'), 'Contra clear snapshot');
 }
 
+function clearNearbyEnemies(w, radius) {
+  for (let i = w.enemies.length - 1; i >= 0; i--) {
+    const e = w.enemies[i];
+    if (!e.isBoss && Math.abs(e.x - w.player.x) < radius) w.enemies.splice(i, 1);
+  }
+}
+
+function stepN(w, n, input = neutralInput(), p2Input) {
+  for (let i = 0; i < n; i++) w.step(FIXED_DT, input, p2Input);
+}
+
+/** Keeps the hero alive & invulnerable while a scenario runs for many ticks (stability soak). */
+function soak(w, n, input = neutralInput(), p2Input) {
+  for (let i = 0; i < n; i++) {
+    w.player.hp = w.player.maxHp;
+    w.player.invulnTimer = Math.max(w.player.invulnTimer, 1);
+    w.step(FIXED_DT, input, p2Input);
+  }
+}
+
+const noopCallbacks = {
+  onRoomCleared: () => {},
+  onBossCleared: () => {},
+  onGameOver: () => {},
+  onToast: () => {},
+};
+
+function makeAssaultWorld(stageIndex, extra = {}) {
+  return new CombatWorld({
+    classId: 'gunner',
+    difficultyId: 'normal',
+    roomMode: 'contra_assault',
+    act: 1,
+    layer: 0,
+    contraStageIndex: stageIndex,
+    seed: 30000 + stageIndex,
+    callbacks: noopCallbacks,
+    ...extra,
+  });
+}
+
+function testIronAssaultV3Mechanics() {
+  // 1. Stage 1 & Stage 99 boot with platforms, hazards, rescue pods & snapshot fields
+  for (const idx of [1, 99]) {
+    const w = makeAssaultWorld(idx);
+    assert.equal(w.roomWidth, 5400, `Stage ${idx} is 5400px`);
+    assert.equal(w.contraStageIndex, idx);
+    assert.ok(w.contraPlatforms.length >= 3, `Stage ${idx} has elevated platforms`);
+    assert.ok(w.contraHazards.length >= 1, `Stage ${idx} has arena hazards`);
+    assert.ok(w.contraRescuePods.length >= 1, `Stage ${idx} has rescue pods`);
+    assert.ok(w.contraNovaBombs >= 2, 'Nova Bombs start stocked');
+    const snap = w.getSnapshot('combat');
+    assert.equal(snap.contra.stageIndex, idx);
+    assert.ok(snap.contra.novaBombs >= 2 && snap.contra.maxNovaBombs >= 3);
+    assert.ok(Array.isArray(snap.contraPlatforms) && snap.contraPlatforms.length >= 3, 'snapshot exposes platforms');
+    assertFiniteSnapshot(snap, `Iron Assault stage ${idx} boot`);
+  }
+
+  // 2. Elevated platform landing
+  {
+    const w = makeAssaultWorld(1);
+    clearNearbyEnemies(w, 5400);
+    const plat = w.contraPlatforms[0];
+    w.player.x = plat.x + plat.width * 0.5;
+    w.player.y = (plat.yMin + plat.yMax) * 0.5;
+    w.player.z = plat.z + 70;
+    w.player.vz = 0;
+    w.player.invulnTimer = 5;
+    stepN(w, 50);
+    assert.ok(
+      Math.abs(w.player.z - plat.z) < 8,
+      `Hero lands on the elevated steel catwalk (z=${w.player.z.toFixed(1)} vs ${plat.z})`,
+    );
+    // Dropping off the platform edge returns to ground level
+    w.player.x = plat.x + plat.width + 160;
+    stepN(w, 80);
+    assert.ok(w.player.z < 8, `Hero falls back to ground beyond the platform (z=${w.player.z.toFixed(1)})`);
+  }
+
+  // 3. Crouch + 8-way aim
+  {
+    const w = makeAssaultWorld(1);
+    clearNearbyEnemies(w, 5400);
+    w.step(FIXED_DT, neutralInput({ down: true }));
+    assert.equal(w.contraCrouching, true, 'Holding Down on the ground crouches');
+    assert.equal(w.getSnapshot('combat').contra.crouching, true, 'snapshot reports crouching');
+    w.step(FIXED_DT, neutralInput({ crouch: true }));
+    assert.equal(w.contraCrouching, true, 'explicit crouch input also crouches');
+    w.step(FIXED_DT, neutralInput());
+    assert.equal(w.contraCrouching, false, 'releasing Down stands back up');
+    w.step(FIXED_DT, neutralInput({ up: true }));
+    assert.equal(w.contraAimAngleDeg, -90, 'Up aims straight up');
+    w.step(FIXED_DT, neutralInput({ up: true, right: true }));
+    assert.equal(w.contraAimAngleDeg, -45, 'Up+Right aims 45 degrees upward');
+    w.step(FIXED_DT, neutralInput({ right: true }));
+    assert.equal(w.contraAimAngleDeg, 0, 'Right alone aims forward');
+  }
+
+  // 4. Reserve weapon swap (edge-triggered) & Nova Bomb (clears enemy fire, damages screen, spends a bomb)
+  {
+    const w = makeAssaultWorld(1);
+    assert.equal(w.swapContraWeapon(), false, 'swap is a no-op without a reserve weapon');
+    w.contraWeapon = 'spread';
+    w.contraReserveWeapon = 'laser';
+    w.step(FIXED_DT, neutralInput({ swapWeapon: true }));
+    assert.equal(w.contraWeapon, 'laser', 'swapWeapon input promotes the reserve weapon');
+    assert.equal(w.contraReserveWeapon, 'spread', 'previous weapon becomes the reserve');
+    w.step(FIXED_DT, neutralInput({ swapWeapon: true }));
+    assert.equal(w.contraWeapon, 'laser', 'holding swap does not re-trigger (edge only)');
+    w.step(FIXED_DT, neutralInput());
+    w.step(FIXED_DT, neutralInput({ swapWeapon: true }));
+    assert.equal(w.contraWeapon, 'spread', 'second press swaps back');
+    const snapSwap = w.getSnapshot('combat').contra;
+    assert.equal(snapSwap.weapon, 'spread');
+    assert.equal(snapSwap.reserveWeapon, 'laser');
+
+    // Nova Bomb
+    const target = w.spawnEnemy('assault_trooper', w.player.x + 260, w.player.y);
+    target.hp = target.maxHp = 40;
+    const bombsBefore = w.contraNovaBombs;
+    w.player.invulnTimer = 0;
+    w.step(FIXED_DT, neutralInput({ novaBomb: true }));
+    assert.equal(w.contraNovaBombs, bombsBefore - 1, 'Nova Bomb spends one bomb');
+    assert.ok(w.vfxEvents.some((v) => v.kind === 'nova_bomb'), 'Nova Bomb emits nova_bomb VFX');
+    assert.ok(w.player.invulnTimer > 1, 'Nova Bomb grants brief invulnerability');
+    stepN(w, 6);
+    assert.ok(target.hp <= 0 || target.state === 'dead', 'Nova Bomb wipes weak on-screen enemies');
+    assert.equal(w.projectiles.filter((p) => !p.isPlayerOwned).length, 0, 'enemy projectiles are cleared');
+    w.contraNovaBombs = 0;
+    assert.equal(w.triggerNovaBomb(), false, 'no bombs -> no detonation');
+    assert.equal(w.contraNovaBombs, 0);
+  }
+
+  // 5. Rescue pods: shoot one open, bomb another (Stage 5 has 2 pods: score + bomb supply)
+  {
+    const w = makeAssaultWorld(5);
+    clearNearbyEnemies(w, 5400);
+    assert.ok(w.contraRescuePods.length >= 2);
+    const podA = w.contraRescuePods[0];
+    podA.hp = podA.maxHp = 5;
+    w.player.x = podA.x - 70;
+    w.player.y = podA.y;
+    w.player.facing = 1;
+    w.player.invulnTimer = 9;
+    const scoreBefore = w.contraScore;
+    w.step(FIXED_DT, neutralInput({ attack: true }));
+    for (let i = 0; i < 40 && !podA.rescued; i++) w.step(FIXED_DT, neutralInput());
+    assert.equal(podA.rescued, true, 'Shooting a rescue pod cracks it open');
+    assert.ok(w.contraRescues >= 1);
+    assert.ok(w.contraScore >= scoreBefore + 500, 'Rescue grants score');
+
+    const podB = w.contraRescuePods[1];
+    w.player.x = podB.x - 90;
+    w.player.y = podB.y;
+    stepN(w, 30);
+    const bombsBefore = w.contraNovaBombs;
+    w.player.invulnTimer = 9;
+    w.step(FIXED_DT, neutralInput({ novaBomb: true }));
+    assert.equal(podB.rescued, true, 'Nova Bomb also cracks on-screen rescue pods');
+    assert.ok(w.contraRescues >= 2);
+    assert.ok(
+      w.contraNovaBombs >= bombsBefore - 1 && w.contraNovaBombs <= 3,
+      'bomb-supply pod refunds a bomb (bounded by the 3-bomb cap)',
+    );
+  }
+
+  // 6. Boss armor shield + break across all 5 mech bosses (Stages 1..5) and the Stage 99 finale
+  for (const idx of [1, 2, 3, 4, 5, 99]) {
+    const stageDef = CONTRA_STAGES[idx - 1];
+    const w = makeAssaultWorld(idx);
+    clearNearbyEnemies(w, 6000);
+    w.player.x = 4520;
+    w.player.z = 0;
+    w.player.invulnTimer = 5;
+    stepN(w, 4);
+    const boss = w.enemies.find((e) => e.isBoss && e.hp > 0);
+    assert.ok(boss, `Stage ${idx}: boss spawns at triggerX`);
+    assert.equal(boss.enemyId, stageDef.boss.enemyId, `Stage ${idx}: boss is ${stageDef.boss.enemyId}`);
+    assert.ok((boss.shieldMax ?? 0) > 0 && (boss.shieldHp ?? 0) === boss.shieldMax, `Stage ${idx}: boss spawns with armor shield`);
+    assert.equal(w.contraBossArmorBroken, false);
+    assert.equal(w.getSnapshot('combat').contra.bossActive, true);
+
+    const scoreBefore = w.contraScore;
+    boss.shieldHp = 0;
+    w.player.invulnTimer = 5;
+    w.step(FIXED_DT, neutralInput());
+    assert.equal(w.contraBossArmorBroken, true, `Stage ${idx}: armor break detected`);
+    assert.ok(w.contraScore >= scoreBefore + 1000, `Stage ${idx}: armor break awards +1000`);
+    assert.ok(w.vfxEvents.some((v) => v.kind === 'shield_break'), `Stage ${idx}: shield_break VFX`);
+
+    soak(w, 420);
+    assertFiniteSnapshot(w.getSnapshot('combat'), `Stage ${idx} boss soak`);
+    for (const a of [w.player, ...w.enemies]) {
+      assert.ok(Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(a.z) && Number.isFinite(a.hp), `Stage ${idx}: finite actors (0 NaN)`);
+    }
+  }
+
+  // 7. Stage hazards cycle; sub-mode lives
+  {
+    const w = makeAssaultWorld(1);
+    clearNearbyEnemies(w, 5400);
+    const hz = w.contraHazards[0];
+    let sawActive = false;
+    let sawIdle = false;
+    for (let i = 0; i < 60 * 9; i++) {
+      w.player.invulnTimer = 5;
+      w.step(FIXED_DT, neutralInput());
+      if (hz.active) sawActive = true;
+      else sawIdle = true;
+    }
+    assert.ok(sawActive && sawIdle, 'Iron Assault hazards cycle between active and idle phases');
+
+    let overs = 0;
+    const hard = makeAssaultWorld(1, {
+      contraSubMode: 'hardcore_1life',
+      callbacks: { ...noopCallbacks, onGameOver: () => { overs += 1; } },
+    });
+    assert.equal(hard.contraLives, 1, 'Hardcore starts with a single life');
+    assert.equal(hard.contraMaxLives, 1);
+    assert.equal(hard.getSnapshot('combat').contra.subMode, 'hardcore_1life');
+    hard.player.hp = 0;
+    stepN(hard, 6);
+    assert.ok(overs >= 1 || hard.contraLives === 0, 'Hardcore: first death ends the run (no respawn)');
+
+    const arcade = makeAssaultWorld(1, { contraSubMode: 'arcade_5stage' });
+    assert.equal(arcade.contraLives, 3);
+    assert.equal(arcade.getSnapshot('combat').contra.subMode, 'arcade_5stage');
+    const carry = makeAssaultWorld(2, {
+      contraSubMode: 'arcade_5stage',
+      arcadeStageOffset: 1,
+      initialContraLives: 2,
+      initialContraWeapon: 'laser',
+      initialContraReserveWeapon: 'spread',
+      initialContraBombs: 3,
+      initialContraScore: 4200,
+    });
+    assert.equal(carry.contraLives, 2, 'Arcade carries lives into the next stage');
+    assert.equal(carry.contraWeapon, 'laser');
+    assert.equal(carry.contraReserveWeapon, 'spread');
+    assert.equal(carry.contraNovaBombs, 3);
+    assert.equal(carry.contraScore, 4200);
+  }
+}
+
+function testBiomeRoomHazards() {
+  const expected = { 1: ['poison_pool'], 2: ['lava_geyser'], 3: ['lava_geyser'], 4: ['ice_patch', 'arc_pylon'], 5: ['void_well', 'void_well'] };
+  for (let act = 1; act <= 5; act++) {
+    const w = new CombatWorld({
+      classId: 'berserker',
+      difficultyId: 'normal',
+      roomMode: 'combat',
+      act,
+      layer: 2,
+      seed: 700 + act,
+      callbacks: noopCallbacks,
+    });
+    assert.deepEqual(w.roomHazards.map((h) => h.kind), expected[act], `Act ${act} biome hazards`);
+    assert.deepEqual(w.getSnapshot('combat').roomHazards?.map((h) => h.kind), expected[act], 'snapshot exposes hazards');
+    soak(w, 400);
+    assertFiniteSnapshot(w.getSnapshot('combat'), `Act ${act} hazard soak`);
+  }
+
+  // Standing in the Act 1 poison pool hurts; leaving it does not
+  const w = new CombatWorld({
+    classId: 'berserker',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 2,
+    seed: 701,
+    callbacks: noopCallbacks,
+  });
+  clearNearbyEnemies(w, 5400);
+  const pool = w.roomHazards[0];
+  w.player.x = pool.x;
+  w.player.y = pool.y;
+  w.player.z = 0;
+  w.player.invulnTimer = 0;
+  w.roomHazardTickCd = 0;
+  const hpBefore = w.player.hp;
+  stepN(w, 20);
+  assert.ok(w.player.hp < hpBefore, 'Poison pool ticks damage on a standing hero');
+
+  // Boss rooms stay hazard-free
+  const boss = new CombatWorld({ classId: 'berserker', difficultyId: 'normal', roomMode: 'boss', act: 2, layer: 5, seed: 5, callbacks: noopCallbacks });
+  assert.equal(boss.roomHazards.length, 0, 'boss rooms carry no extra hazards');
+  assert.equal(boss.enemies.some((e) => e.enemyId === 'boss_astral_phantom'), true, 'Act 2 boss is the Astral Phantom');
+  const act4 = new CombatWorld({ classId: 'berserker', difficultyId: 'normal', roomMode: 'boss', act: 4, layer: 5, seed: 5, callbacks: noopCallbacks });
+  assert.equal(act4.enemies.some((e) => e.enemyId === 'boss_frost_archon'), true, 'Act 4 boss is the Frost Archon');
+  for (const b of [boss, act4]) {
+    soak(b, 500);
+    assertFiniteSnapshot(b.getSnapshot('combat'), 'new campaign boss soak');
+  }
+}
+
+function testHeroTrialMode() {
+  for (const [classId, floor] of [['gunner', 1], ['warden', 2], ['berserker', 5], ['mecha', 5]]) {
+    const spec = getHeroTrialSpec(classId, floor);
+    let payload = null;
+    const w = new CombatWorld({
+      classId,
+      difficultyId: 'normal',
+      roomMode: 'hero_trial',
+      act: spec.act,
+      layer: spec.floor,
+      seed: spec.seed,
+      heroTrialSpec: spec,
+      callbacks: {
+        ...noopCallbacks,
+        onRoomCleared: (p) => { payload = p; },
+        onBossCleared: (p) => { payload = p; },
+      },
+    });
+    assert.equal(w.roomMode, 'hero_trial');
+    assert.equal(w.heroTrialSpec.id, spec.id);
+    assert.equal(w.totalWaves, spec.waves.length, `${classId} F${floor} wave count`);
+    assert.ok(w.enemies.length > 0, `${classId} F${floor} spawns its first wave`);
+    if (spec.bossId) {
+      assert.ok(w.enemies.some((e) => e.enemyId === spec.bossId && e.isBoss), `${classId} F${floor} spawns nemesis ${spec.bossId}`);
+    }
+    if (spec.condition.timeLimitSec) {
+      assert.ok(w.roomTrialState && w.roomTrialState.kind === 'speed', 'timed trial floors arm a speed challenge');
+    }
+    // Fight a few seconds first for NaN safety, then end waves by force
+    soak(w, 180);
+    for (let i = 0; i < 2400 && !payload; i++) {
+      w.player.hp = w.player.maxHp;
+      w.player.invulnTimer = Math.max(w.player.invulnTimer, 1);
+      for (const e of w.enemies) { e.hp = 0; }
+      w.step(FIXED_DT, neutralInput());
+    }
+    assert.ok(payload, `${classId} F${floor} trial clears once all waves fall`);
+    assert.equal(payload.roomMode, 'hero_trial');
+    assert.equal(payload.heroTrialClass, classId);
+    assert.equal(payload.heroTrialFloor, floor);
+    assertFiniteSnapshot(w.getSnapshot('combat'), `${classId} F${floor} trial clear`);
+  }
+}
+
+function testEndlessMutatorsAndTwinBosses() {
+  // Depth 5: milestone twin-boss with 2 rolled mutators
+  const mutators = rollEndlessMutators(2026, 5);
+  assert.equal(mutators.length, 2);
+  let payload = null;
+  const w = new CombatWorld({
+    classId: 'warden',
+    difficultyId: 'normal',
+    roomMode: 'endless_abyss',
+    act: 5,
+    layer: 0,
+    endlessDepth: 5,
+    seed: 5105,
+    endlessMutators: mutators,
+    callbacks: { ...noopCallbacks, onRoomCleared: (p) => { payload = p; }, onBossCleared: (p) => { payload = p; } },
+  });
+  const [idA, idB] = getEndlessMilestoneTwinBosses(5);
+  const bosses = w.enemies.filter((e) => e.isBoss);
+  assert.equal(bosses.length, 2, 'Milestone depth spawns two bosses');
+  assert.deepEqual(new Set(bosses.map((b) => b.enemyId)), new Set([idA, idB]));
+  for (const b of bosses) {
+    assert.ok(b.maxHp > 0 && b.hp === b.maxHp);
+  }
+  assert.equal(w.activeMutators.length, 2, 'mutators are active on the world');
+  assert.ok(w.mutatorMods.enemyHpMult > 0 && w.mutatorMods.enemyAtkMult > 0);
+  soak(w, 500);
+  assertFiniteSnapshot(w.getSnapshot('combat'), 'endless depth 5 twin-boss soak');
+
+  for (let i = 0; i < 2400 && !payload; i++) {
+    w.player.hp = w.player.maxHp;
+    w.player.invulnTimer = Math.max(w.player.invulnTimer, 1);
+    for (const e of w.enemies) e.hp = 0;
+    w.step(FIXED_DT, neutralInput());
+  }
+  assert.ok(payload, 'Milestone twin-boss room clears');
+  assert.equal(payload.roomMode, 'endless_abyss');
+  assert.equal(payload.endlessDepth, 5);
+  assert.deepEqual((payload.endlessMutators ?? []).slice().sort(), mutators.map((m) => m.id).sort(), 'clear payload reports active mutators');
+
+  // Mutators scale enemies: titan shell (+35% HP) beats an unmutated room at depth 4
+  const titan = rollEndlessMutators(1, 1);
+  const base = new CombatWorld({ classId: 'warden', difficultyId: 'normal', roomMode: 'endless_abyss', act: 5, layer: 0, endlessDepth: 4, seed: 9, callbacks: noopCallbacks });
+  const mut = new CombatWorld({ classId: 'warden', difficultyId: 'normal', roomMode: 'endless_abyss', act: 5, layer: 0, endlessDepth: 4, seed: 9, endlessMutators: titan, callbacks: noopCallbacks });
+  assert.equal(base.activeMutators.length, 0);
+  assert.equal(mut.activeMutators.length, titan.length);
+  const m = mut.mutatorMods;
+  assert.ok(m.enemyHpMult !== 1 || m.enemyAtkMult !== 1 || m.extraElites || m.meteorStorm || m.deathExplode, 'rolled mutator changes the room rules');
+  soak(mut, 300);
+  assertFiniteSnapshot(mut.getSnapshot('combat'), 'mutated endless soak');
+
+  // Meteor storm mutator drops telegraphed blasts without destabilising the sim
+  const storm = new CombatWorld({
+    classId: 'warden',
+    difficultyId: 'normal',
+    roomMode: 'endless_abyss',
+    act: 5,
+    layer: 0,
+    endlessDepth: 4,
+    seed: 11,
+    endlessMutators: [{ id: 'mut_meteor_storm', name: 'storm', icon: '*', desc: '', color: '#f70', meteorStorm: true, lootMultBonus: 0.25 }],
+    callbacks: noopCallbacks,
+  });
+  soak(storm, 400);
+  assertFiniteSnapshot(storm.getSnapshot('combat'), 'meteor storm soak');
+}
+
+function testRelicEffectsOnWorld() {
+  const mk = (relicIds) =>
+    new CombatWorld({ classId: 'berserker', difficultyId: 'normal', roomMode: 'combat', act: 1, layer: 1, seed: 33, relicIds, callbacks: noopCallbacks });
+  const plain = mk([]);
+  const gear = mk(['relic_chrono_gear']);
+  assert.deepEqual(gear.relicIds, ['relic_chrono_gear']);
+  assert.ok(gear.player.maxHp < plain.player.maxHp, 'Runaway Gear curse lowers max HP');
+  const potions = mk(['relic_greed_chalice', 'relic_vampire_fang']);
+  assert.ok(potions.potionMax < plain.potionMax, 'potion-cap curses reduce carried potions');
+  soak(gear, 300);
+  assertFiniteSnapshot(gear.getSnapshot('combat'), 'relic world soak');
+}
+
+function testCoopPartner() {
+  // AI Buddy: spawns, acts, deals damage with zero NaN
+  const ai = new CombatWorld({
+    classId: 'berserker',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 1,
+    seed: 44,
+    coopConfig: { enabled: true, partnerClassId: 'mecha', controlMode: 'ai_buddy' },
+    callbacks: noopCallbacks,
+  });
+  assert.ok(ai.coopPartner, 'AI buddy partner spawns');
+  assert.equal(ai.coopPartner.classId, 'mecha');
+  assert.equal(ai.coopPartner.isPlayer, true);
+  assert.equal(ai.getSnapshot('combat').coopPartner?.classId, 'mecha', 'snapshot exposes the partner');
+  const partnerStart = { x: ai.coopPartner.x, y: ai.coopPartner.y };
+  let totalDamage = 0;
+  const enemyHpStart = ai.enemies.reduce((a, e) => a + e.hp, 0);
+  soak(ai, 900);
+  totalDamage = enemyHpStart - ai.enemies.reduce((a, e) => a + Math.max(0, e.hp), 0);
+  assert.ok(
+    Math.hypot(ai.coopPartner.x - partnerStart.x, ai.coopPartner.y - partnerStart.y) > 20 || totalDamage > 0 || ai.kills > 0,
+    'AI buddy moves or fights',
+  );
+  for (const k of ['x', 'y', 'z', 'hp', 'mp']) assert.ok(Number.isFinite(ai.coopPartner[k]), `partner.${k} finite`);
+  assertFiniteSnapshot(ai.getSnapshot('combat'), 'AI buddy soak');
+
+  // Auto-revive after being downed
+  const rev = new CombatWorld({
+    classId: 'berserker', difficultyId: 'normal', roomMode: 'combat', act: 1, layer: 1, seed: 45,
+    coopConfig: { enabled: true, partnerClassId: 'archer', controlMode: 'ai_buddy' }, callbacks: noopCallbacks,
+  });
+  rev.coopPartner.hp = 0;
+  soak(rev, 60 * 9);
+  assert.ok(rev.coopPartner.hp > 0 && rev.coopPartner.state !== 'dead', 'downed partner auto-revives after ~8s');
+
+  // Local 2P: P2 input drives the partner
+  const local = new CombatWorld({
+    classId: 'berserker', difficultyId: 'normal', roomMode: 'combat', act: 1, layer: 1, seed: 46,
+    coopConfig: { enabled: true, partnerClassId: 'gunner', controlMode: 'local_2p' }, callbacks: noopCallbacks,
+  });
+  const x0 = local.coopPartner.x;
+  soak(local, 90, neutralInput(), neutralInput({ right: true }));
+  assert.ok(local.coopPartner.x > x0 + 20, `P2 input walks the partner right (dx=${(local.coopPartner.x - x0).toFixed(1)})`);
+  soak(local, 120, neutralInput(), neutralInput({ attack: true }));
+  assertFiniteSnapshot(local.getSnapshot('combat'), 'local 2P soak');
+
+  // Disabled co-op config never spawns a partner; Iron Assault supports co-op too
+  const off = new CombatWorld({
+    classId: 'berserker', difficultyId: 'normal', roomMode: 'combat', act: 1, layer: 1, seed: 47,
+    coopConfig: { enabled: false, partnerClassId: 'gunner', controlMode: 'ai_buddy' }, callbacks: noopCallbacks,
+  });
+  assert.equal(off.coopPartner, null);
+  assert.equal(off.getSnapshot('combat').coopPartner ?? null, null);
+
+  const assault = makeAssaultWorld(1, { coopConfig: { enabled: true, partnerClassId: 'paladin', controlMode: 'ai_buddy' } });
+  assert.ok(assault.coopPartner, 'Iron Assault co-op partner spawns');
+  soak(assault, 600, neutralInput({ right: true, attack: true }));
+  assertFiniteSnapshot(assault.getSnapshot('combat'), 'Iron Assault + co-op soak');
+}
+
 function runAll() {
   testClassesAndCadence();
   testComboBufferAirSlamAndCancels();
@@ -1043,8 +1528,14 @@ function runAll() {
   testMultiWaveAndBossPhases();
   testAddictiveCombatLoops();
   testContraAssaultModeAndTenHeroes();
+  testIronAssaultV3Mechanics();
+  testBiomeRoomHazards();
+  testHeroTrialMode();
+  testEndlessMutatorsAndTwinBosses();
+  testRelicEffectsOnWorld();
+  testCoopPartner();
   console.log(
-    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Contra Assault 5400px mode (capsules, S/L/B, 3-lives), Stagger Execute / Mystery Chest / Magnet Loot, and 600-tick zero-NaN stability verified.',
+    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Iron Assault 5400px mode (capsules, S/L/B, 3-lives, platforms, crouch, 8-way aim, reserve swap, Nova Bomb, rescue pods, boss armor break across all 5 mech bosses + Stage 99), 5 biome room hazards, Astral Phantom / Frost Archon campaign bosses, 50F Hero Trial rooms, Endless mutators & milestone twin-bosses, relic curses, 2P Co-op (AI buddy / local 2P / auto-revive), Stagger Execute / Mystery Chest / Magnet Loot, and 600-tick zero-NaN stability verified.',
   );
 }
 

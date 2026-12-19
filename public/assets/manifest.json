@@ -1047,5 +1047,77 @@
     "transparentRatio": 0.573,
     "kind": "sprite",
     "webp": "assets/sprites/boss-iron-fortress.webp"
+  },
+  "boss-astral-phantom": {
+    "path": "assets/sprites/boss-astral-phantom.png",
+    "width": 480,
+    "height": 441,
+    "targetHeight": 248,
+    "anchorX": 0.57,
+    "anchorY": 0.94,
+    "flipDefault": true,
+    "transparentRatio": 0.746,
+    "kind": "sprite",
+    "webp": "assets/sprites/boss-astral-phantom.webp"
+  },
+  "boss-frost-archon": {
+    "path": "assets/sprites/boss-frost-archon.png",
+    "width": 480,
+    "height": 420,
+    "targetHeight": 256,
+    "anchorX": 0.53,
+    "anchorY": 0.94,
+    "flipDefault": true,
+    "transparentRatio": 0.789,
+    "kind": "sprite",
+    "webp": "assets/sprites/boss-frost-archon.webp"
+  },
+  "boss-wall-gate": {
+    "path": "assets/sprites/boss-wall-gate.png",
+    "width": 480,
+    "height": 363,
+    "targetHeight": 282,
+    "anchorX": 0.51,
+    "anchorY": 0.96,
+    "flipDefault": true,
+    "transparentRatio": 0.568,
+    "kind": "sprite",
+    "webp": "assets/sprites/boss-wall-gate.webp"
+  },
+  "boss-sky-gunship": {
+    "path": "assets/sprites/boss-sky-gunship.png",
+    "width": 480,
+    "height": 183,
+    "targetHeight": 230,
+    "anchorX": 0.5,
+    "anchorY": 0.88,
+    "flipDefault": true,
+    "transparentRatio": 0.667,
+    "kind": "sprite",
+    "webp": "assets/sprites/boss-sky-gunship.webp"
+  },
+  "boss-magma-scorpion": {
+    "path": "assets/sprites/boss-magma-scorpion.png",
+    "width": 480,
+    "height": 350,
+    "targetHeight": 252,
+    "anchorX": 0.54,
+    "anchorY": 0.95,
+    "flipDefault": true,
+    "transparentRatio": 0.675,
+    "kind": "sprite",
+    "webp": "assets/sprites/boss-magma-scorpion.webp"
+  },
+  "boss-orbital-dreadnought": {
+    "path": "assets/sprites/boss-orbital-dreadnought.png",
+    "width": 480,
+    "height": 268,
+    "targetHeight": 268,
+    "anchorX": 0.5,
+    "anchorY": 0.9,
+    "flipDefault": true,
+    "transparentRatio": 0.773,
+    "kind": "sprite",
+    "webp": "assets/sprites/boss-orbital-dreadnought.webp"
   }
 }

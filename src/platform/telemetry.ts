@@ -32,7 +32,11 @@ export type TelemetryEventName =
   | 'demo_cta_click'
   | 'iap_intent'
   | 'contra_stage_start'
-  | 'contra_stage_clear';
+  | 'contra_stage_clear'
+  | 'hero_trial_clear'
+  | 'affix_reforge'
+  | 'coop_run_start'
+  | 'online_score_submit';
 
 export const TELEMETRY_EVENT_NAMES: readonly TelemetryEventName[] = [
   'session_start',
@@ -49,6 +53,10 @@ export const TELEMETRY_EVENT_NAMES: readonly TelemetryEventName[] = [
   'iap_intent',
   'contra_stage_start',
   'contra_stage_clear',
+  'hero_trial_clear',
+  'affix_reforge',
+  'coop_run_start',
+  'online_score_submit',
 ];
 
 export interface TelemetryEventPayload {
@@ -79,6 +87,9 @@ export interface TelemetryEventPayload {
   contraStage?: number;
   contraScore?: number;
   contraWeapon?: string;
+  trialFloor?: number;
+  coopMode?: string;
+  board?: string;
   [key: string]: string | number | boolean | null | undefined;
 }
 
@@ -112,6 +123,10 @@ interface TelemetryCounters {
   iapIntents: number;
   contraStarts: number;
   contraClears: number;
+  heroTrialClears: number;
+  affixReforges: number;
+  coopRuns: number;
+  onlineSubmissions: number;
 }
 
 interface TelemetryStoreData {
@@ -140,6 +155,10 @@ export interface TelemetrySummary {
   iapIntents: number;
   contraStarts: number;
   contraClears: number;
+  heroTrialClears: number;
+  affixReforges: number;
+  coopRuns: number;
+  onlineSubmissions: number;
   totalEventsBuffered: number;
   endpointConfigured: boolean;
   recentEvents: TelemetryEvent[];
@@ -191,6 +210,10 @@ function createEmptyCounters(): TelemetryCounters {
     iapIntents: 0,
     contraStarts: 0,
     contraClears: 0,
+    heroTrialClears: 0,
+    affixReforges: 0,
+    coopRuns: 0,
+    onlineSubmissions: 0,
   };
 }
 
@@ -364,6 +387,18 @@ function applyEventToCounters(c: TelemetryCounters, ev: TelemetryEvent): void {
     case 'contra_stage_clear':
       c.contraClears += 1;
       break;
+    case 'hero_trial_clear':
+      c.heroTrialClears += 1;
+      break;
+    case 'affix_reforge':
+      c.affixReforges += 1;
+      break;
+    case 'coop_run_start':
+      c.coopRuns += 1;
+      break;
+    case 'online_score_submit':
+      c.onlineSubmissions += 1;
+      break;
   }
 }
 
@@ -414,6 +449,10 @@ function normalizeStore(raw: unknown): TelemetryStoreData {
     baseCounters.iapIntents = num(src.iapIntents);
     baseCounters.contraStarts = num(src.contraStarts);
     baseCounters.contraClears = num(src.contraClears);
+    baseCounters.heroTrialClears = num(src.heroTrialClears);
+    baseCounters.affixReforges = num(src.affixReforges);
+    baseCounters.coopRuns = num(src.coopRuns);
+    baseCounters.onlineSubmissions = num(src.onlineSubmissions);
     if (src.classStarts && typeof src.classStarts === 'object') {
       for (const [k, v] of Object.entries(src.classStarts)) {
         if (VALID_CLASSES.has(k as ClassId) && typeof v === 'number' && v > 0) {
@@ -656,6 +695,10 @@ export function getTelemetrySummary(storage?: StorageLike | null): TelemetrySumm
     iapIntents: c.iapIntents,
     contraStarts: c.contraStarts,
     contraClears: c.contraClears,
+    heroTrialClears: c.heroTrialClears,
+    affixReforges: c.affixReforges,
+    coopRuns: c.coopRuns,
+    onlineSubmissions: c.onlineSubmissions,
     totalEventsBuffered: data.events.length,
     endpointConfigured: resolveEndpoint().length > 0,
     recentEvents: data.events.slice(-20),

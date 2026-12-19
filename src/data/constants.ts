@@ -11,7 +11,7 @@ import type {
 declare const __APP_VERSION__: string | undefined;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '2.0.0';
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '3.0.0';
 
 // ----------------------------------------------------------------------------
 // 2.5D Belt-Scroller Stage & Physics Constants
@@ -49,6 +49,8 @@ export const SAVE_VERSION = 2;
 export const MAX_INVENTORY_SIZE = 60;
 export const ACT_COUNT = 5;
 export const LAYERS_PER_ACT = 6;
+export const CONTRA_STAGE_COUNT = 99;
+export const HERO_TRIAL_FLOORS = 5;
 
 export const EXTRACT_CONFIG = {
   descendMultiplier: 2.2,
@@ -209,6 +211,10 @@ export const SET_META: Record<SetId, { name: string; color: string }> = {
   mazhan: { name: '战魂不灭', color: '#ff9d3b' },
   youhun: { name: '夜魇幽影', color: '#b46bff' },
   tianyu: { name: '天穹灾厄', color: '#4fd2ff' },
+  xinghe: { name: '星火枪骑', color: '#ff9a3c' },
+  shenghui: { name: '圣辉壁垒', color: '#ffe066' },
+  yingsha: { name: '影煞绝命', color: '#c066ff' },
+  ronghe: { name: '熔核破军', color: '#ff4757' },
 };
 
 export const FORGE_CONFIG = {
@@ -315,6 +321,10 @@ export function createDefaultBoonMods(): BoonCombatMods {
       mazhan: 0,
       youhun: 0,
       tianyu: 0,
+      xinghe: 0,
+      shenghui: 0,
+      yingsha: 0,
+      ronghe: 0,
     },
 
     elementDmgPct: { blood: 0, thunder: 0, frost: 0, void: 0 },

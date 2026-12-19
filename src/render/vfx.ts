@@ -7,7 +7,7 @@ import type {
   VfxEvent,
   VoidRiftZone,
 } from '../types.ts';
-import { STAGE_W } from '../data/constants.ts';
+import { STAGE_H, STAGE_W } from '../data/constants.ts';
 import { assets } from './assets.ts';
 import { renderQuality } from './quality.ts';
 
@@ -1550,7 +1550,7 @@ export function renderVfxEvents(
       ctx.arc(sx, sy - 70, r, 0, Math.PI * 2);
       ctx.stroke();
     } else if (ev.kind === 'laser_beam') {
-      // Piercing horizontal orbital / railgun / Contra [L] energy beam (zero shadowBlur)
+      // Piercing horizontal orbital / railgun / Iron Assault [L] energy beam (zero shadowBlur)
       const f = ev.facing ?? 1;
       const len = Math.max(260, (ev.radius ?? 360) * 1.45);
       const beamH = (26 + 18 * (1 - p)) * fade;
@@ -1666,7 +1666,7 @@ export function renderVfxEvents(
       ctx.ellipse(sx, ev.y, r * (0.65 + p * 0.45), r * 0.32, 0, 0, Math.PI * 2);
       ctx.stroke();
     } else if (ev.kind === 'capsule_burst') {
-      // Crisp arcade red-gold shrapnel ring when shooting a flying Contra capsule
+      // Crisp arcade red-gold shrapnel ring when shooting a flying Iron Assault capsule
       const r = (ev.radius ?? 76) * (0.35 + p * 0.95);
       const col = ev.color || '#ff5a36';
       ctx.globalAlpha = fade * (reduceFlash ? 0.58 : 1);
@@ -1691,6 +1691,126 @@ export function renderVfxEvents(
         ctx.beginPath();
         ctx.arc(dx, dy, Math.max(1.5, 4 * fade), 0, Math.PI * 2);
         ctx.fill();
+      }
+    } else if (ev.kind === 'nova_bomb') {
+      // Full-screen cyan-gold plasma shockwave for Iron Assault Nova Screen Bomb (zero shadowBlur)
+      const r = (ev.radius ?? 740) * (0.12 + p * 1.08);
+      const col = ev.color || '#38e8ff';
+      const flashAlpha = (reduceFlash ? 0.16 : 0.42) * fade * fade;
+      if (flashAlpha > 0.01) {
+        ctx.fillStyle = `rgba(180, 244, 255, ${flashAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+      }
+      ctx.globalAlpha = fade * (reduceFlash ? 0.55 : 0.96);
+      const coreGrad = ctx.createRadialGradient(sx, sy, r * 0.06, sx, sy, Math.max(24, r * 0.72));
+      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+      coreGrad.addColorStop(0.4, col);
+      coreGrad.addColorStop(1, 'rgba(56, 232, 255, 0)');
+      ctx.fillStyle = coreGrad;
+      ctx.beginPath();
+      ctx.arc(sx, sy, Math.max(24, r * 0.72), 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let ring = 0; ring < 3; ring++) {
+        const rr = r * (0.55 + ring * 0.24);
+        ctx.strokeStyle = ring === 0 ? '#ffffff' : ring === 1 ? col : '#ffd24c';
+        ctx.lineWidth = Math.max(1.5, (9 - ring * 2.5) * fade);
+        ctx.beginPath();
+        ctx.arc(sx, sy, rr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (!renderQuality.low) {
+        const rays = 12;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(1.2, 3.2 * fade);
+        for (let k = 0; k < rays; k++) {
+          const a = (k / rays) * Math.PI * 2 + p * 0.5;
+          ctx.beginPath();
+          ctx.moveTo(sx + Math.cos(a) * r * 0.22, sy + Math.sin(a) * r * 0.22);
+          ctx.lineTo(sx + Math.cos(a) * r * 1.05, sy + Math.sin(a) * r * 1.05);
+          ctx.stroke();
+        }
+      }
+    } else if (ev.kind === 'hazard_eruption') {
+      // Biome/arena hazard eruption pillar + floor blast shockwave
+      const r = (ev.radius ?? 86) * (0.45 + p * 0.75);
+      const col = ev.color || '#ff6b3d';
+      ctx.globalAlpha = fade * (reduceFlash ? 0.55 : 0.92);
+      const colW = r * 0.42 * (1 - p * 0.35);
+      const colH = 190 * (0.45 + Math.sin(Math.min(1, p * 1.4) * Math.PI * 0.5) * 0.55);
+      const grad = ctx.createLinearGradient(sx, ev.y, sx, ev.y - colH);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.35, col);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(sx - colW, ev.y - colH, colW * 2, colH);
+
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.5, 4.2 * fade);
+      ctx.beginPath();
+      ctx.ellipse(sx, ev.y, r, r * 0.36, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1, 2.2 * fade);
+      ctx.beginPath();
+      ctx.ellipse(sx, ev.y, r * 0.62, r * 0.22, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (ev.kind === 'shield_break') {
+      // Shattering cyan armor-barrier shards when cracking Boss Armor Shield
+      const r = (ev.radius ?? 170) * (0.28 + p * 0.95);
+      const col = ev.color || '#38e8ff';
+      ctx.globalAlpha = fade * (reduceFlash ? 0.58 : 0.96);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.5, 5.5 * fade);
+      ctx.beginPath();
+      ctx.arc(sx, sy, r * 0.78, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.2, 3.6 * fade);
+      ctx.setLineDash([14, 10]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const shardCount = renderQuality.low ? 6 : 10;
+      ctx.fillStyle = '#c8f8ff';
+      for (let s = 0; s < shardCount; s++) {
+        const a = (s / shardCount) * Math.PI * 2 + p * 0.9;
+        const dist = r * (0.55 + p * 0.55);
+        const fx = sx + Math.cos(a) * dist;
+        const fy = sy + Math.sin(a) * dist;
+        const sz = Math.max(3, 10 * fade);
+        ctx.beginPath();
+        ctx.moveTo(fx, fy - sz);
+        ctx.lineTo(fx + sz * 0.7, fy);
+        ctx.lineTo(fx, fy + sz);
+        ctx.lineTo(fx - sz * 0.7, fy);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (ev.kind === 'rescue_beam') {
+      // Rising cyan supply/revive extraction beam
+      const r = (ev.radius ?? 92) * (0.5 + p * 0.55);
+      const col = ev.color || '#5ef2ff';
+      ctx.globalAlpha = fade * (reduceFlash ? 0.55 : 0.92);
+      const bw = 34 * (1 - p * 0.35);
+      const beam = ctx.createLinearGradient(sx - bw, 0, sx + bw, 0);
+      beam.addColorStop(0, 'rgba(94, 242, 255, 0)');
+      beam.addColorStop(0.5, '#ffffff');
+      beam.addColorStop(1, 'rgba(94, 242, 255, 0)');
+      ctx.fillStyle = beam;
+      ctx.fillRect(sx - bw, Math.max(0, ev.y - 360), bw * 2, 360);
+
+      for (let k = 0; k < 2; k++) {
+        const rr = r * (0.55 + k * 0.35);
+        ctx.strokeStyle = k === 0 ? '#ffffff' : col;
+        ctx.lineWidth = Math.max(1.2, (3.2 - k) * fade);
+        ctx.beginPath();
+        ctx.ellipse(sx, ev.y - p * 48 * (k + 1), rr, rr * 0.32, 0, 0, Math.PI * 2);
+        ctx.stroke();
       }
     }
 

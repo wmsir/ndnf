@@ -11,7 +11,7 @@ def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
 def pkgJsonFile = rootProject.file('../package.json')
 def pkgJson = pkgJsonFile.exists() ? new JsonSlurper().parseText(pkgJsonFile.text) : [:]
-def appVersionName = (pkgJson.version ?: '2.0.0').toString()
+def appVersionName = (pkgJson.version ?: '3.0.0').toString()
 def verParts = appVersionName.tokenize('.').collect { it.replaceAll('[^0-9]', '') ?: '0' }
 def verMajor = (verParts.size() > 0 ? verParts[0].toInteger() : 1)
 def verMinor = (verParts.size() > 1 ? verParts[1].toInteger() : 0)

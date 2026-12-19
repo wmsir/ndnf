@@ -10,7 +10,7 @@ import type {
 } from '../types.ts';
 import { FORGE_CONFIG, RARITY_META } from '../data/constants.ts';
 import { BOONS } from '../data/boons.ts';
-import { generateEquipmentDrop } from '../data/equipment.ts';
+import { generateEquipmentDrop, rollAffixes } from '../data/equipment.ts';
 
 // ============================================================================
 // Weapon Aura Tiers & Item Stat Scaling
@@ -379,4 +379,145 @@ export function generateShopInventory(opts: {
       purchased: false,
     },
   ];
+}
+
+// ============================================================================
+// v3.0.0 Equipment Affix Reforge (Reforge Core +10% Floor or Crystals + Gold)
+// ============================================================================
+
+export interface ReforgeCost {
+  canReforge: boolean;
+  useCore: boolean;
+  reforgeCoresCost: number;
+  crystalCost: number;
+  goldCost: number;
+  floorBoostPct: number;
+  reason?: string;
+}
+
+export interface ReforgeOutcome {
+  ok: boolean;
+  usedCore: boolean;
+  message: string;
+  error?: string;
+  item: EquipmentItem;
+  save: SaveData;
+}
+
+const REFORGE_GOLD_BY_RARITY: Record<Rarity, number> = {
+  common: 0,
+  rare: 120,
+  unique: 200,
+  epic: 300,
+  mythic: 420,
+};
+
+const REFORGE_CRYSTALS_BY_RARITY: Record<Rarity, number> = {
+  common: 0,
+  rare: 10,
+  unique: 18,
+  epic: 28,
+  mythic: 40,
+};
+
+export function getReforgeCost(item: EquipmentItem, save: SaveData): ReforgeCost {
+  const affixCount = RARITY_META[item.rarity]?.affixCount ?? 0;
+  if (affixCount <= 0) {
+    return {
+      canReforge: false,
+      useCore: false,
+      reforgeCoresCost: 0,
+      crystalCost: 0,
+      goldCost: 0,
+      floorBoostPct: 0,
+      reason: '普通品质装备没有可重铸词条',
+    };
+  }
+  const hasCore = (save.reforgeCores ?? 0) >= 1;
+  const baseGold = REFORGE_GOLD_BY_RARITY[item.rarity] ?? 200;
+  if (hasCore) {
+    return {
+      canReforge: true,
+      useCore: true,
+      reforgeCoresCost: 1,
+      crystalCost: 0,
+      goldCost: baseGold,
+      floorBoostPct: 0.1,
+    };
+  }
+  return {
+    canReforge: true,
+    useCore: false,
+    reforgeCoresCost: 0,
+    crystalCost: REFORGE_CRYSTALS_BY_RARITY[item.rarity] ?? 18,
+    goldCost: Math.round(baseGold * 1.25),
+    floorBoostPct: 0,
+  };
+}
+
+export function reforgeEquipmentAffixes(
+  item: EquipmentItem,
+  save: SaveData,
+  rng: () => number = Math.random,
+): ReforgeOutcome {
+  const cost = getReforgeCost(item, save);
+  if (!cost.canReforge) {
+    return {
+      ok: false,
+      usedCore: false,
+      message: cost.reason ?? '该装备无法重铸词条',
+      error: cost.reason ?? '该装备无法重铸词条',
+      item,
+      save,
+    };
+  }
+
+  if (save.gold < cost.goldCost) {
+    const err = `金币不足（重铸需要 ${cost.goldCost} 金币）`;
+    return { ok: false, usedCore: cost.useCore, message: err, error: err, item, save };
+  }
+  if (cost.useCore) {
+    if ((save.reforgeCores ?? 0) < cost.reforgeCoresCost) {
+      const err = `重铸核心不足（需要 ${cost.reforgeCoresCost} 枚）`;
+      return { ok: false, usedCore: true, message: err, error: err, item, save };
+    }
+  } else if (save.abyssCrystals < cost.crystalCost) {
+    const err = `深渊结晶不足（需要 ${cost.crystalCost} 枚结晶或 1 枚重铸核心）`;
+    return { ok: false, usedCore: false, message: err, error: err, item, save };
+  }
+
+  const rolled = rollAffixes(item.rarity, rng);
+  const nextAffixes = cost.useCore
+    ? rolled.map((aff) => ({
+        ...aff,
+        value: aff.isPercent
+          ? Math.round(aff.value * (1 + cost.floorBoostPct) * 1000) / 1000
+          : Math.max(1, Math.round(aff.value * (1 + cost.floorBoostPct))),
+      }))
+    : rolled;
+
+  // Mutate target item affixes cleanly AND return updated inventory copy
+  item.affixes = nextAffixes;
+  const nextInventory = save.inventory.map((it) =>
+    it.uid === item.uid ? { ...it, affixes: nextAffixes } : it,
+  );
+  const nextSave: SaveData = {
+    ...save,
+    gold: save.gold - cost.goldCost,
+    abyssCrystals: save.abyssCrystals - cost.crystalCost,
+    reforgeCores: Math.max(0, (save.reforgeCores ?? 0) - cost.reforgeCoresCost),
+    inventory: nextInventory,
+  };
+
+  const message = cost.useCore
+    ? `✨ 消耗重铸核心，${item.name} 词条重铸完成（+10% 精炼保底）！`
+    : `🔨 ${item.name} 词条重铸完成！`;
+
+  return {
+    ok: true,
+    usedCore: cost.useCore,
+    message,
+    item,
+    save: nextSave,
+  };
 }

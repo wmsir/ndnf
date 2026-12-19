@@ -85,7 +85,7 @@ export function mountDemoCompleteModal(
   const features: Array<{ icon: string; key: string }> = [
     { icon: '⚔️', key: 'demo.feat.classes' },
     { icon: '🗺️', key: 'demo.feat.acts' },
-    { icon: '🚀', key: 'demo.feat.contra' },
+    { icon: '🚀', key: 'demo.feat.assault' },
     { icon: '⚡', key: 'demo.feat.boons' },
     { icon: '🎖️', key: 'demo.feat.pass' },
     { icon: '🏆', key: 'demo.feat.steam' },

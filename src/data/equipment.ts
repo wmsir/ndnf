@@ -12,7 +12,8 @@ import type {
 import { FORGE_CONFIG, RARITY_META, SET_META } from './constants.ts';
 
 // ============================================================================
-// 3 Classic Epic Set Bonuses (战魂不灭 / 夜魇幽影 / 天穹灾厄)
+// 7 Classic & v3.0 Epic Set Bonuses
+// (战魂不灭 / 夜魇幽影 / 天穹灾厄 / 星火枪骑 / 圣辉壁垒 / 影煞绝命 / 熔核破军)
 // ============================================================================
 
 export const SET_BONUSES: Record<SetId, SetBonusDef> = {
@@ -69,6 +70,79 @@ export const SET_BONUSES: Record<SetId, SetBonusDef> = {
       bleedChance: 0.35,
       counterBonus: 0.35,
       critDmgBonus: 0.3,
+    },
+  },
+  xinghe: {
+    id: 'xinghe',
+    name: SET_META.xinghe.name,
+    tagColor: SET_META.xinghe.color,
+    twoPieceDesc: '攻击速度 +18%，暴击率 +12%，连锁闪电触发 +18%。',
+    threePieceDesc: '星火弹幕解放：连锁闪电触发 +35%、弹射 +2，暴击伤害 +42%，技能伤害 +24%。',
+    twoPieceMods: {
+      atkSpeedPct: 0.18,
+      critRateBonus: 0.12,
+      chainLightningChance: 0.18,
+    },
+    threePieceMods: {
+      chainLightningChance: 0.35,
+      chainLightningBounces: 2,
+      critDmgBonus: 0.42,
+      skillDmgPct: 0.24,
+      atkPct: 0.14,
+    },
+  },
+  shenghui: {
+    id: 'shenghui',
+    name: SET_META.shenghui.name,
+    tagColor: SET_META.shenghui.color,
+    twoPieceDesc: '所受伤害减免 +14%，最大生命 +220，溢疗转化护盾 +55%。',
+    threePieceDesc: '圣辉不朽壁垒：减伤额外 +12%，反震破招增伤 +35%，技能命中凝聚圣光护盾。',
+    twoPieceMods: {
+      dmgReductionPct: 0.14,
+      maxHpBonus: 220,
+      overhealShieldPct: 0.55,
+    },
+    threePieceMods: {
+      dmgReductionPct: 0.12,
+      counterBonus: 0.35,
+      atkPct: 0.16,
+      skillDmgPct: 0.2,
+    },
+  },
+  yingsha: {
+    id: 'yingsha',
+    name: SET_META.yingsha.name,
+    tagColor: SET_META.yingsha.color,
+    twoPieceDesc: '移动速度 +14%，背击增伤 +32%，流血触发 +28%。',
+    threePieceDesc: '影煞绝命：闪避触发反击斩，暴击引爆流血追加 +32% 撕裂伤，无视防御 +28%。',
+    twoPieceMods: {
+      moveSpeedPct: 0.14,
+      backAttackBonus: 0.32,
+      bleedChance: 0.28,
+    },
+    threePieceMods: {
+      perfectDodgeCounter: true,
+      critBleedBurstPct: 0.32,
+      armorPiercePct: 0.28,
+      critDmgBonus: 0.35,
+    },
+  },
+  ronghe: {
+    id: 'ronghe',
+    name: SET_META.ronghe.name,
+    tagColor: SET_META.ronghe.color,
+    twoPieceDesc: '破招增伤 +28%，全攻击力 +16%，击杀引爆血焰新星。',
+    threePieceDesc: '熔核破军：连击暴击率 +14%，处决/击杀引爆虚空坍缩，技能伤害 +32% 且强化破韧。',
+    twoPieceMods: {
+      counterBonus: 0.28,
+      atkPct: 0.16,
+      bloodNovaOnKill: true,
+    },
+    threePieceMods: {
+      critRateBonus: 0.14,
+      executeVoidNova: true,
+      skillDmgPct: 0.32,
+      lowHpAtkPct: 0.24,
     },
   },
 };
@@ -690,6 +764,157 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     baseCrit: 0.11,
     desc: '【天穹灾厄套装】巅峰机甲重炮系统，聚能一击贯穿战场。',
   },
+  // --- Epic Set 4: 星火枪骑 (xinghe) ---
+  {
+    templateId: 'epic_xinghe_weapon',
+    name: '星火枪骑·脉冲星轨炮',
+    slot: 'weapon',
+    rarity: 'epic',
+    setId: 'xinghe',
+    baseAtk: 104,
+    baseHp: 80,
+    baseMp: 70,
+    baseCrit: 0.13,
+    desc: '【星火枪骑套装】为高速弹幕与远程暴击打造的星轨军工武装。',
+  },
+  {
+    templateId: 'epic_xinghe_armor',
+    name: '星火枪骑·战术外甲',
+    slot: 'armor',
+    rarity: 'epic',
+    setId: 'xinghe',
+    baseAtk: 30,
+    baseHp: 325,
+    baseMp: 85,
+    baseCrit: 0.06,
+    desc: '【星火枪骑套装】轻量高机动星航战术胸甲，提升射击节奏。',
+  },
+  {
+    templateId: 'epic_xinghe_acc',
+    name: '星火枪骑·弹道核心镜',
+    slot: 'accessory',
+    rarity: 'epic',
+    setId: 'xinghe',
+    baseAtk: 37,
+    baseHp: 95,
+    baseMp: 85,
+    baseCrit: 0.11,
+    desc: '【星火枪骑套装】自动校准弱点与雷弧弹射的光学瞄准核心。',
+  },
+
+  // --- Epic Set 5: 圣辉壁垒 (shenghui) ---
+  {
+    templateId: 'epic_shenghui_weapon',
+    name: '圣辉壁垒·晨曦圣锤',
+    slot: 'weapon',
+    rarity: 'epic',
+    setId: 'shenghui',
+    baseAtk: 100,
+    baseHp: 155,
+    baseMp: 60,
+    baseCrit: 0.08,
+    desc: '【圣辉壁垒套装】凝聚破晓圣光的重型裁决武器，稳固如山。',
+  },
+  {
+    templateId: 'epic_shenghui_armor',
+    name: '圣辉壁垒·不朽圣铠',
+    slot: 'armor',
+    rarity: 'epic',
+    setId: 'shenghui',
+    baseAtk: 26,
+    baseHp: 420,
+    baseMp: 75,
+    baseCrit: 0.03,
+    desc: '【圣辉壁垒套装】铭刻守护圣印的重型板甲，大幅提升生存与护盾。',
+  },
+  {
+    templateId: 'epic_shenghui_acc',
+    name: '圣辉壁垒·黎明圣徽',
+    slot: 'accessory',
+    rarity: 'epic',
+    setId: 'shenghui',
+    baseAtk: 32,
+    baseHp: 160,
+    baseMp: 80,
+    baseCrit: 0.07,
+    desc: '【圣辉壁垒套装】将过量治愈与斗志化为金色庇护的圣殿徽记。',
+  },
+
+  // --- Epic Set 6: 影煞绝命 (yingsha) ---
+  {
+    templateId: 'epic_yingsha_weapon',
+    name: '影煞绝命·噬夜双锋',
+    slot: 'weapon',
+    rarity: 'epic',
+    setId: 'yingsha',
+    baseAtk: 103,
+    baseHp: 65,
+    baseMp: 65,
+    baseCrit: 0.15,
+    desc: '【影煞绝命套装】专为极限闪避反击与背刺撕裂锻造的暗影利刃。',
+  },
+  {
+    templateId: 'epic_yingsha_armor',
+    name: '影煞绝命·夜行织衣',
+    slot: 'armor',
+    rarity: 'epic',
+    setId: 'yingsha',
+    baseAtk: 34,
+    baseHp: 300,
+    baseMp: 95,
+    baseCrit: 0.08,
+    desc: '【影煞绝命套装】轻若无物的暗影斗篷，强化机动与致命一击。',
+  },
+  {
+    templateId: 'epic_yingsha_acc',
+    name: '影煞绝命·血影吊坠',
+    slot: 'accessory',
+    rarity: 'epic',
+    setId: 'yingsha',
+    baseAtk: 40,
+    baseHp: 85,
+    baseMp: 85,
+    baseCrit: 0.13,
+    desc: '【影煞绝命套装】引爆流血与虚空裂伤的暗夜刺客秘宝。',
+  },
+
+  // --- Epic Set 7: 熔核破军 (ronghe) ---
+  {
+    templateId: 'epic_ronghe_weapon',
+    name: '熔核破军·炽核重刃',
+    slot: 'weapon',
+    rarity: 'epic',
+    setId: 'ronghe',
+    baseAtk: 108,
+    baseHp: 115,
+    baseMp: 45,
+    baseCrit: 0.11,
+    desc: '【熔核破军套装】沸腾着地心熔岩的重型破甲武装，专碎首领韧性。',
+  },
+  {
+    templateId: 'epic_ronghe_armor',
+    name: '熔核破军·锻铁战甲',
+    slot: 'armor',
+    rarity: 'epic',
+    setId: 'ronghe',
+    baseAtk: 32,
+    baseHp: 375,
+    baseMp: 55,
+    baseCrit: 0.05,
+    desc: '【熔核破军套装】越战越勇的高温核心战铠，逆境爆发惊人。',
+  },
+  {
+    templateId: 'epic_ronghe_acc',
+    name: '熔核破军·炎心护符',
+    slot: 'accessory',
+    rarity: 'epic',
+    setId: 'ronghe',
+    baseAtk: 38,
+    baseHp: 130,
+    baseMp: 70,
+    baseCrit: 0.1,
+    desc: '【熔核破军套装】将破招与处决化为毁灭冲击波的熔核印记。',
+  },
 ];
 
 // ============================================================================
@@ -907,6 +1132,10 @@ export function computeEquipmentBonuses(
     mazhan: 0,
     youhun: 0,
     tianyu: 0,
+    xinghe: 0,
+    shenghui: 0,
+    yingsha: 0,
+    ronghe: 0,
   };
 
   for (const item of items) {
@@ -972,7 +1201,7 @@ export function computeEquipmentBonuses(
   }
 
   const setMods: Partial<BoonCombatMods> = {};
-  const setIds: SetId[] = ['mazhan', 'youhun', 'tianyu'];
+  const setIds: SetId[] = ['mazhan', 'youhun', 'tianyu', 'xinghe', 'shenghui', 'yingsha', 'ronghe'];
   for (const sid of setIds) {
     const count = activeSets[sid];
     const def = SET_BONUSES[sid];

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 import {
   MemoryStorage,
@@ -45,6 +46,7 @@ import {
   t,
 } from '../src/platform/i18n.ts';
 import {
+  TELEMETRY_EVENT_NAMES,
   TELEMETRY_FLUSH_DEBOUNCE_MS,
   TELEMETRY_MAX_EVENTS,
   TELEMETRY_STORAGE_KEY,
@@ -74,6 +76,25 @@ import {
   slotStorageKey,
 } from '../src/platform/save-slots.ts';
 import { resolveDemoStoreUrl } from '../src/ui/demo-ui.ts';
+import {
+  CLOUD_SNAPSHOT_PREFIX,
+  CLOUD_SNAPSHOT_STORAGE_KEY,
+  ONLINE_BOARDS_STORAGE_KEY,
+  ONLINE_BOARD_IDS,
+  decodeCloudSaveSnapshot,
+  encodeCloudSaveSnapshot,
+  getLeaderboard,
+  getOnlineBoardOrder,
+  setOnlineServiceStorage,
+  submitLeaderboardScore,
+  syncCloudSave,
+} from '../src/services/online-service.ts';
+import {
+  CoopRoomBridge,
+  createCoopRoomCode,
+  isValidCoopRoomCode,
+  normalizeCoopRoomCode,
+} from '../src/services/coop-network.ts';
 
 /** In-memory native store that records calls and can be told to fail. */
 class FakeDurable {
@@ -406,17 +427,41 @@ function testI18n() {
     const en = getI18nDictionary('en-US');
     const zhKeys = getI18nKeys();
     const enKeys = Object.keys(en);
-    assert.ok(zhKeys.length >= 90, 'dictionary covers core UI surfaces');
+    assert.ok(zhKeys.length >= 350, `v3.0.0 dictionary covers core + expansion UI surfaces (got ${zhKeys.length})`);
     assert.deepEqual([...enKeys].sort(), [...zhKeys].sort(), 'en-US and zh-CN have identical key sets');
     for (const k of zhKeys) {
       assert.ok(zh[k].trim().length > 0, `zh-CN key ${k} is non-empty`);
       assert.ok(en[k].trim().length > 0, `en-US key ${k} is non-empty`);
+      // Brand hygiene: zero third-party Contra / 魂斗罗 terms in any localized value
+      assert.equal(
+        /魂斗罗|\bcontra\b/i.test(zh[k]),
+        false,
+        `zh-CN value for "${k}" must not contain forbidden IP terms: ${zh[k]}`,
+      );
+      assert.equal(
+        /魂斗罗|\bcontra\b/i.test(en[k]),
+        false,
+        `en-US value for "${k}" must not contain forbidden IP terms: ${en[k]}`,
+      );
     }
+
+    // Spot-check v3.0.0 Iron Assault, Hero Trials, Relics, Reforge, Co-op & Online copy
+    assert.equal(t('contra.modeTitle', undefined, 'zh-CN'), '铁壁突袭');
+    assert.equal(t('contra.modeTitle', undefined, 'en-US'), 'Iron Assault');
+    assert.ok(t('trials.title', undefined, 'zh-CN').includes('试炼'));
+    assert.ok(t('trials.title', undefined, 'en-US').includes('Trial'));
+    assert.ok(t('coop.title', undefined, 'en-US').includes('Co-op'));
+    assert.ok(t('forge.reforge.btn', undefined, 'en-US').includes('Reforge'));
+    assert.ok(t('relics.draftTitle', undefined, 'zh-CN').includes('遗物'));
+    assert.ok(t('endless.mutator.title', undefined, 'en-US').includes('Mutator'));
+    assert.ok(t('online.title', undefined, 'en-US').includes('Leaderboard'));
+    assert.equal(t('set.xinghe', undefined, 'zh-CN'), '星火枪骑');
+    assert.equal(t('set.ronghe', undefined, 'zh-CN'), '熔核破军');
   } finally {
     setLocale('zh-CN');
     setI18nStorage(null);
   }
-  console.log('ok i18n bilingual localization & parity');
+  console.log('ok i18n bilingual localization, v3.0.0 keys & parity');
 }
 
 function testTelemetry() {
@@ -453,6 +498,11 @@ function testTelemetry() {
     telemetry.track('demo_complete', { classId: 'blademaster', act: 1, demoMode: true });
     telemetry.track('demo_cta_click', { classId: 'blademaster', ctaTarget: 'store_url', demoMode: true });
     telemetry.track('iap_intent', { productId: 'battlepass_premium' });
+    // v3.0.0 new commercial & mode telemetry events
+    telemetry.track('hero_trial_clear', { classId: 'warden', heroTrialFloor: 5 });
+    telemetry.track('affix_reforge', { usedReforgeCore: true });
+    telemetry.track('coop_run_start', { classId: 'gunner', partnerClassId: 'mecha', coopMode: 'ai_buddy' });
+    telemetry.track('online_score_submit', { board: 'iron_assault', classId: 'gunner', contraScore: 32500 });
 
     assert.equal(sent.length, 0, 'zero outbound network calls when endpoint is unset');
 
@@ -471,6 +521,11 @@ function testTelemetry() {
     assert.equal(summary.demoCtaClicks, 1);
     assert.equal(summary.demoConversionPct, 100);
     assert.equal(summary.iapIntents, 1);
+    assert.equal(TELEMETRY_EVENT_NAMES.length, 18, '18 commercial & v3.0.0 telemetry events defined');
+    assert.equal(summary.heroTrialClears, 1);
+    assert.equal(summary.affixReforges, 1);
+    assert.equal(summary.coopRuns, 1);
+    assert.equal(summary.onlineSubmissions, 1);
     assert.equal(summary.endpointConfigured, false);
     assert.ok(summary.recentEvents.length > 0 && summary.recentEvents.length <= 20);
 
@@ -478,7 +533,7 @@ function testTelemetry() {
     const exported = JSON.parse(exportTelemetryJson(storage));
     assert.equal(exported.schema, 'abyss-covenant-telemetry-v1');
     assert.equal(exported.summary.totalRuns, 3);
-    assert.ok(Array.isArray(exported.events) && exported.events.length === 18);
+    assert.ok(Array.isArray(exported.events) && exported.events.length === 22);
 
     // Ring buffer eviction at TELEMETRY_MAX_EVENTS (250) while preserving lifetime KPIs
     for (let i = 0; i < 270; i += 1) {
@@ -666,6 +721,278 @@ function testAccessibilityPerfHudPersistence() {
   console.log('ok showPerfHud accessibility persistence & i18n');
 }
 
+/**
+ * Extracts all string literal and template-text tokens from TypeScript/JS source via the official
+ * TypeScript scanner (ignores comments, identifiers, and regex literals with 100% accuracy).
+ */
+function extractStringLiterals(src) {
+  const out = [];
+  const sf = ts.createSourceFile('scan.ts', src, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  const visit = (node) => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      if (node.text) out.push(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+function testZeroContraIpScrubGate() {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const violations = [];
+
+  const collectTsFiles = (dir) => {
+    const res = [];
+    if (!fs.existsSync(dir)) return res;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) res.push(...collectTsFiles(full));
+      else if (ent.isFile() && /\.(ts|tsx|html)$/.test(ent.name)) res.push(full);
+    }
+    return res;
+  };
+
+  // 1. Scan index.html + src/platform/i18n.ts + src/ui/ + src/systems/ + src/data/
+  const targets = [
+    path.join(root, 'index.html'),
+    path.join(root, 'src', 'platform', 'i18n.ts'),
+    ...collectTsFiles(path.join(root, 'src', 'ui')),
+    ...collectTsFiles(path.join(root, 'src', 'systems')),
+    ...collectTsFiles(path.join(root, 'src', 'data')),
+  ];
+
+  for (const filePath of targets) {
+    if (!fs.existsSync(filePath)) continue;
+    const rel = path.relative(root, filePath).replace(/\\/g, '/');
+    const raw = fs.readFileSync(filePath, 'utf8');
+
+    // Rule A: Zero occurrences of "魂斗罗" anywhere (code, strings, HTML, or comments)
+    if (raw.includes('魂斗罗')) {
+      violations.push(`${rel}: contains forbidden term "魂斗罗"`);
+    }
+
+    // Rule B: Zero user-facing standalone "Contra" brand word in HTML or string literals
+    // (Internal TS identifiers/keys like contra_assault, contra.modeTitle, data-contra-*,
+    // and unrelated English words like "Contrast" / "high-contrast" remain allowed.)
+    if (rel.endsWith('.html')) {
+      const noHtmlComments = raw.replace(/<!--[\s\S]*?-->/g, '');
+      if (/\bContra\b/.test(noHtmlComments)) {
+        violations.push(`${rel}: contains user-facing brand word "Contra"`);
+      }
+    } else {
+      const literals = extractStringLiterals(raw);
+      for (const lit of literals) {
+        if (/\bContra\b/.test(lit)) {
+          violations.push(`${rel}: string literal contains forbidden brand word "Contra": ${lit.slice(0, 80)}`);
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Zero-Contra IP scrub gate failed:\n  - ${violations.join('\n  - ')}`,
+  );
+  console.log(`ok zero-Contra IP scrub gate (${targets.length} files scanned, 0 violations)`);
+}
+
+async function testOnlineService() {
+  const storage = new MemoryStorage();
+  const telemetryStorage = new MemoryStorage();
+  setOnlineServiceStorage(storage);
+  configureTelemetry({ storage: telemetryStorage, endpoint: null, transport: null });
+  clearTelemetry(telemetryStorage);
+
+  try {
+    assert.equal(ONLINE_BOARD_IDS.length, 6, '6 competitive leaderboards registered');
+    assert.equal(getOnlineBoardOrder('iron_assault'), 'desc');
+    assert.equal(getOnlineBoardOrder('endless'), 'desc');
+    assert.equal(getOnlineBoardOrder('time_trial'), 'asc');
+    assert.equal(getOnlineBoardOrder('boss_rush'), 'asc');
+
+    let fetchCalls = 0;
+    const spyFetch = async () => {
+      fetchCalls += 1;
+      throw new Error('should not fetch when offline');
+    };
+
+    // Offline hybrid boards return deterministic seasonal rivals with zero network requests
+    for (const board of ONLINE_BOARD_IDS) {
+      const res = await getLeaderboard(board, 10, { endpoint: '', storage, fetchImpl: spyFetch });
+      assert.equal(res.mode, 'hybrid_local');
+      assert.equal(res.board, board);
+      assert.ok(res.entries.length >= 5, `${board} has seasonal rivals`);
+      // Verify sort monotonicity
+      const order = getOnlineBoardOrder(board);
+      for (let i = 1; i < res.entries.length; i += 1) {
+        if (order === 'desc') {
+          assert.ok(res.entries[i - 1].score >= res.entries[i].score, `${board} sorted descending`);
+        } else {
+          assert.ok(res.entries[i - 1].score <= res.entries[i].score, `${board} sorted ascending`);
+        }
+      }
+    }
+    assert.equal(fetchCalls, 0, 'zero network calls when VITE_ONLINE_API_URL is unset');
+
+    // Submit a top score to iron_assault & fastest time to time_trial -> persists & ranks #1
+    const sub1 = await submitLeaderboardScore(
+      'iron_assault',
+      { playerName: '测试指挥官', classId: 'gunner', score: 99999, detail: 'Stage 99 · 极限一命' },
+      { endpoint: '', storage, fetchImpl: spyFetch },
+    );
+    assert.equal(sub1.ok, true);
+    assert.equal(sub1.mode, 'hybrid_local');
+    assert.equal(sub1.rank, 1);
+    assert.ok(storage.getItem(ONLINE_BOARDS_STORAGE_KEY), 'scores persisted in local storage');
+
+    const topAssault = await getLeaderboard('iron_assault', 10, { endpoint: '', storage });
+    assert.equal(topAssault.selfRank, 1);
+    assert.equal(topAssault.entries[0].isSelf, true);
+    assert.equal(topAssault.entries[0].score, 99999);
+
+    const sub2 = await submitLeaderboardScore(
+      'time_trial',
+      { playerName: '极速测试', classId: 'archer', score: 85, detail: '5幕白金' },
+      { endpoint: '', storage },
+    );
+    assert.equal(sub2.rank, 1);
+    assert.equal(getTelemetrySummary(telemetryStorage).onlineSubmissions, 2);
+
+    // Live endpoint fallback when remote errors out
+    const failingFetch = async () => {
+      throw new Error('offline timeout');
+    };
+    const fallbackBoard = await getLeaderboard('endless', 10, {
+      endpoint: 'https://api.example.com',
+      storage,
+      fetchImpl: failingFetch,
+    });
+    assert.equal(fallbackBoard.mode, 'hybrid_local');
+
+    // Versioned FNV-1a checksummed Cloud Save Snapshot round-trip
+    const save = createDefaultSave();
+    save.gold = 7777;
+    save.reforgeCores = 9;
+    save.records.contraUnlockedStage = 42;
+    save.records.contraHardcoreClears = [1, 5, 10];
+    save.records.heroTrialMaxFloor = { gunner: 5, warden: 3 };
+
+    const encoded = encodeCloudSaveSnapshot(save);
+    assert.ok(encoded.startsWith(CLOUD_SNAPSHOT_PREFIX), 'cloud snapshot starts with ACCLOUD3:');
+    const decoded = decodeCloudSaveSnapshot(encoded);
+    assert.equal(decoded.ok, true);
+    if (decoded.ok) {
+      assert.equal(decoded.save.gold, 7777);
+      assert.equal(decoded.save.reforgeCores, 9);
+      assert.equal(decoded.save.records.contraUnlockedStage, 42);
+      assert.deepEqual(decoded.save.records.contraHardcoreClears, [1, 5, 10]);
+      assert.equal(decoded.save.records.heroTrialMaxFloor?.gunner, 5);
+    }
+
+    // Tampered checksum & bad prefix are cleanly rejected
+    const tampered = encoded.slice(0, -4) + 'AAAA';
+    assert.equal(decodeCloudSaveSnapshot(tampered).ok, false, 'tampered cloud snapshot fails checksum');
+    assert.equal(decodeCloudSaveSnapshot('WRONG:1234:abc').ok, false, 'invalid prefix rejected');
+
+    // syncCloudSave writes local snapshot fallback when offline
+    const syncRes = await syncCloudSave(save, '', { storage });
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.mode, 'local_snapshot');
+    assert.equal(storage.getItem(CLOUD_SNAPSHOT_STORAGE_KEY), syncRes.snapshot);
+  } finally {
+    setOnlineServiceStorage(null);
+    clearTelemetry(telemetryStorage);
+    configureTelemetry({ storage: null, endpoint: null, transport: null });
+  }
+  console.log('ok hybrid online leaderboards (6 boards) & checksummed cloud snapshots');
+}
+
+function testCoopNetwork() {
+  // Deterministic room code generation & validation
+  const codeA = createCoopRoomCode(2026);
+  const codeB = createCoopRoomCode(2026);
+  const codeC = createCoopRoomCode(2027);
+  assert.equal(codeA, codeB, 'createCoopRoomCode is deterministic for a fixed seed');
+  assert.notEqual(codeA, codeC);
+  assert.equal(codeA.length, 6);
+  assert.equal(isValidCoopRoomCode(codeA), true);
+  assert.equal(normalizeCoopRoomCode(`  ${codeA.toLowerCase()}! `), codeA);
+  assert.equal(isValidCoopRoomCode('IO01'), false, 'short / ambiguous characters rejected');
+
+  // Offline local fallback (zero unhandled socket errors)
+  const bridge = new CoopRoomBridge();
+  bridge.configure({ relayUrl: '' });
+  const hosted = bridge.hostRoom({
+    hostClassId: 'berserker',
+    partnerClassId: 'gunner',
+    controlMode: 'ai_buddy',
+    seed: 300,
+  });
+  assert.equal(hosted.state, 'offline_local');
+  assert.equal(hosted.connectedPeers, 2);
+  assert.equal(isValidCoopRoomCode(hosted.roomCode ?? ''), true);
+
+  const badJoin = bridge.joinRoom('BAD');
+  assert.equal(badJoin.ok, false);
+
+  const goodJoin = bridge.joinRoom(codeA, { partnerClassId: 'mecha', controlMode: 'local_2p' });
+  assert.equal(goodJoin.ok, true);
+  assert.equal(goodJoin.snapshot.state, 'offline_local');
+  assert.equal(goodJoin.snapshot.roomCode, codeA);
+  assert.equal(goodJoin.snapshot.partnerClassId, 'mecha');
+  assert.equal(goodJoin.snapshot.controlMode, 'local_2p');
+
+  // Mocked relay WebSocket: handshake open, peer join packet, and error -> offline_local fallback
+  let fakeWs = null;
+  const sentPackets = [];
+  bridge.configure({
+    relayUrl: 'wss://relay.example.com/coop',
+    wsFactory: () => {
+      fakeWs = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send(data) {
+          sentPackets.push(JSON.parse(data));
+        },
+        close() {
+          this.readyState = 3;
+        },
+      };
+      return fakeWs;
+    },
+  });
+  const liveHost = bridge.hostRoom({ hostClassId: 'warden', partnerClassId: 'archer', seed: 99 });
+  assert.equal(liveHost.state, 'hosting');
+  assert.ok(fakeWs, 'wsFactory created socket when relayUrl configured');
+  fakeWs.onopen?.({});
+  assert.equal(sentPackets[0]?.type, 'room_host');
+  fakeWs.onmessage?.({
+    data: JSON.stringify({ type: 'room_join', roomCode: liveHost.roomCode, partnerClassId: 'paladin', ts: Date.now() }),
+  });
+  assert.equal(bridge.getSnapshot().partnerClassId, 'paladin');
+  assert.equal(bridge.getSnapshot().connectedPeers, 2);
+
+  // Relay error gracefully degrades to offline_local without throwing
+  fakeWs.onerror?.(new Error('relay dropped'));
+  assert.equal(bridge.getSnapshot().state, 'offline_local');
+
+  const left = bridge.leaveRoom();
+  assert.equal(left.state, 'idle');
+  assert.equal(left.roomCode, null);
+  console.log('ok 2P co-op room protocol & offline/relay fallback');
+}
+
 testEnvelope();
 await testMirrorWrites();
 await testHydrate();
@@ -680,4 +1007,7 @@ testTelemetry();
 await testTelemetryDebouncedPersistence();
 testAccessibilityPerfHudPersistence();
 testCommercialPersistentKeysAndSlots();
+await testOnlineService();
+testCoopNetwork();
+testZeroContraIpScrubGate();
 console.log('platform tests passed');

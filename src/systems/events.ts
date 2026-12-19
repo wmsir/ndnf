@@ -20,7 +20,11 @@ export type MapEventId =
   | 'black_market_box'
   | 'blood_trial_stele'
   | 'shattered_star_forge'
-  | 'chrono_traveler';
+  | 'chrono_traveler'
+  | 'chain_forge_oath'
+  | 'chain_star_atlas'
+  | 'chain_cursed_vault'
+  | 'cursed_relic_altar';
 
 export interface EventContext {
   act: number;
@@ -34,6 +38,8 @@ export interface EventContext {
   shopDiscount: number;
   /** 绝路之契: revive coins can't be bought */
   noRevive?: boolean;
+  /** Multi-act event chain flags persisted across acts within a run */
+  eventFlags?: string[];
 }
 
 export interface EventOptionView {
@@ -66,6 +72,12 @@ export interface EventOutcome {
   campBonusAtkPct?: number;
   /** Optional boon rarity boost hint when followUp === 'boon_draft' */
   boonRarityBonus?: number;
+  /** Optional event chain flag to set on the active run */
+  setFlag?: string;
+  /** When true, prompts/grants a Cursed or Epic Relic draft */
+  grantRelic?: boolean;
+  /** Optional Reforge Cores awarded by ancient forge chain events */
+  reforgeCores?: number;
   followUp: 'boon_draft' | 'equipment' | null;
   equipmentRarity?: Rarity;
   message: string;
@@ -83,6 +95,10 @@ export const MAP_EVENT_IDS: MapEventId[] = [
   'blood_trial_stele',
   'shattered_star_forge',
   'chrono_traveler',
+  'chain_forge_oath',
+  'chain_star_atlas',
+  'chain_cursed_vault',
+  'cursed_relic_altar',
 ];
 
 const MIN_HP_AFTER = 0.05;
@@ -96,8 +112,23 @@ function eventRng(mapSeed: number, nodeId: string, salt = ''): () => number {
 }
 
 /** Which event a node holds. Deterministic for a map seed and node. */
-export function pickEvent(mapSeed: number, nodeId: string): MapEventId {
+export function pickEvent(
+  mapSeed: number,
+  nodeId: string,
+  opts?: { act?: number; eventFlags?: string[] },
+): MapEventId {
   const rng = eventRng(mapSeed, nodeId);
+  if (opts && (opts.act ?? 1) >= 3 && opts.eventFlags && opts.eventFlags.length > 0 && rng() < 0.45) {
+    if (opts.eventFlags.includes('oath_forge_signed') && !opts.eventFlags.includes('oath_forge_done')) {
+      return 'chain_forge_oath';
+    }
+    if (opts.eventFlags.includes('atlas_decoded') && !opts.eventFlags.includes('atlas_done')) {
+      return 'chain_star_atlas';
+    }
+    if (opts.eventFlags.includes('vault_key_taken') && !opts.eventFlags.includes('vault_done')) {
+      return 'chain_cursed_vault';
+    }
+  }
   return MAP_EVENT_IDS[Math.floor(rng() * MAP_EVENT_IDS.length) % MAP_EVENT_IDS.length];
 }
 
@@ -310,6 +341,148 @@ export function describeEvent(id: MapEventId, ctx: EventContext): EventView {
         ]),
       };
     }
+    case 'chain_forge_oath': {
+      const hasOath = Boolean(ctx.eventFlags?.includes('oath_forge_signed'));
+      const done = Boolean(ctx.eventFlags?.includes('oath_forge_done'));
+      if (hasOath && !done && ctx.act >= 3) {
+        return {
+          id,
+          name: '古炉誓约 · 终章回响',
+          icon: '🔥',
+          text: '你随身携带的星锻火种与深层古炉共鸣！炽白火柱冲天而起，誓约终于迎来兑现。',
+          options: opts([
+            {
+              id: 'claim_oath',
+              label: '兑现古炉誓约（免费）',
+              desc: '获得 1 件太初神话装备、本局攻击力 +18% 以及 2 枚词条重铸核心！',
+              disabled: null,
+            },
+          ]),
+        };
+      }
+      return {
+        id,
+        name: '古炉誓约 · 初燃',
+        icon: '⚒️',
+        text: '一名失明的矮人铁匠守护着将熄的星火炉：“立下护火誓约，第 3 幕之后古炉将为你锻出太初神兵。”',
+        options: opts([
+          {
+            id: 'sign_oath',
+            label: '献出 100 金币点燃星火誓约',
+            desc: '立下誓约：立刻获得本局攻击力 +10% 与 1 枚重铸核心，后续幕次可兑现太初大奖。',
+            disabled: needGold(ctx, 100),
+          },
+          {
+            id: 'take_embers',
+            label: '只取走炉边余烬',
+            desc: '无损获得 6 个深渊残片与 15 深渊结晶。',
+            disabled: null,
+          },
+        ]),
+      };
+    }
+    case 'chain_star_atlas': {
+      const decoded = Boolean(ctx.eventFlags?.includes('atlas_decoded'));
+      const done = Boolean(ctx.eventFlags?.includes('atlas_done'));
+      if (decoded && !done && ctx.act >= 3) {
+        return {
+          id,
+          name: '星图秘库 · 坐标重现',
+          icon: '🌌',
+          text: '早先破译的星图残页在此刻亮起！一道隐秘星门为你敞开，古老遗物与神恩在其中闪耀。',
+          options: opts([
+            {
+              id: 'open_atlas_vault',
+              label: '开启星图秘库',
+              desc: '立刻获得 1 件高阶诅咒/史诗遗物、高阶祝福选择与 220 金币！',
+              disabled: null,
+            },
+          ]),
+        };
+      }
+      return {
+        id,
+        name: '星图残页',
+        icon: '📜',
+        text: '破碎石柱下压着半卷发光的星界海图，隐约标着深层裂隙秘库的方位。',
+        options: opts([
+          {
+            id: 'decode_atlas',
+            label: '消耗 10% 生命以血脉破译星图',
+            desc: '获得 +2 次命运重骰、20 结晶，并标记星图坐标（第 3 幕起可开启星图秘库）。',
+            disabled: needHp(ctx, 0.1),
+          },
+          {
+            id: 'sell_notes',
+            label: '拓印草图换取赏金',
+            desc: '立刻获得 130 金币。',
+            disabled: null,
+          },
+        ]),
+      };
+    }
+    case 'chain_cursed_vault': {
+      const hasKey = Boolean(ctx.eventFlags?.includes('vault_key_taken'));
+      const done = Boolean(ctx.eventFlags?.includes('vault_done'));
+      if (hasKey && !done && ctx.act >= 3) {
+        return {
+          id,
+          name: '禁忌遗物库 · 封印开启',
+          icon: '🔑',
+          text: '漆黑铁钥自动飞入暗门锁孔！沉睡的禁忌宝库轰然洞开。',
+          options: opts([
+            {
+              id: 'plunder_vault',
+              label: '收取禁忌宝库珍藏',
+              desc: '立刻获得 1 件强力遗物、350 金币与 30 深渊结晶！',
+              disabled: null,
+            },
+          ]),
+        };
+      }
+      return {
+        id,
+        name: '禁忌遗物库 · 暗钥',
+        icon: '🔑',
+        text: '幽暗祭匣中静卧着一枚渗血铁钥与一件低语遗物，强行带走将招致些许反噬。',
+        options: opts([
+          {
+            id: 'take_key_and_relic',
+            label: '承受 12% 生命反噬，取走遗物与暗钥',
+            desc: '立刻获得 1 件诅咒/史诗遗物，并携带暗钥在第 3 幕后开启深层宝库！',
+            disabled: needHp(ctx, 0.12),
+          },
+          {
+            id: 'seal_box',
+            label: '封印祭匣换取平稳祝福',
+            desc: '恢复 25% 生命并获得 15 深渊结晶。',
+            disabled: null,
+          },
+        ]),
+      };
+    }
+    case 'cursed_relic_altar': {
+      return {
+        id,
+        name: '诅咒遗物祭坛',
+        icon: '❖',
+        text: '悬浮的黑曜石祭坛陈列着禁忌圣遗物：赋予凌驾常理的增幅，也伴随无法忽视的代价。',
+        options: opts([
+          {
+            id: 'claim_cursed_relic',
+            label: '献出 18% 生命缔结遗物契约',
+            desc: '立刻触发【遗物三选一】（高风险高回报构筑核心）。',
+            disabled: needHp(ctx, 0.18),
+          },
+          {
+            id: 'cleanse_altar',
+            label: '支付 120 金币净化祭坛',
+            desc: '获得 24 深渊结晶、5 个深渊残片与 1 枚重铸核心。',
+            disabled: needGold(ctx, 120),
+          },
+        ]),
+      };
+    }
   }
 }
 
@@ -487,6 +660,84 @@ export function resolveEvent(
         out.potions = { hp: 2, mp: 2 };
         out.hpRatio = 0.2;
         out.message = '时空旅商为你补满药剂（HP/MP 药剂各 +2，恢复 20% 生命）';
+      }
+      return out;
+    case 'chain_forge_oath':
+      if (optionId === 'claim_oath') {
+        out.setFlag = 'oath_forge_done';
+        out.campBonusAtkPct = 0.18;
+        out.reforgeCores = 2;
+        out.followUp = 'equipment';
+        out.equipmentRarity = 'mythic';
+        out.message = '古炉誓约兑现！获得太初神话装备、+18% 攻击力与 2 枚重铸核心！';
+        out.tone = 'epic';
+      } else if (optionId === 'sign_oath') {
+        out.gold = -100;
+        out.campBonusAtkPct = 0.1;
+        out.reforgeCores = 1;
+        out.setFlag = 'oath_forge_signed';
+        out.message = '已立下古炉誓约：攻击力 +10%、获得 1 枚重铸核心（第 3 幕后可兑现神兵）！';
+        out.tone = 'epic';
+      } else {
+        out.shards = 6;
+        out.crystals = 15;
+        out.message = '收下星火余烬：+6 深渊残片、+15 结晶';
+      }
+      return out;
+    case 'chain_star_atlas':
+      if (optionId === 'open_atlas_vault') {
+        out.setFlag = 'atlas_done';
+        out.gold = 220;
+        out.grantRelic = true;
+        out.followUp = 'boon_draft';
+        out.boonRarityBonus = 0.3;
+        out.message = '星图秘库开启！获得强力遗物、高阶祝福与 +220 金币！';
+        out.tone = 'epic';
+      } else if (optionId === 'decode_atlas') {
+        out.hpRatio = -0.1;
+        out.rerolls = 2;
+        out.crystals = 20;
+        out.setFlag = 'atlas_decoded';
+        out.message = '破译星图成功！+2 重骰、+20 结晶（第 3 幕后可开启星图秘库）';
+        out.tone = 'epic';
+      } else {
+        out.gold = 130;
+        out.message = '拓印星图草图换得 130 金币';
+      }
+      return out;
+    case 'chain_cursed_vault':
+      if (optionId === 'plunder_vault') {
+        out.setFlag = 'vault_done';
+        out.gold = 350;
+        out.crystals = 30;
+        out.grantRelic = true;
+        out.message = '禁忌宝库洞开！获得强力遗物、+350 金币与 +30 结晶！';
+        out.tone = 'epic';
+      } else if (optionId === 'take_key_and_relic') {
+        out.hpRatio = -0.12;
+        out.grantRelic = true;
+        out.setFlag = 'vault_key_taken';
+        out.message = '取走诅咒遗物与禁忌暗钥（第 3 幕后可开启深层宝库）！';
+        out.tone = 'epic';
+      } else {
+        out.hpRatio = 0.25;
+        out.crystals = 15;
+        out.message = '封印祭匣，恢复 25% 生命并获得 15 深渊结晶';
+      }
+      return out;
+    case 'cursed_relic_altar':
+      if (optionId === 'claim_cursed_relic') {
+        out.hpRatio = -0.18;
+        out.grantRelic = true;
+        out.message = '祭坛低鸣，你可以选择一件高风险强力遗物！';
+        out.tone = 'epic';
+      } else {
+        out.gold = -120;
+        out.crystals = 24;
+        out.shards = 5;
+        out.reforgeCores = 1;
+        out.message = '净化遗物祭坛：+24 结晶、+5 残片、+1 重铸核心';
+        out.tone = 'boon';
       }
       return out;
   }

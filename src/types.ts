@@ -23,7 +23,14 @@ export type Rarity = 'common' | 'rare' | 'unique' | 'epic' | 'mythic';
 
 export type EquipSlot = 'weapon' | 'armor' | 'accessory';
 
-export type SetId = 'mazhan' | 'youhun' | 'tianyu';
+export type SetId =
+  | 'mazhan'
+  | 'youhun'
+  | 'tianyu'
+  | 'xinghe'
+  | 'shenghui'
+  | 'yingsha'
+  | 'ronghe';
 
 export type BoonRarity = 'common' | 'rare' | 'epic' | 'duo';
 
@@ -38,7 +45,13 @@ export type MapNodeType =
   | 'event'
   | 'boss';
 
-export type RoomMode = 'combat' | 'hell_pillar' | 'boss' | 'endless_abyss' | 'contra_assault';
+export type RoomMode =
+  | 'combat'
+  | 'hell_pillar'
+  | 'boss'
+  | 'endless_abyss'
+  | 'contra_assault'
+  | 'hero_trial';
 
 export type EnemyId =
   | 'goblin'
@@ -52,8 +65,14 @@ export type EnemyId =
   | 'turret_bunker'
   | 'assault_trooper'
   | 'boss_tau'
+  | 'boss_astral_phantom'
+  | 'boss_iron_fortress'
+  | 'boss_frost_archon'
   | 'boss_abyss_lord'
-  | 'boss_iron_fortress';
+  | 'boss_wall_gate'
+  | 'boss_sky_gunship'
+  | 'boss_magma_scorpion'
+  | 'boss_orbital_dreadnought';
 
 export type SceneId =
   | 'title'
@@ -418,16 +437,28 @@ export interface WeeklySave {
 
 export type ChallengeKind = 'boss_rush' | 'time_trial';
 
-/** Personal bests for the challenge modes (seconds, lower is better) & Contra Assault progress. */
+/** Personal bests for the challenge modes (seconds, lower is better) & Iron Assault progress. */
 export interface ChallengeRecords {
   bossRushBest: Partial<Record<ClassId, number>>;
   trialBest: Partial<Record<ClassId, number>>;
   /** One-time medal rewards already granted, e.g. `trial_gold` */
   medals: string[];
-  /** Highest unlocked Contra Assault stage (1..5), default 1 */
+  /** Highest unlocked Iron Assault stage (1..99), default 1 */
   contraUnlockedStage?: number;
-  /** Personal best score per Contra Assault stage index (1..5) */
+  /** Personal best score per Iron Assault stage index (1..99) */
   contraBestScores?: Record<number, number>;
+  /** Iron Assault stage indices cleared in Hardcore 1-Life sub-mode */
+  contraHardcoreClears?: number[];
+  /** Furthest Iron Assault stage reached in 5-Stage Arcade continuous run */
+  contraArcadeBestStage?: number;
+  /** Highest Hero Trial Tower floor cleared (1..5) per class */
+  heroTrialMaxFloor?: Partial<Record<ClassId, number>>;
+  /** Master-difficulty Boss Rush personal bests (seconds) per class */
+  bossRushMasterBest?: Partial<Record<ClassId, number>>;
+  /** Master-difficulty Time Trial personal bests (seconds) per class */
+  timeTrialMasterBest?: Partial<Record<ClassId, number>>;
+  /** Deepest Endless Abyss depth cleared with mutators active */
+  endlessBestMutatorDepth?: number;
 }
 
 /** Progress of a challenge-mode run (Boss Rush / Time Trial). Challenge runs skip the star map. */
@@ -488,6 +519,12 @@ export interface SaveData {
   camp: Record<CampFacilityId, number>;
   codex: CodexSave;
   weekly: WeeklySave;
+  /** Affix Reforge Cores earned from salvaging, trials & Iron Assault */
+  reforgeCores?: number;
+  /** 2P Co-op companion / local 2P configuration */
+  coopConfig?: CoopModeConfig;
+  /** Display name used on Online Leaderboard submissions */
+  onlineProfileName?: string;
 }
 
 /** In-progress run, persisted between rooms so a refresh/crash can resume from the map. */
@@ -553,6 +590,10 @@ export interface ActiveRunState {
   chestsOpened?: number;
   sRankRooms?: number;
   highestRank?: ComboRank;
+  /** Cursed / rare relics collected during this run */
+  relicIds?: string[];
+  /** Active Endless Abyss mutator IDs for current depth */
+  endlessMutatorIds?: string[];
 }
 
 // ----------------------------------------------------------------------------
@@ -957,12 +998,47 @@ export interface VoidRiftZone {
 }
 
 // ----------------------------------------------------------------------------
-// Contra-Style Assault Mode Types (v2.0.0)
+// Iron Assault Mode, Relics, Room Hazards, Endless Mutators & 2P Co-op (v3.0.0)
 // ----------------------------------------------------------------------------
 
 export type ContraWeaponId = 'spread' | 'laser' | 'machine' | 'fire';
 
 export type ContraPowerupKind = ContraWeaponId | 'barrier';
+
+export type ContraSubMode = 'standard' | 'hardcore_1life' | 'arcade_5stage';
+
+export interface ContraPlatform {
+  id: string;
+  x: number;
+  width: number;
+  yMin: number;
+  yMax: number;
+  z: number;
+  label?: string;
+}
+
+export interface ContraHazardZone {
+  id: string;
+  kind: 'laser_gate' | 'bombardment' | 'hover_mine';
+  x: number;
+  y: number;
+  width: number;
+  period: number;
+  activeDuration: number;
+  timer: number;
+  active: boolean;
+  damage: number;
+}
+
+export interface ContraRescuePod {
+  id: string;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  reward: 'bomb' | 'heal' | 'score';
+  rescued: boolean;
+}
 
 export interface ContraCapsuleEntity {
   id: number;
@@ -1001,6 +1077,78 @@ export interface ContraRunSnapshot {
   stageWidth: number;
   bossActive: boolean;
   checkpointLabel: string;
+  subMode?: ContraSubMode;
+  reserveWeapon?: ContraWeaponId | null;
+  novaBombs?: number;
+  maxNovaBombs?: number;
+  aimAngleDeg?: number;
+  crouching?: boolean;
+  rescues?: number;
+  bossArmorPct?: number;
+  arcadeStageOffset?: number;
+}
+
+export interface RelicDef {
+  id: string;
+  name: string;
+  icon: string;
+  desc: string;
+  curseDesc: string;
+  rarity: 'rare' | 'epic' | 'cursed';
+  mods: Partial<BoonCombatMods>;
+  curseDamageTakenPct?: number;
+  curseMaxHpPct?: number;
+  cursePotionDelta?: number;
+  curseDefPct?: number;
+  goldMultBonus?: number;
+  crystalMultBonus?: number;
+}
+
+export interface RoomHazardEntity {
+  id: string;
+  kind: 'poison_pool' | 'lava_geyser' | 'ice_patch' | 'arc_pylon' | 'void_well';
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  period: number;
+  active: boolean;
+}
+
+export interface EndlessMutatorDef {
+  id: string;
+  name: string;
+  icon: string;
+  desc: string;
+  color: string;
+  enemyHpMult?: number;
+  enemyAtkMult?: number;
+  extraElites?: boolean;
+  meteorStorm?: boolean;
+  deathExplode?: boolean;
+  playerCritBonus?: number;
+  playerCdrBonus?: number;
+  lootMultBonus?: number;
+}
+
+export interface CoopModeConfig {
+  enabled: boolean;
+  partnerClassId: ClassId;
+  controlMode: 'ai_buddy' | 'local_2p';
+  roomCode?: string | null;
+}
+
+export interface CoopPartnerSnapshot {
+  classId: ClassId;
+  name: string;
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  alive: boolean;
+  reviveTimer: number;
+  weapon: ContraWeaponId | null;
+  controlMode: 'ai_buddy' | 'local_2p';
 }
 
 // ----------------------------------------------------------------------------
@@ -1056,7 +1204,11 @@ export interface VfxEvent {
     | 'missile_blast'
     | 'holy_pillar'
     | 'arrow_rain'
-    | 'capsule_burst';
+    | 'capsule_burst'
+    | 'nova_bomb'
+    | 'hazard_eruption'
+    | 'shield_break'
+    | 'rescue_beam';
   x: number;
   y: number;
   z: number;
@@ -1147,6 +1299,9 @@ export interface InputState {
   moveY?: number;
   sprint?: boolean;
   airSlam?: boolean;
+  swapWeapon?: boolean;
+  novaBomb?: boolean;
+  crouch?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -1178,6 +1333,10 @@ export interface CombatRoomClearPayload {
   contraStageIndex?: number;
   contraScore?: number;
   contraLivesLeft?: number;
+  contraSubMode?: ContraSubMode;
+  heroTrialClass?: ClassId;
+  heroTrialFloor?: number;
+  endlessMutators?: string[];
 }
 
 export interface CombatCallbacks {
@@ -1312,6 +1471,13 @@ export interface GameSnapshot {
     timer: number;
   } | null;
   contra?: ContraRunSnapshot | null;
+  contraPlatforms?: ContraPlatform[];
+  contraHazards?: ContraHazardZone[];
+  contraRescuePods?: ContraRescuePod[];
+  roomHazards?: RoomHazardEntity[];
+  activeMutators?: EndlessMutatorDef[];
+  activeRelicIds?: string[];
+  coopPartner?: CoopPartnerSnapshot | null;
 }
 
 export interface CombatNavigationState {

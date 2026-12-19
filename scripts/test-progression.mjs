@@ -34,7 +34,7 @@ import {
 import { ELITE_AFFIX_IDS, absorbWithShield, rollEliteAffixes } from '../src/systems/elite-affixes.ts';
 import { createDefaultSave, normalizeSave } from '../src/systems/meta-save.ts';
 import { createSeededRng, generateRunMap } from '../src/systems/map.ts';
-import { ACHIEVEMENTS, evaluateAchievements } from '../src/systems/achievements.ts';
+import { ACHIEVEMENTS, evaluateAchievements, recordAchievementMedal } from '../src/systems/achievements.ts';
 import { CombatWorld } from '../src/engine/world.ts';
 import { createDefaultBoonMods, FIXED_DT } from '../src/data/constants.ts';
 
@@ -84,6 +84,7 @@ function testEvents() {
   assert.equal(pickEvent(1234, 'a1_l2_c1'), pickEvent(1234, 'a1_l2_c1'));
   const seen = new Set();
   for (let i = 0; i < 400; i++) seen.add(pickEvent(i, 'a1_l2_c0'));
+  assert.equal(MAP_EVENT_IDS.length, 14, 'v3.0.0 ships 14 events');
   assert.equal(seen.size, MAP_EVENT_IDS.length, 'all events can appear');
 
   for (const id of MAP_EVENT_IDS) {
@@ -302,6 +303,71 @@ function testSaveMigration() {
   assert.equal(new Set(ACHIEVEMENTS.map((a) => a.id)).size, ACHIEVEMENTS.length);
 }
 
+function testV3SaveMigrationAndAchievements() {
+  // A v2.0.0 save (no v3 fields at all) boots with safe v3.0.0 defaults and keeps legacy progress
+  const v2 = normalizeSave({
+    gold: 2400,
+    abyssCrystals: 90,
+    stats: { runsStarted: 12, runsCleared: 3, totalKills: 900 },
+    records: { contraUnlockedStage: 4, contraBestScores: { 1: 12000, 2: 9000 }, medals: ['contra_clear_1'] },
+  });
+  assert.equal(v2.gold, 2400);
+  assert.equal(v2.records.contraUnlockedStage, 4, 'legacy Iron Assault unlocks survive');
+  assert.equal(v2.records.contraBestScores[1], 12000);
+  assert.equal(v2.reforgeCores, 0);
+  assert.deepEqual(v2.records.contraHardcoreClears, []);
+  assert.equal(v2.records.contraArcadeBestStage, 0);
+  assert.deepEqual(v2.records.heroTrialMaxFloor, {});
+  assert.deepEqual(v2.records.bossRushMasterBest, {});
+  assert.deepEqual(v2.records.timeTrialMasterBest, {});
+  assert.equal(v2.records.endlessBestMutatorDepth, 0);
+  assert.deepEqual(v2.coopConfig, { enabled: false, partnerClassId: 'gunner', controlMode: 'ai_buddy', roomCode: null });
+
+  // Junk v3 data is sanitized and clamped
+  const junk = normalizeSave({
+    reforgeCores: -3,
+    coopConfig: { enabled: 1, partnerClassId: 'nobody', controlMode: 'warp', roomCode: '  abc123xyz9999 ' },
+    records: {
+      contraUnlockedStage: 500,
+      contraArcadeBestStage: 999,
+      heroTrialMaxFloor: { warden: 9, ghost: 3, archer: 'x' },
+      bossRushMasterBest: { warden: 321, ghost: 5, mecha: -1 },
+    },
+  });
+  assert.equal(junk.reforgeCores, 0);
+  assert.equal(junk.coopConfig.enabled, true);
+  assert.equal(junk.coopConfig.partnerClassId, 'gunner');
+  assert.equal(junk.coopConfig.controlMode, 'ai_buddy');
+  assert.equal(junk.coopConfig.roomCode, 'ABC123XYZ999');
+  assert.ok(junk.records.contraUnlockedStage <= 99);
+  assert.ok(junk.records.contraArcadeBestStage <= 99);
+  assert.equal(junk.records.heroTrialMaxFloor.warden, 5, 'trial floors clamp to 5');
+  assert.equal(junk.records.heroTrialMaxFloor.ghost, undefined);
+  assert.equal(junk.records.heroTrialMaxFloor.archer, undefined);
+  assert.deepEqual(junk.records.bossRushMasterBest, { warden: 321 });
+
+  // 9 new v3.0.0 achievements are driven by their records & medals
+  const base = createDefaultSave();
+  const before = evaluateAchievements(base).save.unlockedAchievements;
+  for (const id of ['ach_assault_stage10', 'ach_assault_stage50', 'ach_assault_stage99', 'ach_assault_hardcore', 'ach_assault_arcade5', 'ach_hero_trial_f5', 'ach_endless_mutator_5', 'ach_cursed_relic_clear', 'ach_coop_clear']) {
+    assert.ok(ACHIEVEMENTS.some((a) => a.id === id), `${id} registered`);
+    assert.ok(!before.includes(id), `${id} locked on a fresh save`);
+  }
+  let s = { ...base, records: { ...base.records, contraUnlockedStage: 11 } };
+  let ev = evaluateAchievements(s).save.unlockedAchievements;
+  assert.ok(ev.includes('ach_assault_stage10') && !ev.includes('ach_assault_stage50'), 'Stage 10 clear unlocks only the first milestone');
+  s = { ...base, records: { ...base.records, contraBestScores: { 99: 40000 } } };
+  ev = evaluateAchievements(s).save.unlockedAchievements;
+  assert.ok(ev.includes('ach_assault_stage99') && ev.includes('ach_assault_stage50'), 'Stage 99 score unlocks every Iron Assault milestone');
+  s = { ...base, records: { ...base.records, contraHardcoreClears: [3], contraArcadeBestStage: 5, heroTrialMaxFloor: { mecha: 5 }, endlessBestMutatorDepth: 6 } };
+  ev = evaluateAchievements(s).save.unlockedAchievements;
+  for (const id of ['ach_assault_hardcore', 'ach_assault_arcade5', 'ach_hero_trial_f5', 'ach_endless_mutator_5']) assert.ok(ev.includes(id), `${id} unlocks from records`);
+  s = recordAchievementMedal(recordAchievementMedal(base, 'cursed_relic_clear'), 'coop_clear');
+  ev = evaluateAchievements(s).save.unlockedAchievements;
+  assert.ok(ev.includes('ach_cursed_relic_clear') && ev.includes('ach_coop_clear'));
+  assert.equal(recordAchievementMedal(s, 'coop_clear'), s, 'medal recording is idempotent');
+}
+
 testCovenants();
 testEvents();
 testMapHasEvents();
@@ -311,6 +377,7 @@ testWeekly();
 testAffixes();
 testCovenantWorld();
 testSaveMigration();
+testV3SaveMigrationAndAchievements();
 
 // UI renderers are plain string builders: make sure every tab renders with an empty and a full save.
 const { renderCovenantTab, renderCampTab, renderCodexTab } = await import('../src/ui/abyss-ui.ts');
@@ -354,5 +421,5 @@ const { describeEvent: dEv } = await import('../src/systems/events.ts');
 }
 
 console.log(
-  `[test-progression] ALL PASS: ${COVENANT_IDS.length} covenants, ${MAP_EVENT_IDS.length} events, ${CAMP_FACILITY_IDS.length} camp facilities, codex milestones, weekly seed board, ${ELITE_AFFIX_IDS.length} elite affixes, save migration.`,
+  `[test-progression] ALL PASS: ${COVENANT_IDS.length} covenants, ${MAP_EVENT_IDS.length} events (4 chain/relic), ${CAMP_FACILITY_IDS.length} camp facilities, codex milestones, weekly seed board, ${ELITE_AFFIX_IDS.length} elite affixes, v2.0/v3.0 save migration, ${ACHIEVEMENTS.length} achievements.`,
 );
