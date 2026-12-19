@@ -1252,6 +1252,74 @@ export function renderVfxEvents(
         ctx.stroke();
         ctx.restore();
       }
+    } else if (ev.kind === 'stagger_execute') {
+      const r = (ev.radius ?? 175) * (0.3 + p * 0.92);
+      const cy = sy - 76;
+      const flashScale = reduceFlash ? 0.35 : 1;
+
+      // Supernova crimson-gold core burst
+      const core = ctx.createRadialGradient(sx, cy, 4, sx, cy, r * 0.95);
+      core.addColorStop(0, `rgba(255, 255, 255, ${(0.95 * fade * flashScale).toFixed(3)})`);
+      core.addColorStop(0.35, `rgba(255, 214, 84, ${(0.76 * fade * flashScale).toFixed(3)})`);
+      core.addColorStop(0.7, `rgba(255, 54, 88, ${(0.45 * fade).toFixed(3)})`);
+      core.addColorStop(1, 'rgba(120, 10, 28, 0)');
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(sx, cy, r * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Dramatic anime X-execute cross blades slicing across target
+      const bladeLen = r * (1.2 + p * 0.35);
+      const bladeW = 14 * fade + 2;
+      for (const ang of [-Math.PI * 0.24, Math.PI * 0.24]) {
+        ctx.save();
+        ctx.translate(sx, cy);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#ff3658';
+        ctx.beginPath();
+        ctx.moveTo(-bladeLen, 0);
+        ctx.lineTo(0, -bladeW);
+        ctx.lineTo(bladeLen, 0);
+        ctx.lineTo(0, bladeW);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#fff7d6';
+        ctx.beginPath();
+        ctx.moveTo(-bladeLen * 0.92, 0);
+        ctx.lineTo(0, -bladeW * 0.44);
+        ctx.lineTo(bladeLen * 0.92, 0);
+        ctx.lineTo(0, bladeW * 0.44);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Double expanding concentric shockwave rings
+      ctx.strokeStyle = '#ffd24c';
+      ctx.lineWidth = 6.5 * fade + 1;
+      ctx.beginPath();
+      ctx.arc(sx, cy, r * 0.88, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3.2 * fade;
+      ctx.beginPath();
+      ctx.ellipse(sx, ev.y - 6, r * 1.12, r * 0.42, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 12 golden finisher needle rays
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2 + p * 0.3;
+        const r1 = r * (0.28 + p * 0.25);
+        const r2 = r * (0.95 + p * 0.42);
+        ctx.strokeStyle = k % 2 === 0 ? '#ffffff' : '#ffd24c';
+        ctx.lineWidth = (k % 2 === 0 ? 3.5 : 2.2) * fade;
+        ctx.beginPath();
+        ctx.moveTo(sx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1 * 0.85);
+        ctx.lineTo(sx + Math.cos(ang) * r2, cy + Math.sin(ang) * r2 * 0.85);
+        ctx.stroke();
+      }
     } else if (ev.kind === 'barrel_blast') {
       const r = (ev.radius ?? 220) * (0.28 + p * 0.86);
       const cy = ev.y - 46;

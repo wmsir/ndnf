@@ -40,6 +40,10 @@ import {
   getActDifficultyCurve,
   updateRunFlowRating,
 } from '../systems/stage-director.ts';
+import {
+  getComboFeverBonus,
+  pickHigherComboRank,
+} from '../systems/engagement.ts';
 import type { CombatNavigationState } from '../types.ts';
 import { AudioEngine } from './audio.ts';
 import {
@@ -222,10 +226,23 @@ export class CombatWorld {
   public comboCount = 0;
   public comboTimer = 0;
   public comboRank: ComboRank = 'F';
+  public highestRank: ComboRank = 'F';
   public maxCombo = 0;
   public stylePoints = 0;
   public runTime = 0;
   public simTime = 0;
+  public perfectDodges = 0;
+  public executes = 0;
+  public staggerBreaks = 0;
+  public multiKills = 0;
+  public chestsOpened = 0;
+  private lastFeverTier = 0;
+  private multiKillCount = 0;
+  private multiKillTimer = 0;
+  private multiKillBannerLabel = '';
+  private multiKillBannerTimer = 0;
+  private coinChainCount = 0;
+  private coinChainTimer = 0;
 
   public potions: { hp: number; mp: number };
   public potionMax: number;
@@ -561,6 +578,15 @@ export class CombatWorld {
         this.spawnProp('frost_crystal', jitterX(1080, 90), jitterY(midY));
         this.spawnProp('explosive_barrel', jitterX(1440, 90), jitterY(FLOOR_MIN_Y + 48));
       }
+
+      // 35% chance to spawn an ornate Sealed Mystery Chest on Layer >= 1 or Act 2+
+      if (
+        (this.roomMode === 'combat' || this.roomMode === 'endless_abyss') &&
+        (this.act >= 2 || this.layer >= 1) &&
+        this.rng() < 0.35
+      ) {
+        this.spawnProp('mystery_chest', jitterX(1180, 260), jitterY(midY, 64));
+      }
     }
 
     if (this.roomMode === 'hell_pillar') {
@@ -587,7 +613,7 @@ export class CombatWorld {
       this.spawnEnemy('goblin', 760, FLOOR_MIN_Y + 52);
       this.spawnEnemy('lugaru', 1120, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
       this.spawnEnemy('goblin_thrower', 1240, FLOOR_MAX_Y - 46);
-      this.announceWave('WAVE 1 / 2 · 摧毁深渊狂宴柱!', 2.0);
+      this.announceWave('第 1 / 2 波 · 击碎裂隙魔碑!', 2.0);
       return;
     }
 
@@ -620,7 +646,7 @@ export class CombatWorld {
         this.spawnEnemy('abyss_demon', 1080, FLOOR_MIN_Y + 44);
         this.spawnEnemy('lugaru', 1460, FLOOR_MAX_Y - 42);
       }
-      this.announceWave(`BOSS · ${spawnedBoss.name} 降临!`, 2.4);
+      this.announceWave(`领主降临 · ${spawnedBoss.name}!`, 2.4);
       return;
     }
 
@@ -742,19 +768,19 @@ export class CombatWorld {
     if (wave === 1) {
       this.announceWave(
         isEndless
-          ? `无尽 ${this.endlessDepth} 层 · WAVE 1 / 3`
-          : `WAVE 1 / 3 · ${themeNames[this.roomTheme]}`,
+          ? `无尽 ${this.endlessDepth} 层 · 第 1 / 3 波`
+          : `第 1 / 3 波 · ${themeNames[this.roomTheme]}`,
         1.8,
       );
     } else if (wave === 2) {
       this.announceWave(
         !isEndless && this.roomTheme === 'blitz'
-          ? 'WAVE 2 / 3 · 宝藏哥布林突袭现身!'
-          : 'WAVE 2 / 3 · 侧翼增援来袭!',
+          ? '第 2 / 3 波 · 金匣窃贼突袭现身!'
+          : '第 2 / 3 波 · 侧翼增援来袭!',
         2.1,
       );
     } else {
-      this.announceWave('FINAL WAVE 3 / 3 · 精英首领降临!', 2.3);
+      this.announceWave('终极第 3 / 3 波 · 精英强敌降临!', 2.3);
     }
   }
 
@@ -792,6 +818,13 @@ export class CombatWorld {
         depth: 46,
         hp: Math.round(280 + this.act * 140),
         spriteKey: 'prop-abyss-pillar',
+      },
+      mystery_chest: {
+        name: '封印秘宝箱',
+        width: 64,
+        depth: 44,
+        hp: 50,
+        spriteKey: 'loot-equip',
       },
     };
     const cfg = meta[kind];
@@ -1253,6 +1286,10 @@ export class CombatWorld {
     if (lost > 0) {
       const heavy = lost >= this.player.maxHp * 0.08 || this.player.hp < this.player.maxHp * 0.3;
       this.hurtFlashTimer = Math.max(this.hurtFlashTimer, heavy ? 0.32 : 0.2);
+      // Taking damage drops Style Rank & Fever, making clean dodging & rhythm high-stakes!
+      this.stylePoints = Math.max(0, this.stylePoints * (heavy ? 0.55 : 0.72));
+      this.comboRank = computeComboRank(this.stylePoints);
+      this.lastFeverTier = getComboFeverBonus(this.comboRank).tier;
       if (this.hurtHapticCooldown <= 0) {
         this.hurtHapticCooldown = 0.3;
         this.callbacks.onPlayerHurt?.(heavy);
@@ -1288,6 +1325,18 @@ export class CombatWorld {
     if (this.dashTapTimer > 0) {
       this.dashTapTimer = Math.max(0, this.dashTapTimer - dt);
     }
+    if (this.multiKillTimer > 0) {
+      this.multiKillTimer = Math.max(0, this.multiKillTimer - dt);
+      if (this.multiKillTimer === 0) this.multiKillCount = 0;
+    }
+    if (this.multiKillBannerTimer > 0) {
+      this.multiKillBannerTimer = Math.max(0, this.multiKillBannerTimer - dt);
+      if (this.multiKillBannerTimer === 0) this.multiKillBannerLabel = '';
+    }
+    if (this.coinChainTimer > 0) {
+      this.coinChainTimer = Math.max(0, this.coinChainTimer - dt);
+      if (this.coinChainTimer === 0) this.coinChainCount = 0;
+    }
 
     // Combo decay
     if (this.comboCount > 0) {
@@ -1296,6 +1345,7 @@ export class CombatWorld {
         this.comboCount = 0;
         this.stylePoints = Math.max(0, this.stylePoints * 0.5);
         this.comboRank = computeComboRank(this.stylePoints);
+        this.lastFeverTier = getComboFeverBonus(this.comboRank).tier;
       }
     }
 
@@ -1486,8 +1536,9 @@ export class CombatWorld {
       if ((p.perfectDodgeBuffTimer ?? 0) > 0) {
         p.perfectDodgeBuffTimer = Math.max(0, (p.perfectDodgeBuffTimer ?? 0) - dt);
       }
+      const feverCdRate = 1 + getComboFeverBonus(this.comboRank).cdrSpeedPct;
       for (const key of Object.keys(p.skillCooldowns)) {
-        const next = p.skillCooldowns[key] - dt;
+        const next = p.skillCooldowns[key] - dt * feverCdRate;
         if (next <= 0) delete p.skillCooldowns[key];
         else p.skillCooldowns[key] = next;
       }
@@ -1571,7 +1622,8 @@ export class CombatWorld {
       let inMove = p.state === 'attack' || p.state === 'skill';
       if (inMove && p.moveId) {
         const currMove = getAnyMoveDef(p.moveId);
-        const atkSpeedScale = 1 + clamp(this.mods.atkSpeedPct, 0, 1.2);
+        const feverAtkSpd = getComboFeverBonus(this.comboRank).atkSpeedPct;
+        const atkSpeedScale = 1 + clamp(this.mods.atkSpeedPct + feverAtkSpd, 0, 1.35);
         const scaledCancel = currMove?.cancelAfter
           ? currMove.cancelAfter / atkSpeedScale
           : undefined;
@@ -1694,7 +1746,8 @@ export class CombatWorld {
           }
 
           // Horizontal & Lane movement (supports continuous analog stick & outer-rim sprint)
-          const speedMult = 1 + clamp(this.mods.moveSpeedPct, -0.3, 1.0);
+          const feverMoveSpd = getComboFeverBonus(this.comboRank).moveSpeedPct;
+          const speedMult = 1 + clamp(this.mods.moveSpeedPct + feverMoveSpd, -0.3, 1.15);
           if (dirX !== 0 && this.prevMoveDirX !== 0 && dirX === -this.prevMoveDirX && Math.abs(p.vx) > 220 && p.z <= 2) {
             this.emitVfx({
               kind: 'footstep',
@@ -1830,11 +1883,13 @@ export class CombatWorld {
     }
 
     if (isPerfect) {
+      this.perfectDodges += 1;
       this.triggerSlowmo(0.28);
       p.awakeningCharge = clamp(p.awakeningCharge + 18, 0, 100);
       p.perfectDodgeBuffTimer = 3.2;
       this.stylePoints += 8;
       this.comboRank = computeComboRank(this.stylePoints);
+      this.highestRank = pickHigherComboRank(this.highestRank, this.comboRank);
       this.emitVfx({
         kind: 'perfect_dodge',
         x: originX,
@@ -2339,8 +2394,9 @@ export class CombatWorld {
           actor.hp / Math.max(1, actor.maxHp) < 0.65
             ? 0.22
             : 0;
+        const feverAtkBoost = actor.isPlayer ? getComboFeverBonus(this.comboRank).atkSpeedPct : 0;
         const atkSpeedScale = actor.isPlayer
-          ? 1 + clamp(this.mods.atkSpeedPct + lowHpAspectBoost, 0, 1.35)
+          ? 1 + clamp(this.mods.atkSpeedPct + lowHpAspectBoost + feverAtkBoost, 0, 1.45)
           : 1;
         const prevT = actor.moveTimer;
         actor.moveTimer += dt * atkSpeedScale;
@@ -2978,6 +3034,8 @@ export class CombatWorld {
         this.shatterFrostCrystal(prop);
       } else if (prop.kind === 'boss_pylon') {
         this.shatterBossPylon(prop);
+      } else if (prop.kind === 'mystery_chest') {
+        this.openMysteryChest(prop);
       } else if (prop.kind === 'crate' || prop.kind === 'barrel') {
         const roll = this.rng();
         const hpThreshold = 0.38 + this.directorState.potionDropBonus;
@@ -2989,6 +3047,52 @@ export class CombatWorld {
           this.spawnLoot('gold', prop.x, prop.y, 28 + Math.floor(this.rng() * 20));
         }
       }
+    }
+  }
+
+  private openMysteryChest(prop: DestructibleProp): void {
+    this.chestsOpened += 1;
+    this.emitVfx({
+      kind: 'pillar_burst',
+      x: prop.x,
+      y: prop.y,
+      z: 24,
+      radius: 150,
+      color: '#ffd24c',
+      duration: 0.55,
+    });
+    this.emitParticles(prop.x, prop.y, 44, '#ffd24c', 26, 290, true);
+    this.emitParticles(prop.x, prop.y, 40, '#c47dff', 14, 240, true);
+    this.shakeTimer = Math.max(this.shakeTimer, 0.2);
+    this.audio?.playSfx('chest_open');
+    this.emitText(prop.x, prop.y, 130, '🧰 秘宝箱开启!', '#ffd24c', true);
+    this.callbacks.onHaptic?.([14, 24, 34]);
+
+    // Gold coin fountain + guaranteed crystal bundle
+    const coinCount = 4;
+    for (let k = 0; k < coinCount; k++) {
+      this.spawnLoot(
+        'gold',
+        prop.x + (k - 1.5) * 24,
+        prop.y + (this.rng() - 0.5) * 18,
+        24 + this.act * 10 + Math.floor(this.rng() * 14),
+      );
+    }
+    this.spawnLoot('crystals', prop.x, prop.y - 8, 8 + this.act * 4);
+
+    // 45% high-rarity gear jackpot (Unique / Epic)
+    if (this.rng() < 0.45) {
+      const rarity: Rarity = this.rng() < 0.35 + this.act * 0.12 ? 'epic' : 'unique';
+      const item = generateEquipmentDrop({
+        rarity,
+        act: this.act,
+        classId: this.classId,
+        rng: this.rng,
+      });
+      this.spawnLoot('equipment', prop.x, prop.y + 6, 1, item);
+      this.callbacks.onToast(`🧰 封印秘宝箱喷出 ${RARITY_META[item.rarity].name} 装备：【${item.name}】！`, 'epic');
+    } else {
+      this.callbacks.onToast('🧰 击破封印秘宝箱，收获满地金币与深渊结晶！', 'boon');
     }
   }
 
@@ -3453,8 +3557,32 @@ export class CombatWorld {
       }
 
       if (!loot.pickedUp && loot.age > 0.25 && this.player.hp > 0) {
-        const dist = Math.hypot(this.player.x - loot.x, (this.player.y - loot.y) * 1.3);
-        if (dist <= 78) {
+        const dx = this.player.x - loot.x;
+        const dy = this.player.y - loot.y;
+        const dist = Math.hypot(dx, dy * 1.3);
+
+        // Magnetic loot pull strictly when landed (z === 0 && age >= 0.35):
+        // Currency pulls generously within 220px (or room-wide on clear); potions stay within 115px
+        // so players never accidentally waste an HP/MP drop from across the arena.
+        const isCurrency =
+          loot.kind === 'gold' || loot.kind === 'crystals' || loot.kind === 'souls';
+        const magnetRange = isCurrency ? 220 : 115;
+        const canMagnet =
+          loot.z === 0 &&
+          loot.age >= 0.35 &&
+          (this.roomCleared || this.clearDelayTimer >= 0 || dist <= magnetRange);
+        if (canMagnet && dist > 1) {
+          const pullSpeed =
+            this.roomCleared || this.clearDelayTimer >= 0
+              ? 820
+              : 480 + (1 - clamp(dist / 220, 0, 1)) * 280;
+          const stepDist = Math.min(dist, pullSpeed * dt);
+          loot.x = clamp(loot.x + (dx / dist) * stepDist, ROOM_LEFT_PAD, WORLD_ROOM_W - ROOM_RIGHT_PAD);
+          loot.y = clamp(loot.y + (dy / dist) * stepDist, FLOOR_MIN_Y + 8, FLOOR_MAX_Y - 8);
+        }
+
+        const newDist = Math.hypot(this.player.x - loot.x, (this.player.y - loot.y) * 1.3);
+        if (newDist <= 78) {
           this.collectLoot(loot);
           this.loots.splice(i, 1);
         }
@@ -3468,17 +3596,23 @@ export class CombatWorld {
       case 'gold':
         this.goldEarned += loot.amount;
         this.emitText(loot.x, loot.y, 48, `+${loot.amount} 金币`, '#ffd84c', false);
-        this.audio?.playSfx('coin_pickup');
+        this.audio?.playCoinPickup(this.coinChainCount);
+        this.coinChainCount = Math.min(7, this.coinChainCount + 1);
+        this.coinChainTimer = 0.55;
         break;
       case 'crystals':
         this.crystalsEarned += loot.amount;
         this.emitText(loot.x, loot.y, 58, `+${loot.amount} 结晶`, '#b46bff', false);
-        this.audio?.playSfx('coin_pickup');
+        this.audio?.playCoinPickup(this.coinChainCount);
+        this.coinChainCount = Math.min(7, this.coinChainCount + 1);
+        this.coinChainTimer = 0.55;
         break;
       case 'souls':
         this.soulsEarned += loot.amount;
         this.emitText(loot.x, loot.y, 58, `+${loot.amount} 灵魂`, '#5ec8ff', false);
-        this.audio?.playSfx('coin_pickup');
+        this.audio?.playCoinPickup(this.coinChainCount);
+        this.coinChainCount = Math.min(7, this.coinChainCount + 1);
+        this.coinChainTimer = 0.55;
         break;
       case 'hp_potion':
         if (this.potions.hp < this.potionMax) {
@@ -3574,6 +3708,38 @@ export class CombatWorld {
 
     this.kills += 1;
     if (victim.isElite || victim.isBoss) this.elitesKilled += 1;
+    if (!this.sweepingBossAdds) {
+      this.multiKillCount = this.multiKillTimer > 0 ? this.multiKillCount + 1 : 1;
+      this.multiKillTimer = 3.2;
+      if (this.multiKillCount === 3) {
+        this.multiKills += 1;
+        this.multiKillBannerLabel = '⚡ 三连斩!';
+        this.multiKillBannerTimer = 2.0;
+        this.audio?.playSfx('multikill_3');
+        this.emitText(this.player.x, this.player.y, this.player.height + 44, '⚡ 三连斩!', '#66f0ff', true);
+      } else if (this.multiKillCount === 5) {
+        this.multiKills += 1;
+        this.crystalsEarned += 5;
+        this.multiKillBannerLabel = '🔥 五连屠戮! +5💎';
+        this.multiKillBannerTimer = 2.3;
+        this.audio?.playSfx('multikill_5');
+        this.emitText(this.player.x, this.player.y, this.player.height + 48, '🔥 五连屠戮! +5💎', '#ff9d3b', true);
+      } else if (this.multiKillCount >= 8 && (this.multiKillCount - 8) % 3 === 0) {
+        this.multiKills += 1;
+        this.crystalsEarned += 10;
+        this.multiKillBannerLabel = `👑 ${this.multiKillCount} 连无双! +10💎`;
+        this.multiKillBannerTimer = 2.6;
+        this.audio?.playSfx('epic_fanfare');
+        this.emitText(
+          this.player.x,
+          this.player.y,
+          this.player.height + 52,
+          `👑 ${this.multiKillCount} 连无双! +10💎`,
+          '#ffd24c',
+          true,
+        );
+      }
+    }
     if (victim.enemyId) {
       this.killsByEnemy[victim.enemyId] = (this.killsByEnemy[victim.enemyId] ?? 0) + 1;
     }
@@ -3830,6 +3996,24 @@ export class CombatWorld {
         maxCombo: this.maxCombo,
       });
 
+      const finalRank = pickHigherComboRank(
+        this.highestRank,
+        computeComboRank(Math.max(this.stylePoints, this.maxCombo * 1.6)),
+      );
+      const feverClearMult = getComboFeverBonus(finalRank).rewardMult;
+      if (feverClearMult > 1.01) {
+        const bonusGold = Math.round(this.goldEarned * (feverClearMult - 1));
+        const bonusCrystals = Math.round(this.crystalsEarned * (feverClearMult - 1));
+        this.goldEarned += bonusGold;
+        this.crystalsEarned += bonusCrystals;
+        if (bonusGold > 0 || bonusCrystals > 0) {
+          this.callbacks.onToast(
+            `🔥 ${finalRank} 级华丽度狂热结算：额外奖励 +${bonusGold} 金币${bonusCrystals > 0 ? ` · +${bonusCrystals} 💎` : ''}！`,
+            'boon',
+          );
+        }
+      }
+
       const payload: CombatRoomClearPayload = {
         roomMode: this.roomMode,
         act: this.act,
@@ -3838,7 +4022,7 @@ export class CombatWorld {
         kills: this.kills,
         elitesKilled: this.elitesKilled,
         maxCombo: this.maxCombo,
-        rank: computeComboRank(Math.max(this.stylePoints, this.maxCombo * 1.6)),
+        rank: finalRank,
         clearTimeSec: Number(this.runTime.toFixed(2)),
         goldEarned: this.goldEarned,
         crystalsEarned: this.crystalsEarned,
@@ -3846,6 +4030,12 @@ export class CombatWorld {
         itemsLooted: [...this.itemsLooted],
         pillarCleared: this.pillarCleared,
         nextFlowRating: nextFlow,
+        perfectDodges: this.perfectDodges,
+        executes: this.executes,
+        staggerBreaks: this.staggerBreaks,
+        multiKills: this.multiKills,
+        chestsOpened: this.chestsOpened,
+        highestRank: finalRank,
       };
 
       if (this.roomMode === 'boss') {
@@ -3959,6 +4149,7 @@ export class CombatWorld {
       mods: this.mods,
       aspectId: this.aspectId,
       assistMode: this.assistMode,
+      feverCritBonus: getComboFeverBonus(this.comboRank).critRateBonus,
       voidRifts: this.voidRifts,
       projectiles: this.projectiles,
       rng: this.rng,
@@ -3990,9 +4181,44 @@ export class CombatWorld {
         this.maxCombo = Math.max(this.maxCombo, this.comboCount);
         this.stylePoints += styleGain;
         this.comboRank = computeComboRank(this.stylePoints);
+        this.highestRank = pickHigherComboRank(this.highestRank, this.comboRank);
+        const fever = getComboFeverBonus(this.comboRank);
+        if (fever.tier > this.lastFeverTier) {
+          this.lastFeverTier = fever.tier;
+          if (fever.tier >= 2) {
+            this.audio?.playSfx('combo_fever');
+            this.emitParticles(this.player.x, this.player.y, this.player.z + 60, fever.color, 16, 250, true);
+            this.emitText(
+              this.player.x,
+              this.player.y,
+              this.player.height + 36,
+              `🔥 ${fever.rank} · ${fever.label}!`,
+              fever.color,
+              true,
+            );
+          }
+        }
       },
       onActorKilled: (victim) => this.handleEnemyKilled(victim),
-      onStaggerBreak: cancelSourceTelegraphs,
+      onStaggerBreak: (victim) => {
+        this.staggerBreaks += 1;
+        cancelSourceTelegraphs(victim);
+      },
+      onStaggerExecute: (victim) => {
+        this.executes += 1;
+        cancelSourceTelegraphs(victim);
+        this.triggerSlowmo(0.24);
+        // Refund 30% of every active skill cooldown & +20% awakening gauge!
+        for (const key of Object.keys(this.player.skillCooldowns)) {
+          const next = this.player.skillCooldowns[key] * 0.7;
+          if (next <= 0.05) delete this.player.skillCooldowns[key];
+          else this.player.skillCooldowns[key] = Number(next.toFixed(2));
+        }
+        this.player.awakeningCharge = clamp(this.player.awakeningCharge + 20, 0, 100);
+        this.spawnLoot('gold', victim.x - 16, victim.y, 26 + this.act * 10);
+        this.spawnLoot('crystals', victim.x + 16, victim.y, victim.isBoss ? 8 : 4);
+        this.callbacks.onHaptic?.([24, 30, 48]);
+      },
       onChannelInterrupt: cancelSourceTelegraphs,
     };
   }
@@ -4194,7 +4420,15 @@ export class CombatWorld {
         mp: Math.round(this.player.mp),
         maxMp: this.player.maxMp,
         atk: Math.round(this.player.atk * (1 + this.mods.atkPct)),
-        critRate: Number(clamp(this.player.critRate + this.mods.critRateBonus, 0, 1).toFixed(3)),
+        critRate: Number(
+          clamp(
+            this.player.critRate +
+              this.mods.critRateBonus +
+              getComboFeverBonus(this.comboRank).critRateBonus,
+            0,
+            0.95,
+          ).toFixed(3),
+        ),
         state: this.player.state,
         spriteKey: this.player.spriteKey,
         walkPhase: this.player.walkPhase,
@@ -4289,6 +4523,26 @@ export class CombatWorld {
         : null,
       aspectId: this.aspectId,
       roomTheme: this.roomTheme,
+      fever: (() => {
+        const f = getComboFeverBonus(this.comboRank);
+        return {
+          tier: f.tier,
+          label: f.label,
+          shortLabel: f.shortLabel,
+          color: f.color,
+          atkSpeedPct: f.atkSpeedPct,
+          critRateBonus: f.critRateBonus,
+          rewardMult: f.rewardMult,
+        };
+      })(),
+      multiKill:
+        this.multiKillBannerTimer > 0 && this.multiKillBannerLabel
+          ? {
+              count: this.multiKillCount,
+              label: this.multiKillBannerLabel,
+              timer: Number(this.multiKillBannerTimer.toFixed(2)),
+            }
+          : null,
     };
   }
 }

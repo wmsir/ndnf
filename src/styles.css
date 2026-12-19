@@ -4729,3 +4729,302 @@ html[data-reduce-flash='1'] .awakening-cutin-strip {
   border-color: #ffd35c;
   box-shadow: 0 0 42px rgba(255, 196, 68, 0.25), var(--shadow-heavy);
 }
+
+/* ============================================================================
+   v1.3.0 Engagement Loops: Combo Fever, Multi-Kill, Boon Synergy Preview,
+   Class Mastery, Rolling Bounties & End-of-Run Highlights
+   ============================================================================ */
+
+.hud-fever-pill {
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  background: rgba(14, 9, 22, 0.88);
+  border: 1px solid #ffd24c;
+  white-space: nowrap;
+  box-shadow: 0 0 12px rgba(255, 210, 76, 0.28);
+}
+
+.combo-badge-box[data-fever-tier='2'],
+.combo-badge-box[data-fever-tier='3'],
+.combo-badge-box[data-fever-tier='4'] {
+  box-shadow: 0 0 18px rgba(255, 157, 59, 0.35), inset 0 0 12px rgba(255, 210, 76, 0.14);
+  border-color: rgba(255, 198, 88, 0.72);
+}
+
+.combo-badge-box[data-fever-tier='4'] {
+  box-shadow: 0 0 24px rgba(255, 210, 76, 0.55), inset 0 0 16px rgba(255, 66, 94, 0.22);
+  border-color: #ffd24c;
+}
+
+.hud-multikill-pill {
+  padding: 5px 16px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 900;
+  color: #fff6d1;
+  background: linear-gradient(90deg, rgba(168, 22, 52, 0.92), rgba(214, 118, 22, 0.92));
+  border: 1.5px solid #ffd24c;
+  box-shadow: 0 0 22px rgba(255, 152, 46, 0.55);
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  letter-spacing: 0.05em;
+}
+
+.boon-duo-preview {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffe699;
+  background: linear-gradient(90deg, rgba(96, 62, 18, 0.65), rgba(66, 30, 96, 0.55));
+  border: 1px solid rgba(255, 211, 92, 0.68);
+  text-align: left;
+}
+
+.hub-mastery-strip {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(16, 12, 26, 0.78);
+  border: 1px solid rgba(255, 211, 92, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hub-mastery-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.hub-mastery-badge {
+  font-weight: 800;
+  color: #ffe49e;
+}
+
+.hub-mastery-xp {
+  font-size: 10px;
+  color: #c8bed8;
+  font-weight: 700;
+}
+
+.hub-mastery-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.hub-mastery-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff9d3b, #ffd24c);
+  transition: width 0.25s ease;
+}
+
+.hub-mastery-bonus {
+  font-size: 10px;
+  color: #a9e5c2;
+  line-height: 1.3;
+}
+
+.hub-bounty-box {
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(16, 12, 26, 0.76);
+  border: 1px solid rgba(180, 107, 255, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hub-bounty-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hub-bounty-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hub-bounty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(26, 20, 40, 0.78);
+  border: 1px solid #352b4a;
+}
+
+.hub-bounty-row.is-ready {
+  border-color: #ffd24c;
+  background: linear-gradient(90deg, rgba(64, 42, 16, 0.65), rgba(34, 22, 48, 0.85));
+  box-shadow: 0 0 12px rgba(255, 210, 76, 0.22);
+}
+
+.hub-bounty-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hub-bounty-title {
+  font-size: 11px;
+  color: #f6eedc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-bounty-desc {
+  color: #b8b0c8;
+  font-weight: 500;
+  font-size: 10px;
+  margin-left: 3px;
+}
+
+.hub-bounty-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hub-bounty-track {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.hub-bounty-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #9d5cff, #ffd24c);
+}
+
+.hub-bounty-prog {
+  font-size: 10px;
+  font-weight: 800;
+  color: #ffd88a;
+  flex-shrink: 0;
+}
+
+.hub-bounty-reward {
+  font-size: 10px;
+  font-weight: 700;
+  color: #c9a6ff;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hub-bounty-claim-btn {
+  padding: 4px 10px !important;
+  font-size: 11px !important;
+  flex-shrink: 0;
+}
+
+.run-highlights-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.run-hl-chip {
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: rgba(16, 12, 26, 0.84);
+  border: 1px solid #3c3152;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.run-hl-lbl {
+  font-size: 10px;
+  color: #b7aec9;
+}
+
+.run-hl-val {
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.run-mastery-card {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(20, 14, 32, 0.86);
+  border: 1px solid rgba(255, 211, 92, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+
+.run-mastery-card.is-levelup {
+  border-color: #ffd24c;
+  box-shadow: 0 0 18px rgba(255, 210, 76, 0.28);
+}
+
+.run-mastery-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #ffe8b0;
+}
+
+.run-mastery-xp {
+  font-weight: 800;
+  color: #7df5ae;
+  font-size: 11px;
+}
+
+.run-mastery-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.run-mastery-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff9d3b, #ffd24c);
+}
+
+.run-next-goal {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(34, 20, 52, 0.8);
+  border: 1px dashed rgba(196, 138, 255, 0.55);
+  font-size: 12px;
+  font-weight: 700;
+  color: #ebd6ff;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .run-highlights-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

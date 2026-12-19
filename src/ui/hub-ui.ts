@@ -45,6 +45,11 @@ import { CAMP_COSTS, computeCampBonuses, getIsoWeekKey, weeklyCovenants, type Co
 import { SESSION_PACING_SUMMARY } from '../systems/stage-director.ts';
 import { EXTRACT_CONFIG } from '../data/constants.ts';
 import type { ScoreEntry } from '../services/types.ts';
+import {
+  BOUNTY_MAP,
+  getClassMasteryInfo,
+  type EngagementState,
+} from '../systems/engagement.ts';
 
 export type HubTabId =
   | 'expedition'
@@ -169,6 +174,8 @@ export interface HubStateView {
   isDesktop?: boolean;
   /** Weekly leaderboard entries fetched via `services.leaderboard.top()`. */
   weeklyEntries?: ScoreEntry[] | null;
+  /** Persistent Class Mastery + Rolling 3-slot Bounties state. */
+  engagement?: EngagementState;
 }
 
 export interface HubHandlers {
@@ -186,6 +193,7 @@ export interface HubHandlers {
   onUpgradeTalent: (nodeId: string) => void;
   onClaimAchievement: (id: string) => void;
   onClaimAllAchievements: () => void;
+  onClaimBounty?: (bountyId: string) => void;
   onToggleAudio: () => void;
   onBackToTitle: () => void;
   onOpenSettings: () => void;
@@ -322,6 +330,52 @@ export function mountHubScreen(
     const activeCls = CLASSES[save.selectedClass];
     const activePortrait =
       assets.getUrl(activeCls.portrait) || `./assets/portraits/${activeCls.portrait}.png`;
+    const mastery = getClassMasteryInfo(
+      save.selectedClass,
+      view.engagement?.masteryXp[save.selectedClass] ?? 0,
+    );
+    const masteryBonusText =
+      mastery.level > 1
+        ? `永久加成：+${mastery.flatAtk} 攻 · +${mastery.flatHp} 血 · +${(mastery.critRate * 100).toFixed(1)}% 暴击`
+        : '参与任意战斗即积累精通经验，每级永久加属性并赠 25💎 + 8残片';
+    const activeBounties = view.engagement?.activeBounties ?? [];
+    const claimableBounties = activeBounties.filter((slot) => {
+      const def = BOUNTY_MAP[slot.id];
+      return Boolean(def && slot.progress >= def.target);
+    }).length;
+    const bountiesHtml =
+      activeBounties.length > 0
+        ? `<div class="hub-bounty-box" id="hub-bounty-box">
+            <div class="hub-bounty-head">
+              <span class="hok-sec-label" style="margin:0">🎯 破晓悬赏${claimableBounties > 0 ? ` <strong style="color:#ffd24c">(${claimableBounties}可领!)</strong>` : ''}</span>
+              <span style="font-size:10px;color:#b8b0c8">领奖即刻刷新新任务 · 已完成 ${view.engagement?.bountiesCompleted ?? 0}</span>
+            </div>
+            <div class="hub-bounty-list">
+              ${activeBounties
+                .map((slot) => {
+                  const def = BOUNTY_MAP[slot.id];
+                  if (!def) return '';
+                  const done = slot.progress >= def.target;
+                  const pct = Math.min(100, Math.round((slot.progress / Math.max(1, def.target)) * 100));
+                  return `
+                    <div class="hub-bounty-row ${done ? 'is-ready' : ''}" data-bounty-id="${esc(def.id)}">
+                      <div class="hub-bounty-info">
+                        <div class="hub-bounty-title">${def.icon} <strong>${esc(def.title)}</strong> <span class="hub-bounty-desc">${esc(def.desc)}</span></div>
+                        <div class="hub-bounty-bar-row">
+                          <div class="hub-bounty-track"><div class="hub-bounty-fill" style="width:${pct}%"></div></div>
+                          <span class="hub-bounty-prog">${slot.progress}/${def.target}</span>
+                        </div>
+                      </div>
+                      ${done
+                        ? `<button class="bronze-btn primary hub-bounty-claim-btn" data-claim-bounty="${esc(def.id)}" type="button">领取 +${def.rewardCrystals}💎</button>`
+                        : `<span class="hub-bounty-reward">+${def.rewardCrystals}💎 · +${def.rewardShards}残片</span>`}
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>`
+        : '';
     const campEff = computeCampBonuses(save.camp);
     const covEff = computeCovenantEffect(save.covenant.selected, campEff.covenantRewardPct);
     const previewCov =
@@ -419,6 +473,14 @@ export function mountHubScreen(
               <div class="hok-passive-line">
                 <strong style="color:${activeCls.accent}">${esc(activeCls.passiveName)}：</strong>${esc(activeCls.passiveDesc)}
               </div>
+              <div class="hub-mastery-strip" id="hub-mastery-strip" title="${esc(masteryBonusText)}">
+                <div class="hub-mastery-top">
+                  <span class="hub-mastery-badge">🎖️ 精通 Lv.${mastery.level} · ${esc(mastery.title)}</span>
+                  <span class="hub-mastery-xp">${mastery.isMax ? '已达巅峰' : `${mastery.xpIntoLevel}/${mastery.xpForNextLevel} 经验`}</span>
+                </div>
+                <div class="hub-mastery-track"><div class="hub-mastery-fill" style="width:${mastery.pct}%"></div></div>
+                <div class="hub-mastery-bonus">${esc(masteryBonusText)}</div>
+              </div>
               <div class="stat-bars hok-stat-grid">
                 <div class="stat-bar-row"><span>爆发</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.power}%"></div></div></div>
                 <div class="stat-bar-row"><span>机动</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.speed}%"></div></div></div>
@@ -463,8 +525,10 @@ export function mountHubScreen(
                   ? '🗓️ 每周种子挑战'
                   : `📜 契约 🔥${covEff.heat}${covEff.heat ? ` · +${Math.round((covEff.crystalMult - 1) * 100)}%💎` : ''}`}
               </button>
-              <div class="hok-power-chip">ATK ${activeCls.baseAtk + eqBonuses.flatAtk + talentBonuses.atk} · HP ${activeCls.maxHp + eqBonuses.flatHp + talentBonuses.hp} · +${eqBonuses.weaponEnhanceLevel} · 复活${previewRevives} · ${ICON_HP_POT}${previewHpPots}/${ICON_MP_POT}${previewMpPots}</div>
+              <div class="hok-power-chip">攻击 ${activeCls.baseAtk + eqBonuses.flatAtk + talentBonuses.atk + mastery.flatAtk} · 生命 ${activeCls.maxHp + eqBonuses.flatHp + talentBonuses.hp + mastery.flatHp} · +${eqBonuses.weaponEnhanceLevel} · 复活${previewRevives} · ${ICON_HP_POT}${previewHpPots}/${ICON_MP_POT}${previewMpPots}</div>
             </div>
+
+            ${bountiesHtml}
 
             <div>
               <div class="hok-sec-label">挑战模式</div>
@@ -969,4 +1033,13 @@ export function mountHubScreen(
   });
 
   container.querySelector('#hub-claim-all-ach')?.addEventListener('click', handlers.onClaimAllAchievements);
+  if (handlers.onClaimBounty) {
+    const onClaim = handlers.onClaimBounty;
+    container.querySelectorAll<HTMLButtonElement>('[data-claim-bounty]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.claimBounty;
+        if (id) onClaim(id);
+      });
+    });
+  }
 }

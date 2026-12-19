@@ -11,8 +11,8 @@ import { ICON_GOLD, ICON_HP_POT, ICON_VOID } from './icons.ts';
 const RARITY_BADGE: Record<string, { label: string; color: string }> = {
   common: { label: '普通祝福', color: '#c8cdd6' },
   rare: { label: '稀有祝福', color: '#5ec8ff' },
-  epic: { label: '史诗祝福', color: '#ffb038' },
-  duo: { label: '双神协同 DUO', color: '#ffd35c' },
+  epic: { label: '秘典祝福', color: '#ffb038' },
+  duo: { label: '双生协同', color: '#ffd35c' },
 };
 
 function escapeHtml(s: string): string {
@@ -101,14 +101,35 @@ export function mountBoonDraftModal(
       const rBadge = RARITY_BADGE[opt.rarity] ?? RARITY_BADGE.common;
       const nextCount = counts[opt.element] + 1;
       const bondDef = ELEMENT_BONDS[opt.element];
+      const duoUnlockNames: string[] = [];
+      if (opt.kind === 'boon') {
+        for (const duo of Object.values(DUO_MAP)) {
+          if (props.ownedDuoIds.includes(duo.id)) continue;
+          const need = duo.minPerElement ?? 1;
+          const [e1, e2] = duo.elements;
+          const otherEl = e1 === opt.element ? e2 : e2 === opt.element ? e1 : null;
+          if (
+            otherEl &&
+            counts[opt.element] < need &&
+            counts[opt.element] + 1 >= need &&
+            counts[otherEl] >= need
+          ) {
+            duoUnlockNames.push(duo.name);
+          }
+        }
+      }
+      const duoPreviewHtml =
+        duoUnlockNames.length > 0
+          ? `<div class="boon-duo-preview">⚡ 选取后解锁双生协同前置：【${escapeHtml(duoUnlockNames[0])}】</div>`
+          : '';
       const bondHint =
         opt.kind === 'boon'
           ? nextCount === 2
-            ? `<div style="font-size:11px;color:${elMeta.color};margin-top:4px">★ 选择后激活 2阶共鸣【${escapeHtml(bondDef.tier2Name)}】</div>`
+            ? `<div style="font-size:11px;color:${elMeta.color};margin-top:4px">★ 选择后激活 2阶共鸣【${escapeHtml(bondDef.tier2Name)}】</div>${duoPreviewHtml}`
             : nextCount === 4
-              ? `<div style="font-size:11px;color:${elMeta.color};margin-top:4px">★★ 选择后激活 4阶终极共鸣【${escapeHtml(bondDef.tier4Name)}】</div>`
-              : ''
-          : `<div style="font-size:11px;color:#ffd35c;margin-top:4px">✦ 跨元素双神连携：${renderIconGlyph(elMeta.icon)}${elMeta.name} × ${secMeta ? renderIconGlyph(secMeta.icon) : ''}${secMeta?.name ?? ''}</div>`;
+              ? `<div style="font-size:11px;color:${elMeta.color};margin-top:4px">★★ 选择后激活 4阶终极共鸣【${escapeHtml(bondDef.tier4Name)}】</div>${duoPreviewHtml}`
+              : duoPreviewHtml
+          : `<div style="font-size:11px;color:#ffd35c;margin-top:4px">✦ 跨元素双生连携：${renderIconGlyph(elMeta.icon)}${elMeta.name} × ${secMeta ? renderIconGlyph(secMeta.icon) : ''}${secMeta?.name ?? ''}</div>`;
 
       return `
         <button class="boon-card" data-idx="${idx}" data-element="${opt.element}" data-rarity="${opt.rarity}" type="button">
@@ -223,7 +244,7 @@ export function mountAspectDraftModal(
       <div class="gothic-panel boon-modal aspect-modal ${lockMs > 0 ? 'is-locked' : ''}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
           <div>
-            <div style="font-size:11px;letter-spacing:0.22em;color:#ffd35c;font-weight:800">WEAPON CORE EVOLUTION · 战魂蜕变</div>
+            <div style="font-size:11px;letter-spacing:0.22em;color:#ffd35c;font-weight:800">武器核心蜕变 · 战魂觉醒</div>
             <div style="font-size:22px;font-weight:900;color:#ffe6ab;font-family:var(--font-display);margin-top:2px">⚒️ ${escapeHtml(props.className)} · 武器核心蜕变抉择</div>
             <div style="font-size:12px;color:var(--text-secondary);margin-top:3px">选择 1 项职业专属机制改造，彻底重塑本局招式形态与输出循环！</div>
           </div>

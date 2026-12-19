@@ -16,6 +16,7 @@ import {
 } from '../systems/meta-save.ts';
 import { INPUT_BINDINGS_STORAGE_KEY } from './input-bindings.ts';
 import { ACCESSIBILITY_STORAGE_KEY } from './accessibility.ts';
+import { ENGAGEMENT_STORAGE_KEY } from '../systems/engagement.ts';
 
 export type SaveSlotId = 1 | 2 | 3;
 
@@ -34,6 +35,10 @@ export function slotRunKey(slot: SaveSlotId): string {
   return slot === 1 ? RUN_STORAGE_KEY : `${SAVE_STORAGE_KEY}:slot${slot}:run`;
 }
 
+export function slotEngagementKey(slot: SaveSlotId): string {
+  return slot === 1 ? ENGAGEMENT_STORAGE_KEY : `${SAVE_STORAGE_KEY}:slot${slot}:engagement`;
+}
+
 /**
  * Every key that should be hydrated & mirrored to native desktop / mobile / Steam Auto-Cloud storage.
  */
@@ -45,7 +50,7 @@ export function getAllCommercialPersistentKeys(): string[] {
     ACCESSIBILITY_STORAGE_KEY,
   ];
   for (const slot of SAVE_SLOTS) {
-    keys.push(slotStorageKey(slot), slotBackupKey(slot), slotRunKey(slot));
+    keys.push(slotStorageKey(slot), slotBackupKey(slot), slotRunKey(slot), slotEngagementKey(slot));
   }
   return keys;
 }
@@ -176,7 +181,7 @@ export function listSaveSlots(storage: StorageLike | null): SaveSlotSummary[] {
 
 export function deleteSaveSlot(storage: StorageLike | null, slot: SaveSlotId): void {
   if (!storage || !isValidSlotId(slot)) return;
-  const keys = [slotStorageKey(slot), slotBackupKey(slot), slotRunKey(slot)];
+  const keys = [slotStorageKey(slot), slotBackupKey(slot), slotRunKey(slot), slotEngagementKey(slot)];
   for (const k of keys) {
     if (storage.removeItem) storage.removeItem(k);
     else storage.setItem(k, '');
@@ -192,6 +197,9 @@ export function copySaveSlot(storage: StorageLike | null, from: SaveSlotId, to: 
   const run = storage.getItem(slotRunKey(from));
   if (run) storage.setItem(slotRunKey(to), run);
   else if (storage.removeItem) storage.removeItem(slotRunKey(to));
+  const eng = storage.getItem(slotEngagementKey(from));
+  if (eng) storage.setItem(slotEngagementKey(to), eng);
+  else if (storage.removeItem) storage.removeItem(slotEngagementKey(to));
   return true;
 }
 
@@ -229,6 +237,7 @@ export class SlotAwareStorage implements StorageLike {
     if (key === SAVE_STORAGE_KEY) return slotStorageKey(this.activeSlot);
     if (key === SAVE_BACKUP_KEY) return slotBackupKey(this.activeSlot);
     if (key === RUN_STORAGE_KEY) return slotRunKey(this.activeSlot);
+    if (key === ENGAGEMENT_STORAGE_KEY) return slotEngagementKey(this.activeSlot);
     return key;
   }
 

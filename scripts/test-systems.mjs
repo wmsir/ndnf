@@ -59,6 +59,16 @@ import {
   upgradeTalent,
 } from '../src/systems/meta-save.ts';
 import {
+  BOUNTY_POOL,
+  applyRunToEngagement,
+  buildNextGoalNudge,
+  buildRunHighlights,
+  claimBountySlot,
+  createDefaultEngagementState,
+  getClassMasteryInfo,
+  getComboFeverBonus,
+} from '../src/systems/engagement.ts';
+import {
   ACHIEVEMENTS,
   claimAchievementReward,
   claimAllAchievements,
@@ -536,8 +546,60 @@ function runTests() {
   assert.equal(navCleared.phase, 'cleared');
   assert.equal(navCleared.showExitPortal, true);
 
+  // 9. Engagement Loops: Combo Fever, Class Mastery Lv.1-10 & Rolling 3-Slot Bounties
+  assert.equal(getComboFeverBonus('B').tier, 0);
+  assert.equal(getComboFeverBonus('S').tier, 2);
+  assert.equal(getComboFeverBonus('SSS').tier, 4);
+  assert.equal(getComboFeverBonus('SSS').atkSpeedPct, 0.16);
+  assert.equal(getComboFeverBonus('SSS').rewardMult, 1.25);
+
+  const lv1 = getClassMasteryInfo('berserker', 0);
+  assert.equal(lv1.level, 1);
+  assert.equal(lv1.flatAtk, 0);
+  assert.equal(lv1.flatHp, 0);
+  const lv3 = getClassMasteryInfo('berserker', 300);
+  assert.equal(lv3.level, 3);
+  assert.equal(lv3.flatAtk, 4);
+  assert.equal(lv3.flatHp, 28);
+
+  let eng = createDefaultEngagementState();
+  assert.equal(eng.activeBounties.length, 3);
+  assert.ok(BOUNTY_POOL.length >= 12);
+  const runEngInput = {
+    classId: 'berserker',
+    cleared: true,
+    kills: 40,
+    elitesKilled: 5,
+    bossesKilled: 1,
+    maxCombo: 42,
+    duosTriggered: 1,
+    perfectDodges: 5,
+    executes: 3,
+    staggerBreaks: 4,
+    multiKills: 3,
+    chestsOpened: 2,
+    sRankRooms: 3,
+    highestRank: 'SSS',
+  };
+  const settled = applyRunToEngagement(eng, runEngInput);
+  eng = settled.state;
+  assert.ok(settled.settlement.xpGained >= 200);
+  assert.ok(settled.settlement.levelsGained >= 1);
+  assert.ok(settled.settlement.bonusCrystals >= 25);
+  assert.ok(settled.settlement.newlyCompletedBounties.length >= 1);
+
+  const doneSlotId = settled.settlement.newlyCompletedBounties[0].id;
+  const claimed = claimBountySlot(eng, doneSlotId);
+  assert.ok(claimed.claimed);
+  assert.ok(claimed.replacement && claimed.replacement.id !== doneSlotId);
+  assert.equal(claimed.state.activeBounties.length, 3);
+  assert.equal(claimed.state.bountiesCompleted, 1);
+  assert.equal(new Set(claimed.state.activeBounties.map((b) => b.id)).size, 3);
+  assert.equal(buildRunHighlights(runEngInput).length, 4);
+  assert.ok(buildNextGoalNudge(claimed.state, 'berserker', '猩红断刃').length > 8);
+
   console.log(
-    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, 3-act map, +12 pity forge, ${ACHIEVEMENTS.length} achievements, and stage director verified.`,
+    `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${EQUIPMENT_TEMPLATES.length} equipment templates, ${TALENT_NODES.length} talents, 3-act map, +12 pity forge, ${ACHIEVEMENTS.length} achievements, engagement loops, and stage director verified.`,
   );
 }
 

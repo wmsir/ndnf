@@ -411,6 +411,39 @@ export class AudioEngine {
         this.noiseBurst(now + 0.02, 0.14, 2400, 0.16 * v);
         break;
       }
+      case 'execute_finish': {
+        this.duck(0.45, 0.38);
+        this.sweepTone(now, 'sine', 150, 32, 0.32, 0.34 * v);
+        this.sweepTone(now, 'sawtooth', 1680, 260, 0.22, 0.22 * v);
+        this.sweepTone(now + 0.04, 'triangle', 587.33, 1174.66, 0.24, 0.22 * v);
+        this.sweepTone(now + 0.09, 'sine', 880, 1760, 0.26, 0.18 * v);
+        this.noiseBurst(now, 0.16, 4200, 0.22 * v);
+        break;
+      }
+      case 'combo_fever': {
+        this.sweepTone(now, 'triangle', 523.25, 783.99, 0.16, 0.16 * v);
+        this.sweepTone(now + 0.07, 'sine', 783.99, 1046.5, 0.22, 0.18 * v);
+        break;
+      }
+      case 'multikill_3': {
+        this.sweepTone(now, 'triangle', 587.33, 880, 0.14, 0.18 * v);
+        this.sweepTone(now + 0.06, 'sine', 880, 1174.66, 0.18, 0.16 * v);
+        break;
+      }
+      case 'multikill_5': {
+        this.duck(0.32, 0.55);
+        this.sweepTone(now, 'triangle', 523.25, 659.25, 0.12, 0.18 * v);
+        this.sweepTone(now + 0.06, 'triangle', 659.25, 783.99, 0.14, 0.18 * v);
+        this.sweepTone(now + 0.12, 'sine', 1046.5, 1567.98, 0.26, 0.22 * v);
+        break;
+      }
+      case 'chest_open':
+      case 'bounty_claim': {
+        this.sweepTone(now, 'triangle', 523.25, 587.33, 0.1, 0.16 * v);
+        this.sweepTone(now + 0.06, 'triangle', 659.25, 783.99, 0.12, 0.17 * v);
+        this.sweepTone(now + 0.13, 'sine', 1046.5, 1318.51, 0.24, 0.2 * v);
+        break;
+      }
       case 'coin_pickup':
       case 'potion': {
         this.sweepTone(now, 'sine', 960, 1440, 0.11, 0.12 * v);
@@ -420,6 +453,21 @@ export class AudioEngine {
         this.sweepTone(now, 'triangle', 380, 180, 0.1, 0.12 * v);
       }
     }
+  }
+
+  /** Ascending pentatonic coin/currency chime for satisfying rapid loot pickup chains. */
+  playCoinPickup(chainIndex = 0): void {
+    if (this.muted || this.sfxVolume <= 0.01) return;
+    if (typeof window === 'undefined') return;
+    if (!this.ctx) this.unlock();
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const v = this.sfxVolume;
+    const pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+    const base = pentatonic[Math.max(0, Math.min(pentatonic.length - 1, chainIndex))];
+    this.sweepTone(now, 'sine', base, base * 1.5, 0.11, 0.13 * v);
+    this.sweepTone(now + 0.025, 'triangle', base * 2, base * 2.02, 0.09, 0.06 * v);
   }
 
   private sweepTone(

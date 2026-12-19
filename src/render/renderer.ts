@@ -10,7 +10,8 @@ import {
   WORLD_ROOM_W,
 } from '../data/constants.ts';
 import type { CombatWorld } from '../engine/world.ts';
-import { getAnyMoveDef } from '../engine/combat.ts';
+import { getAnyMoveDef, isExecuteWindow } from '../engine/combat.ts';
+import { getComboFeverBonus } from '../systems/engagement.ts';
 import { getWeaponAuraTier } from '../systems/loot-forge.ts';
 import { assets } from './assets.ts';
 import { glow, renderQuality } from './quality.ts';
@@ -362,6 +363,8 @@ function renderActor(
   simTime: number,
   hitstopActive = false,
   reduceFlash = false,
+  feverTier = 0,
+  feverColor = '#ffd24c',
 ): void {
   if (actor.state === 'dead' && actor.hp <= 0) return;
 
@@ -896,6 +899,41 @@ function renderActor(
     ctx.restore();
   }
 
+  // Blazing Combo Fever aura around player at S / SS / SSS rank
+  if (actor.isPlayer && feverTier >= 2 && actor.hp > 0 && !renderQuality.low) {
+    if (!rimColor) rimColor = feverColor;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const pulse = 1 + Math.sin(simTime * (8 + feverTier * 2)) * 0.1;
+    const rad = (54 + feverTier * 11) * pulse;
+    const fGrad = ctx.createRadialGradient(sx, sy - 68, 8, sx, sy - 68, rad);
+    fGrad.addColorStop(0, reduceFlash ? 'rgba(255, 210, 76, 0.16)' : `${feverColor}44`);
+    fGrad.addColorStop(0.65, `${feverColor}22`);
+    fGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = fGrad;
+    ctx.beginPath();
+    ctx.arc(sx, sy - 68, rad, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = feverColor;
+    ctx.lineWidth = feverTier >= 4 ? 2.8 : 2.0;
+    ctx.globalAlpha = reduceFlash ? 0.35 : 0.72;
+    ctx.beginPath();
+    ctx.ellipse(sx, groundY - 3, (38 + feverTier * 5) * pulse, (12 + feverTier * 1.6) * pulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (feverTier >= 3) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.ellipse(sx, groundY - 3, (48 + feverTier * 5) * pulse, (16 + feverTier * 2) * pulse, 0, simTime * 4, simTime * 4 + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
   drawSpriteCentered(
     ctx,
     actor.spriteKey,
@@ -974,7 +1012,7 @@ function renderActor(
     ctx.restore();
   }
 
-  // Orbiting golden dizzy stars on stagger-broken enemies
+  // Orbiting golden dizzy stars on stagger-broken enemies + lethal Stagger Execute prompt!
   if (isStaggerBroken && actor.hp > 0) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -994,6 +1032,35 @@ function renderActor(
       ctx.fill();
     }
     ctx.restore();
+
+    if (isExecuteWindow(actor)) {
+      const pulse = 0.5 + 0.5 * Math.sin(simTime * 18);
+      const ey = sy - actor.height * 0.55;
+      const retR = (actor.isBoss ? 36 : 24) + pulse * 5;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = pulse > 0.5 ? '#ffd24c' : '#ff3658';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(sx, ey - retR);
+      ctx.lineTo(sx + retR, ey);
+      ctx.lineTo(sx, ey + retR);
+      ctx.lineTo(sx - retR, ey);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      const labelY = sy - actor.height - (actor.isBoss ? 36 : 44) - pulse * 5;
+      ctx.font = '900 14px Inter, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(8, 4, 12, 0.94)';
+      ctx.strokeText('☠ 处决!', sx, labelY);
+      ctx.fillStyle = pulse > 0.5 ? '#ffe47a' : '#ff5e78';
+      ctx.fillText('☠ 处决!', sx, labelY);
+      ctx.restore();
+    }
   }
 
   if (actor.isPlayer && playerLook.title && actor.hp > 0) {
@@ -1099,6 +1166,100 @@ function renderProp(
   const sy = prop.y;
   const isTall = prop.kind === 'abyss_pillar' || prop.kind === 'boss_pylon';
   drawGroundShadow(ctx, sx, sy, 0, isTall ? 46 : 30);
+
+  // Interactive prop: Sealed Mystery Treasure Chest (封印秘宝箱)
+  if (prop.kind === 'mystery_chest') {
+    const pulse = 0.5 + 0.5 * Math.sin(simTime * 6 + prop.id);
+    const chestH = 74;
+
+    // Rotating golden-violet rune circle on floor + warm treasure radiance
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = `rgba(255, 210, 76, ${(0.5 + 0.35 * pulse).toFixed(3)})`;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 44 + pulse * 4, 15 + pulse * 1.8, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(196, 125, 255, 0.72)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 54 + pulse * 3, 19 + pulse * 1.5, 0, simTime * 2.2, simTime * 2.2 + Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const aura = ctx.createRadialGradient(sx, sy - 34, 6, sx, sy - 34, 66 + pulse * 12);
+    aura.addColorStop(0, `rgba(255, 224, 112, ${(0.52 + 0.2 * pulse).toFixed(3)})`);
+    aura.addColorStop(0.55, 'rgba(180, 107, 255, 0.24)');
+    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(sx, sy - 34, 66 + pulse * 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Render authentic ornate fantasy treasure chest sprite (loot-equip) scaled up with golden rim
+    const chestAsset = assets.get('loot-equip');
+    if (chestAsset) {
+      const scale = chestH / Math.max(1, chestAsset.img.naturalHeight);
+      const drawW = chestAsset.img.naturalWidth * scale;
+      const drawH = chestH;
+      const breath = 1 + Math.sin(simTime * 4.5 + prop.id) * 0.03;
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.scale(breath, 1 / breath);
+      ctx.shadowColor = '#ffd24c';
+      ctx.shadowBlur = glow(16);
+      ctx.drawImage(chestAsset.img, -drawW * 0.5, -drawH * 0.94, drawW, drawH);
+      if (prop.flashTimer > 0) {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.65;
+        ctx.drawImage(chestAsset.img, -drawW * 0.5, -drawH * 0.94, drawW, drawH);
+      }
+      ctx.restore();
+    } else {
+      drawSpriteCentered(ctx, prop.spriteKey, sx, sy, 1, prop.width, chestH, '#ffd24c', {
+        flash: prop.flashTimer > 0,
+        simTime,
+      });
+    }
+
+    // Orbiting golden treasure sparkles
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let k = 0; k < 3; k++) {
+      const a = simTime * 3.4 + (k * Math.PI * 2) / 3;
+      const px = sx + Math.cos(a) * 34;
+      const py = sy - 38 + Math.sin(a * 2) * 14;
+      ctx.fillStyle = k === 0 ? '#ffffff' : '#ffe47a';
+      ctx.beginPath();
+      ctx.arc(px, py, 2.4 + pulse * 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Overhead beacon & HP bar
+    ctx.save();
+    const labelX = Math.max(66, Math.min(STAGE_W - 66, sx));
+    const bobLabelY = sy - chestH - 14 - Math.sin(simTime * 6) * 3;
+    ctx.font = '900 12px Inter, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = 'rgba(8, 5, 14, 0.92)';
+    ctx.strokeText('✨ 封印秘宝箱', labelX, bobLabelY);
+    ctx.fillStyle = '#ffe47a';
+    ctx.fillText('✨ 封印秘宝箱', labelX, bobLabelY);
+    if (prop.hp > 0 && prop.hp < prop.maxHp) {
+      const pct = Math.max(0, Math.min(1, prop.hp / Math.max(1, prop.maxHp)));
+      ctx.fillStyle = 'rgba(0,0,0,0.84)';
+      ctx.fillRect(sx - 26, sy - chestH - 8, 52, 5);
+      ctx.fillStyle = '#ffd24c';
+      ctx.fillRect(sx - 26, sy - chestH - 8, 52 * pct, 5);
+    }
+    ctx.restore();
+    return;
+  }
 
   // Interactive prop: Explosive Barrel (红焰危险桶)
   if (prop.kind === 'explosive_barrel') {
@@ -1703,12 +1864,22 @@ export function renderCombatWorld(
 
   list.sort((a, b) => a.y - b.y);
 
+  const fever = getComboFeverBonus(world.comboRank);
   for (let i = 0; i < list.length; i++) {
     const entry = list[i];
     if (entry.kind === 'prop') renderProp(ctx, entry.prop, camX, world.simTime, bossAnchor);
     else if (entry.kind === 'loot') renderLoot(ctx, entry.loot, camX, world.simTime);
     else if (entry.kind === 'actor')
-      renderActor(ctx, entry.actor, camX, world.simTime, world.hitstopTimer > 0, reduceFlash);
+      renderActor(
+        ctx,
+        entry.actor,
+        camX,
+        world.simTime,
+        world.hitstopTimer > 0,
+        reduceFlash,
+        fever.tier,
+        fever.color,
+      );
     else renderProjectile(ctx, entry.proj, camX, world.simTime);
   }
 
@@ -1762,8 +1933,8 @@ function renderCombatNavigationOverlay(
     ctx.fillStyle = '#ffe694';
     ctx.strokeStyle = 'rgba(0,0,0,0.88)';
     ctx.lineWidth = 3.5;
-    ctx.strokeText('NEXT ▶', px, py - 134);
-    ctx.fillText('NEXT ▶', px, py - 134);
+    ctx.strokeText('下一关 ▶', px, py - 134);
+    ctx.fillText('下一关 ▶', px, py - 134);
     ctx.restore();
   }
 

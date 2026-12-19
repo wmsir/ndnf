@@ -516,6 +516,14 @@ export interface ActiveRunState {
   /** Chosen Daedalus-style class weapon/skill evolution aspect for this run */
   aspectId?: string | null;
   aspectOffered?: boolean;
+  /** Engagement & highlight counters tracked across rooms */
+  perfectDodges?: number;
+  executes?: number;
+  staggerBreaks?: number;
+  multiKills?: number;
+  chestsOpened?: number;
+  sRankRooms?: number;
+  highestRank?: ComboRank;
 }
 
 // ----------------------------------------------------------------------------
@@ -819,7 +827,14 @@ export interface Actor {
 
 export interface DestructibleProp {
   id: number;
-  kind: 'crate' | 'barrel' | 'abyss_pillar' | 'explosive_barrel' | 'frost_crystal' | 'boss_pylon';
+  kind:
+    | 'crate'
+    | 'barrel'
+    | 'abyss_pillar'
+    | 'explosive_barrel'
+    | 'frost_crystal'
+    | 'boss_pylon'
+    | 'mystery_chest';
   name: string;
   x: number;
   y: number;
@@ -951,6 +966,7 @@ export interface VfxEvent {
     | 'cast_burst'
     | 'perfect_dodge'
     | 'stagger_break'
+    | 'stagger_execute'
     | 'barrel_blast';
   x: number;
   y: number;
@@ -1064,6 +1080,12 @@ export interface CombatRoomClearPayload {
   itemsLooted: EquipmentItem[];
   pillarCleared: boolean;
   nextFlowRating?: number;
+  perfectDodges?: number;
+  executes?: number;
+  staggerBreaks?: number;
+  multiKills?: number;
+  chestsOpened?: number;
+  highestRank?: ComboRank;
 }
 
 export interface CombatCallbacks {
@@ -1183,6 +1205,20 @@ export interface GameSnapshot {
   } | null;
   aspectId?: string | null;
   roomTheme?: 'explosive' | 'frost' | 'blitz' | 'trial';
+  fever?: {
+    tier: number;
+    label: string;
+    shortLabel: string;
+    color: string;
+    atkSpeedPct: number;
+    critRateBonus: number;
+    rewardMult: number;
+  };
+  multiKill?: {
+    count: number;
+    label: string;
+    timer: number;
+  } | null;
 }
 
 export interface CombatNavigationState {

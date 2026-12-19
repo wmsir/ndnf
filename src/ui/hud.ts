@@ -5,6 +5,7 @@ import type {
   GameSnapshot,
   RewardCard,
 } from '../types.ts';
+import type { RunHighlightItem } from '../systems/engagement.ts';
 import {
   COMBO_RANK_THRESHOLDS,
   LAYERS_PER_ACT,
@@ -206,9 +207,10 @@ export class CombatHudView {
                 <button class="iron-btn mobile-only-btn" id="hud-fullscreen-btn" style="padding:3px 8px;font-size:11px" type="button">⛶ 全屏</button>
                 <button class="iron-btn" id="hud-pause-btn" style="padding:3px 8px;font-size:11px" type="button" title="暂停 [Esc / P]">⏸ 暂停</button>
               </div>
-              <div class="combo-badge-box" id="hud-combo-box">
+              <div class="combo-badge-box" id="hud-combo-box" data-fever-tier="0">
                 <div class="combo-rank-letter" id="hud-rank-letter" style="color:#6b7280">F</div>
                 <div id="hud-combo-count" style="font-size:12px;font-weight:800;color:#ffe8b8">0 连击</div>
+                <div class="hud-fever-pill ui-hidden" id="hud-fever-pill"></div>
               </div>
             </div>
           </div>
@@ -216,13 +218,14 @@ export class CombatHudView {
           <div class="hud-center-stack" id="hud-center-stack">
             <div class="hud-objective-pill ui-hidden" id="hud-objective-pill"></div>
             <div class="hud-wave-banner ui-hidden" id="hud-wave-banner"></div>
+            <div class="hud-multikill-pill ui-hidden" id="hud-multikill-pill"></div>
             <div class="hud-coach-pill ui-hidden" id="hud-coach-pill"></div>
             <div class="hud-challenge-timer ui-hidden" id="hud-challenge"></div>
           </div>
         </div>
 
         <div class="hud-go-banner ui-hidden" id="hud-go-banner">
-          <div class="hud-go-title" id="hud-go-title">GO ❯❯</div>
+          <div class="hud-go-title" id="hud-go-title">推进 ❯❯</div>
           <div class="hud-go-sub" id="hud-go-sub">向右推进</div>
         </div>
         <div class="hud-tutorial ui-hidden" id="hud-tutorial">
@@ -480,14 +483,44 @@ export class CombatHudView {
       audioBtn.classList.toggle('is-synth', snap.audioMode === 'synth');
     }
 
-    // Combo & Rank
+    // Combo, Rank & Live Fever Indicator
+    const comboBox = this.root.querySelector<HTMLElement>('#hud-combo-box');
     const rankLetter = this.root.querySelector<HTMLElement>('#hud-rank-letter');
     const comboCount = this.root.querySelector<HTMLElement>('#hud-combo-count');
+    const feverPill = this.root.querySelector<HTMLElement>('#hud-fever-pill');
     if (rankLetter) {
       rankLetter.textContent = snap.comboRank;
       rankLetter.style.color = getRankColor(snap.comboRank);
     }
     if (comboCount) comboCount.textContent = `${snap.comboCount} 连击`;
+    const fever = snap.fever;
+    if (comboBox) {
+      comboBox.dataset.feverTier = String(fever?.tier ?? 0);
+    }
+    if (feverPill) {
+      if (fever && fever.tier >= 1) {
+        const txt = `🔥 ${fever.label} · ${fever.shortLabel}`;
+        if (feverPill.textContent !== txt) feverPill.textContent = txt;
+        feverPill.style.color = fever.color;
+        feverPill.style.borderColor = fever.color;
+        feverPill.classList.remove('ui-hidden');
+      } else {
+        feverPill.classList.add('ui-hidden');
+      }
+    }
+
+    // Multi-kill streak callout pill
+    const mkPill = this.root.querySelector<HTMLElement>('#hud-multikill-pill');
+    if (mkPill) {
+      if (!this.tutorialActive && snap.multiKill && snap.multiKill.timer > 0) {
+        if (mkPill.textContent !== snap.multiKill.label) {
+          mkPill.textContent = snap.multiKill.label;
+        }
+        mkPill.classList.remove('ui-hidden');
+      } else {
+        mkPill.classList.add('ui-hidden');
+      }
+    }
 
     // Boss or Pillar Multi-Bar
     const bossWrap = this.root.querySelector<HTMLElement>('#hud-boss-wrap');
@@ -665,7 +698,7 @@ export function mountExtractDecisionModal(
     <div class="modal-overlay" data-modal="extract-decision">
       <div class="gothic-panel" style="width:740px;max-width:100%;padding:26px;display:flex;flex-direction:column;gap:18px;">
         <div style="text-align:center">
-          <div style="font-size:12px;letter-spacing:0.25em;color:var(--gold)">${opts.endlessDepth > 0 ? 'ABYSS CLEARED' : 'BOSS DEFEATED'} · 深渊抉择时刻</div>
+          <div style="font-size:12px;letter-spacing:0.25em;color:var(--gold)">${opts.endlessDepth > 0 ? '无尽层已肃清' : '领主已陨落'} · 深渊抉择时刻</div>
           <div style="font-size:26px;font-weight:900;color:#ffe6ab;font-family:var(--font-display);margin-top:4px">
             ${isFinalAct ? '魔君陨落 · 撤离或撕裂无尽深渊' : `第 ${opts.act} 幕领主已败 · 选择你的命运`}
           </div>
@@ -703,14 +736,70 @@ export function mountExtractDecisionModal(
   container.querySelector('#btn-tear-descend')?.addEventListener('click', opts.onDescend);
 }
 
+export interface RunMasteryPreviewView {
+  className: string;
+  level: number;
+  title: string;
+  xpGained: number;
+  levelsGained: number;
+  pct: number;
+  isMax: boolean;
+  bonusCrystals: number;
+  bonusShards: number;
+}
+
+function renderRunEngagementBlock(
+  highlights?: RunHighlightItem[],
+  mastery?: RunMasteryPreviewView,
+  nextGoalText?: string,
+): string {
+  const hlHtml =
+    highlights && highlights.length > 0
+      ? `<div class="run-highlights-strip">
+          ${highlights
+            .map(
+              (h) => `
+                <div class="run-hl-chip">
+                  <span class="run-hl-lbl">${h.icon} ${esc(h.label)}</span>
+                  <strong class="run-hl-val" style="color:${h.accent ?? '#ffe4a6'}">${esc(h.value)}</strong>
+                </div>
+              `,
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  const masteryHtml = mastery
+    ? `<div class="run-mastery-card ${mastery.levelsGained > 0 ? 'is-levelup' : ''}">
+        <div class="run-mastery-head">
+          <span>🎖️ ${esc(mastery.className)} 精通 <strong>Lv.${mastery.level}</strong> · ${esc(mastery.title)}</span>
+          <span class="run-mastery-xp">+${mastery.xpGained} 精通经验${mastery.levelsGained > 0 ? ` · 🎉 晋升 +${mastery.levelsGained} 级 (+${mastery.bonusCrystals}💎 +${mastery.bonusShards}残片)` : ''}</span>
+        </div>
+        <div class="run-mastery-track">
+          <div class="run-mastery-fill" style="width:${mastery.pct}%"></div>
+        </div>
+      </div>`
+    : '';
+
+  const nudgeHtml = nextGoalText
+    ? `<div class="run-next-goal">${esc(nextGoalText)}</div>`
+    : '';
+
+  return `${hlHtml}${masteryHtml}${nudgeHtml}`;
+}
+
 export function mountVictoryCardsModal(
   container: HTMLElement,
   opts: {
     cards: RewardCard[];
     flipsRemaining: number;
     summaryText: string;
+    highlights?: RunHighlightItem[];
+    masterySummary?: RunMasteryPreviewView;
+    nextGoalText?: string;
     onFlipCard: (index: number) => void;
     onFinish: () => void;
+    onPlayAgain?: () => void;
   },
 ): void {
   const cardsHtml = opts.cards
@@ -742,7 +831,7 @@ export function mountVictoryCardsModal(
 
   container.innerHTML = `
     <div class="modal-overlay" data-modal="victory-cards">
-      <div class="gothic-panel" style="width:820px;max-width:100%;padding:24px;display:flex;flex-direction:column;gap:16px;">
+      <div class="gothic-panel" style="width:820px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:14px;">
         <div style="text-align:center">
           <div style="font-size:26px;font-weight:900;color:#ffd35c;font-family:var(--font-display)">凯旋通关 · 深渊四卡翻牌</div>
           <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">${esc(opts.summaryText)} · 还可翻开 <strong style="color:#ffe4a6">${opts.flipsRemaining}</strong> 张战利品卡</div>
@@ -750,8 +839,10 @@ export function mountVictoryCardsModal(
         <div class="clear-cards-row">
           ${cardsHtml}
         </div>
-        <div style="display:flex;justify-content:center;">
-          <button class="bronze-btn primary" id="victory-return-hub" type="button">
+        ${renderRunEngagementBlock(opts.highlights, opts.masterySummary, opts.nextGoalText)}
+        <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
+          ${opts.onPlayAgain ? `<button class="bronze-btn primary" id="victory-play-again" type="button">⚡ 立刻再来一局</button>` : ''}
+          <button class="bronze-btn ${opts.onPlayAgain ? '' : 'primary'}" id="victory-return-hub" type="button">
             ${opts.flipsRemaining > 0 ? '跳过翻牌并返回营地' : '满载归来 · 返回破晓营地'}
           </button>
         </div>
@@ -766,6 +857,9 @@ export function mountVictoryCardsModal(
     });
   });
   container.querySelector('#victory-return-hub')?.addEventListener('click', opts.onFinish);
+  if (opts.onPlayAgain) {
+    container.querySelector('#victory-play-again')?.addEventListener('click', opts.onPlayAgain);
+  }
 }
 
 export function mountGameOverModal(
@@ -776,26 +870,32 @@ export function mountGameOverModal(
     goldRetained: number;
     crystalsRetained: number;
     itemsLostCount: number;
+    highlights?: RunHighlightItem[];
+    masterySummary?: RunMasteryPreviewView;
+    nextGoalText?: string;
     onRevive: () => void;
     onReturnHub: () => void;
+    onPlayAgain?: () => void;
     /** Once-per-run free revive at half HP (rewarded ad, or free for supporters). */
     secondWind?: { label: string; onClick: () => void } | null;
   },
 ): void {
   container.innerHTML = `
     <div class="modal-overlay" data-modal="gameover">
-      <div class="gothic-panel" style="width:560px;max-width:100%;padding:26px;display:flex;flex-direction:column;gap:16px;text-align:center;">
-        <div style="font-size:38px">💀</div>
-        <div style="font-size:26px;font-weight:900;color:#ff5268;font-family:var(--font-display)">冒险者倒下了</div>
+      <div class="gothic-panel" style="width:620px;max-width:100%;padding:24px;display:flex;flex-direction:column;gap:14px;text-align:center;">
+        <div style="font-size:34px">💀</div>
+        <div style="font-size:25px;font-weight:900;color:#ff5268;font-family:var(--font-display)">冒险者倒下了</div>
         <div style="font-size:13px;color:var(--text-secondary)">${esc(opts.reason)}</div>
         <div style="font-size:12px;color:#d8cfe6;background:rgba(25,18,32,0.8);padding:10px;border-radius:6px;border:1px solid #453554">
-          若放弃复活：将保留部分探索结晶（+${opts.crystalsRetained} ${ICON_CRYSTAL} / +${opts.goldRetained} ${ICON_GOLD}），本局未撤离装备（${opts.itemsLostCount} 件）将遗落深渊。
+          若放弃复活：将保留部分探索结晶（+${opts.crystalsRetained} ${ICON_CRYSTAL} / +${opts.goldRetained} ${ICON_GOLD}）与全部职业精通经验，本局未撤离装备（${opts.itemsLostCount} 件）将遗落深渊。
         </div>
-        <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
+        ${renderRunEngagementBlock(opts.highlights, opts.masterySummary, opts.nextGoalText)}
+        <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
           <button class="bronze-btn primary" id="btn-revive-coin" ${opts.reviveCoins <= 0 ? 'disabled' : ''} type="button">
             ${ICON_REVIVE} 使用复活币原地满血复苏 (剩余 ${opts.reviveCoins})
           </button>
           ${opts.secondWind ? `<button class="bronze-btn" id="btn-second-wind" type="button">${esc(opts.secondWind.label)}</button>` : ''}
+          ${opts.onPlayAgain ? `<button class="bronze-btn violet" id="btn-gameover-again" type="button">⚡ 立刻再来一局</button>` : ''}
           <button class="iron-btn" id="btn-gameover-hub" type="button">结算并返回营地</button>
         </div>
       </div>
@@ -804,6 +904,9 @@ export function mountGameOverModal(
 
   container.querySelector('#btn-revive-coin')?.addEventListener('click', opts.onRevive);
   container.querySelector('#btn-gameover-hub')?.addEventListener('click', opts.onReturnHub);
+  if (opts.onPlayAgain) {
+    container.querySelector('#btn-gameover-again')?.addEventListener('click', opts.onPlayAgain);
+  }
   const sw = opts.secondWind;
   if (sw) {
     container.querySelector<HTMLButtonElement>('#btn-second-wind')?.addEventListener('click', (e) => {

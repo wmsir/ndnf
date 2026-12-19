@@ -24,6 +24,8 @@ export interface CombatContext {
   mods: BoonCombatMods;
   aspectId?: string | null;
   assistMode?: boolean;
+  /** Additional live crit rate granted by active Combo Fever rank (A/S/SS/SSS). */
+  feverCritBonus?: number;
   voidRifts: VoidRiftZone[];
   projectiles: ProjectileEntity[];
   rng: () => number;
@@ -57,6 +59,7 @@ export interface CombatContext {
   addCombo: (hits: number, styleGain: number) => void;
   onActorKilled: (victim: Actor, killer: Actor) => void;
   onStaggerBreak?: (victim: Actor) => void;
+  onStaggerExecute?: (victim: Actor) => void;
   onChannelInterrupt?: (victim: Actor) => void;
 }
 
@@ -72,6 +75,18 @@ const lifestealBudgets = new WeakMap<Actor, { timer: number; healed: number }>()
 const eleMpFlowIcds = new WeakMap<Actor, number>();
 
 export const GLOBAL_LIFESTEAL_CAP = 0.045;
+
+/**
+ * Returns true when an elite or boss is currently Stagger-Broken and within
+ * lethal Stagger Execute threshold (<=24% HP for elites, <=12% HP for bosses).
+ */
+export function isExecuteWindow(target: Actor): boolean {
+  if (target.isPlayer || target.state === 'dead' || target.hp <= 0) return false;
+  if ((target.staggerBreakTimer ?? 0) <= 0) return false;
+  if (!target.isElite && !target.isBoss && (target.toughnessMax ?? 0) <= 0) return false;
+  const threshold = target.isBoss ? 0.12 : 0.24;
+  return target.hp / Math.max(1, target.maxHp) <= threshold;
+}
 
 /**
  * Reduces an elite/boss actor's toughness bar. When depleted, triggers a 3.2s
@@ -318,7 +333,7 @@ export function resolveAttackHit(
   const usedPerfectDodgeBuff =
     isPlayerAttack && (attacker.perfectDodgeBuffTimer ?? 0) > 0;
   const effectiveCritRate = isPlayerAttack
-    ? clamp(attacker.critRate + mods.critRateBonus, 0, 0.95)
+    ? clamp(attacker.critRate + mods.critRateBonus + (ctx.feverCritBonus ?? 0), 0, 0.95)
     : clamp(attacker.critRate, 0, 0.5);
   const isCrit = usedPerfectDodgeBuff || ctx.rng() < effectiveCritRate;
   const effectiveCritDmg = isPlayerAttack
@@ -379,6 +394,53 @@ export function resolveAttackHit(
   const hpDmg = absorbWithManaBarrier(defender, absorbWithShield(defender, finalDmg));
   defender.hp = Math.max(0, defender.hp - hpDmg);
   defender.flashTimer = 0.11;
+
+  // Stagger Execute (破防处决): hitting a low-HP stagger-broken elite/boss finishes them dramatically!
+  let executed = false;
+  if (isPlayerAttack && !defender.isPlayer && defender.hp > 0 && isExecuteWindow(defender)) {
+    executed = true;
+    defender.hp = 0;
+    ctx.emitVfx({
+      kind: 'stagger_execute',
+      x: defender.x,
+      y: defender.y,
+      z: defender.z + defender.height * 0.5,
+      radius: defender.isBoss ? 210 : 155,
+      facing: attacker.facing,
+      color: '#ffd24c',
+      duration: 0.56,
+    });
+    ctx.emitParticles(
+      defender.x,
+      defender.y,
+      defender.z + defender.height * 0.5,
+      '#ffd24c',
+      28,
+      360,
+      true,
+    );
+    ctx.emitParticles(
+      defender.x,
+      defender.y,
+      defender.z + defender.height * 0.45,
+      '#ff3658',
+      18,
+      280,
+      true,
+    );
+    ctx.playSfx('execute_finish');
+    ctx.addShake(0.32);
+    ctx.addCombo(3, 18);
+    ctx.emitText(
+      defender.x,
+      defender.y,
+      defender.z + defender.height + 38,
+      '☠ 破防处决!',
+      '#ffd24c',
+      true,
+    );
+    ctx.onStaggerExecute?.(defender);
+  }
   if (defender.isPlayer && attacker.eliteAffixes?.includes('vampiric') && attacker.hp > 0) {
     attacker.hp = Math.min(attacker.maxHp, attacker.hp + Math.round(finalDmg * VAMPIRIC_HEAL_PCT));
   }
@@ -550,7 +612,7 @@ export function resolveAttackHit(
     true,
   );
 
-  if (isPlayerAttack) {
+  if (isPlayerAttack && !executed) {
     if (frontalBlocked) {
       ctx.playSfx('shield_block');
     } else if (isCrit) {

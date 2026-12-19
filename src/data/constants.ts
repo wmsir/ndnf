@@ -11,7 +11,7 @@ import type {
 declare const __APP_VERSION__: string | undefined;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '1.2.2';
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '1.3.0';
 
 // ----------------------------------------------------------------------------
 // 2.5D Belt-Scroller Stage & Physics Constants
@@ -103,9 +103,9 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
     id: 'king',
     name: '深渊',
     badge: '绝境',
-    hpMult: 2.22,
-    atkMult: 2.15,
-    aggroMult: 1.58,
+    hpMult: 2.55,
+    atkMult: 2.52,
+    aggroMult: 1.66,
     epicChance: 0.75,
     goldMult: 2.0,
     crystalMult: 2.2,

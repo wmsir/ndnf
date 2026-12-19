@@ -165,6 +165,18 @@ import {
 import { getBrowserStorage, setStorageBackend } from './systems/meta-save.ts';
 import { createGameServices } from './services/steam-services.ts';
 import type { GameServices, ScoreEntry } from './services/types.ts';
+import {
+  applyRunToEngagement,
+  buildNextGoalNudge,
+  buildRunHighlights,
+  claimBountySlot,
+  getClassMasteryInfo,
+  loadEngagementState,
+  pickHigherComboRank,
+  saveEngagementState,
+  type EngagementState,
+  type RunEngagementInput,
+} from './systems/engagement.ts';
 
 
 type BoonOrigin = 'combat' | 'altar' | 'endless' | 'challenge' | 'start' | 'event';
@@ -216,6 +228,7 @@ class AbyssApp {
 
   private audio = new AudioEngine();
   private save: SaveData = loadSave();
+  private engagement: EngagementState = loadEngagementState();
   private scene: SceneId = 'title';
   private hubTab: HubTabId = 'expedition';
   private isDailySelected = false;
@@ -935,6 +948,7 @@ class AbyssApp {
             ? (slot: SaveSlotId) => {
                 this.slotStorage.switchSlot(slot);
                 this.save = loadSave();
+                this.engagement = loadEngagementState();
                 this.run = null;
                 this.runEquippedOverrides = {};
                 this.applyQualitySetting(this.save.settings.quality);
@@ -951,6 +965,7 @@ class AbyssApp {
                 deleteSaveSlot(underlying, slot);
                 if (this.slotStorage.getSlot() === slot) {
                   this.save = loadSave();
+                  this.engagement = loadEngagementState();
                   this.persist();
                 }
                 this.showToast(`已清空存档位 ${slot}`, 'info');
@@ -1438,6 +1453,7 @@ class AbyssApp {
         store: this.buildStoreView(),
         isDesktop: this.isDesktopBuyoutMode(),
         weeklyEntries: this.weeklyBoardCache,
+        engagement: this.engagement,
       },
       {
         onSelectTab: (tab) => {
@@ -1551,6 +1567,26 @@ class AbyssApp {
             this.showToast(`一键领取 +${res.totalCrystalsGained} 💎`, 'epic');
             this.renderHub();
           }
+        },
+        onClaimBounty: (bountyId) => {
+          const res = claimBountySlot(this.engagement, bountyId);
+          if (!res.claimed) return;
+          this.engagement = res.state;
+          saveEngagementState(this.engagement);
+          this.save = {
+            ...this.save,
+            gold: this.save.gold + res.claimed.rewardGold,
+            abyssCrystals: this.save.abyssCrystals + res.claimed.rewardCrystals,
+            abyssShards: this.save.abyssShards + res.claimed.rewardShards,
+          };
+          this.persist();
+          this.audio.playSfx('bounty_claim');
+          const nextMsg = res.replacement ? ` · 已刷新新悬赏「${res.replacement.title}」` : '';
+          this.showToast(
+            `🎯 悬赏「${res.claimed.title}」领奖：+${res.claimed.rewardGold} 金币 · +${res.claimed.rewardCrystals} 💎 · +${res.claimed.rewardShards} 残片${nextMsg}`,
+            'epic',
+          );
+          this.renderHub();
         },
         onToggleAudio: this.toggleAudioMode,
         onBackToTitle: () => this.enterTitle(),
@@ -1707,6 +1743,13 @@ class AbyssApp {
       flowRating: 0,
       aspectId: null,
       aspectOffered: false,
+      perfectDodges: 0,
+      executes: 0,
+      staggerBreaks: 0,
+      multiKills: 0,
+      chestsOpened: 0,
+      sRankRooms: 0,
+      highestRank: 'F',
     };
 
     if (cov.heat > 0) {
@@ -1857,13 +1900,15 @@ class AbyssApp {
     const equipped = this.activeEquipped();
     const eq = computeEquipmentBonuses(equipped);
     const tal = computeTalentBonuses(this.save.talents);
+    const activeClass = this.run?.classId ?? this.save.selectedClass;
+    const mastery = getClassMasteryInfo(activeClass, this.engagement.masteryXp[activeClass] ?? 0);
     // Equipment crit rate / crit damage already reach combat through aggregateBoonMods
     // (critRateBonus / critDmgBonus); adding them here as well counted them twice.
     return {
-      flatAtk: eq.flatAtk + tal.atk,
-      flatHp: eq.flatHp + tal.hp,
+      flatAtk: eq.flatAtk + tal.atk + mastery.flatAtk,
+      flatHp: eq.flatHp + tal.hp + mastery.flatHp,
       flatMp: eq.flatMp + tal.mp,
-      critRate: tal.critRate,
+      critRate: tal.critRate + mastery.critRate,
       critDmg: 0,
       weaponEnhanceLevel: eq.weaponEnhanceLevel,
       potionMax: this.run?.potionMax ?? 3 + tal.potionMaxBonus,
@@ -2348,6 +2393,16 @@ class AbyssApp {
       this.run.kills += payload.kills;
       this.run.elitesKilled += payload.elitesKilled;
       this.run.maxCombo = Math.max(this.run.maxCombo, payload.maxCombo);
+      this.run.perfectDodges = (this.run.perfectDodges ?? 0) + (payload.perfectDodges ?? 0);
+      this.run.executes = (this.run.executes ?? 0) + (payload.executes ?? 0);
+      this.run.staggerBreaks = (this.run.staggerBreaks ?? 0) + (payload.staggerBreaks ?? 0);
+      this.run.multiKills = (this.run.multiKills ?? 0) + (payload.multiKills ?? 0);
+      this.run.chestsOpened = (this.run.chestsOpened ?? 0) + (payload.chestsOpened ?? 0);
+      const roomPeak = payload.highestRank ?? payload.rank;
+      this.run.highestRank = pickHigherComboRank(this.run.highestRank ?? 'F', roomPeak);
+      if (roomPeak === 'S' || roomPeak === 'SS' || roomPeak === 'SSS') {
+        this.run.sRankRooms = (this.run.sRankRooms ?? 0) + 1;
+      }
       if (payload.pillarCleared) this.run.pillarsCleared += 1;
       this.run.treasureGoblinsKilled += this.world.enemies.filter(
         (e) => e.isTreasure && e.hp <= 0,
@@ -2803,12 +2858,51 @@ class AbyssApp {
     this.renderVictoryCards();
   }
 
+  private buildRunEngagementInput(cleared: boolean): RunEngagementInput {
+    const run = this.run!;
+    const includeLiveWorld = !cleared && Boolean(this.world && !this.world.roomCleared);
+    const live = includeLiveWorld ? this.world : null;
+    const peakRank = pickHigherComboRank(run.highestRank ?? 'F', live?.highestRank ?? 'F');
+    return {
+      classId: run.classId,
+      cleared: cleared && !run.challenge,
+      kills: run.kills + (live?.kills ?? 0),
+      elitesKilled: run.elitesKilled + (live?.elitesKilled ?? 0),
+      bossesKilled: run.bossesKilled,
+      maxCombo: Math.max(run.maxCombo, live?.maxCombo ?? 0),
+      duosTriggered: run.duosTriggered,
+      perfectDodges: (run.perfectDodges ?? 0) + (live?.perfectDodges ?? 0),
+      executes: (run.executes ?? 0) + (live?.executes ?? 0),
+      staggerBreaks: (run.staggerBreaks ?? 0) + (live?.staggerBreaks ?? 0),
+      multiKills: (run.multiKills ?? 0) + (live?.multiKills ?? 0),
+      chestsOpened: (run.chestsOpened ?? 0) + (live?.chestsOpened ?? 0),
+      sRankRooms: run.sRankRooms ?? 0,
+      highestRank: peakRank,
+    };
+  }
+
   private renderVictoryCards(): void {
     if (!this.run) return;
+    const engInput = this.buildRunEngagementInput(true);
+    const preview = applyRunToEngagement(this.engagement, engInput);
+    const clsName = getClassDef(this.run.classId).name;
     mountVictoryCardsModal(this.modalLayer, {
       cards: this.victoryCards,
       flipsRemaining: this.victoryFlipsLeft,
       summaryText: `累计金币 +${this.run.gold} · 深渊结晶 +${this.run.crystalsEarned} · 装备 ${this.run.itemsLooted.length} 件`,
+      highlights: buildRunHighlights(engInput),
+      masterySummary: {
+        className: clsName,
+        level: preview.settlement.after.level,
+        title: preview.settlement.after.title,
+        xpGained: preview.settlement.xpGained,
+        levelsGained: preview.settlement.levelsGained,
+        pct: preview.settlement.after.pct,
+        isMax: preview.settlement.after.isMax,
+        bonusCrystals: preview.settlement.bonusCrystals,
+        bonusShards: preview.settlement.bonusShards,
+      },
+      nextGoalText: buildNextGoalNudge(preview.state, this.run.classId, clsName),
       onFlipCard: (index) => {
         if (!this.run || this.victoryFlipsLeft <= 0) return;
         const card = this.victoryCards[index];
@@ -2832,6 +2926,10 @@ class AbyssApp {
         this.commitRunToSave(true);
         this.enterHub();
       },
+      onPlayAgain: () => {
+        this.commitRunToSave(true);
+        this.startNewRun();
+      },
     });
   }
 
@@ -2853,12 +2951,29 @@ class AbyssApp {
           }
         : null;
 
+    const engInput = this.buildRunEngagementInput(false);
+    const preview = applyRunToEngagement(this.engagement, engInput);
+    const clsName = getClassDef(this.run.classId).name;
+
     mountGameOverModal(this.modalLayer, {
       reason: this.gameOverReason,
       reviveCoins: this.run.reviveCoins,
       goldRetained,
       crystalsRetained,
       itemsLostCount: this.run.itemsLooted.length,
+      highlights: buildRunHighlights(engInput),
+      masterySummary: {
+        className: clsName,
+        level: preview.settlement.after.level,
+        title: preview.settlement.after.title,
+        xpGained: preview.settlement.xpGained,
+        levelsGained: preview.settlement.levelsGained,
+        pct: preview.settlement.after.pct,
+        isMax: preview.settlement.after.isMax,
+        bonusCrystals: preview.settlement.bonusCrystals,
+        bonusShards: preview.settlement.bonusShards,
+      },
+      nextGoalText: buildNextGoalNudge(preview.state, this.run.classId, clsName),
       secondWind,
       onRevive: () => {
         if (!this.run || !this.world || this.run.reviveCoins <= 0) return;
@@ -2878,6 +2993,17 @@ class AbyssApp {
         this.commitRunToSave(false);
         this.enterHub();
       },
+      onPlayAgain: !this.run.challenge
+        ? () => {
+            if (this.run) {
+              this.run.gold = goldRetained;
+              this.run.crystalsEarned = crystalsRetained;
+              this.run.itemsLooted = [];
+            }
+            this.commitRunToSave(false);
+            this.startNewRun();
+          }
+        : undefined,
     });
   }
 
@@ -2978,6 +3104,25 @@ class AbyssApp {
         `每周挑战用时 ${formatSeconds(run.weeklySeconds)}，本机周榜第 ${w.rank || '-'} 名${w.newBest ? '（新纪录）' : ''}${w.crystals ? ` · 本周首通 +${w.crystals} 💎` : ''}`,
         'epic',
       ]);
+    }
+
+    // Settle Class Mastery XP & Rolling Bounties (every run contributes — zero wasted runs!)
+    const engRes = applyRunToEngagement(this.engagement, this.buildRunEngagementInput(cleared));
+    this.engagement = engRes.state;
+    saveEngagementState(this.engagement);
+    if (engRes.settlement.levelsGained > 0) {
+      next = {
+        ...next,
+        abyssCrystals: next.abyssCrystals + engRes.settlement.bonusCrystals,
+        abyssShards: next.abyssShards + engRes.settlement.bonusShards,
+      };
+      notes.push([
+        `🎖️ ${getClassDef(run.classId).name} 精通晋升至 Lv.${engRes.settlement.after.level}【${engRes.settlement.after.title}】！赠 +${engRes.settlement.bonusCrystals} 💎 +${engRes.settlement.bonusShards} 残片`,
+        'epic',
+      ]);
+    }
+    for (const doneBounty of engRes.settlement.newlyCompletedBounties) {
+      notes.push([`🎯 破晓悬赏「${doneBounty.title}」已达成！回营地可领 +${doneBounty.rewardCrystals} 💎`, 'epic']);
     }
 
     this.save = this.evaluateAndSyncAchievements(next);

@@ -9,7 +9,7 @@ import {
 import { CLASSES, MOVES } from '../src/data/classes.ts';
 import { ENEMIES } from '../src/data/enemies.ts';
 import { CombatWorld } from '../src/engine/world.ts';
-import { applyChillStack, triggerChainLightning } from '../src/engine/combat.ts';
+import { applyChillStack, isExecuteWindow, triggerChainLightning } from '../src/engine/combat.ts';
 
 function neutralInput(overrides = {}) {
   return {
@@ -442,7 +442,7 @@ function testMultiWaveAndBossPhases() {
 
   assert.equal(world.waveIndex, 1, 'Combat starts at wave 1');
   assert.equal(world.totalWaves, 3, 'Combat has 3 total waves');
-  assert.ok(world.waveBannerText.includes('WAVE 1 / 3'), 'Wave 1 banner announced');
+  assert.ok(world.waveBannerText.includes('1 / 3'), 'Wave 1 banner announced');
 
   // Wipe Wave 1
   world.player.mp = 100;
@@ -455,7 +455,7 @@ function testMultiWaveAndBossPhases() {
   assert.equal(world.waveIndex, 2, 'Combat advances to wave 2');
   assert.equal(world.roomCleared, false, 'Room not cleared after wave 1');
   assert.ok(world.enemies.filter((e) => e.hp > 0).length >= 5, 'Wave 2 enemies spawned');
-  assert.ok(world.waveBannerText.includes('WAVE 2 / 3'), 'Wave 2 banner announced');
+  assert.ok(world.waveBannerText.includes('2 / 3'), 'Wave 2 banner announced');
   assert.ok(world.vfxEvents.some((v) => v.kind === 'wave_portal'), 'wave_portal VFX emitted for wave 2');
   assert.ok(world.player.mp > 100, 'Player MP restored during wave breather');
 
@@ -467,7 +467,7 @@ function testMultiWaveAndBossPhases() {
   for (let i = 0; i < 60; i++) world.step(FIXED_DT, neutralInput());
   assert.equal(world.waveIndex, 3, 'Combat advances to wave 3');
   assert.equal(world.roomCleared, false, 'Room not cleared after wave 2');
-  assert.ok(world.waveBannerText.includes('WAVE 3 / 3'), 'Wave 3 banner announced');
+  assert.ok(world.waveBannerText.includes('3 / 3'), 'Wave 3 banner announced');
   assert.ok(world.enemies.some((e) => e.hp > 0 && e.isElite), 'Wave 3 spawns Elite/Boss-escort');
 
   // Wipe Wave 3 -> room clears
@@ -698,6 +698,78 @@ function testCombatPolishAndNavigation() {
   assert.ok(w4.afterimages.some((g) => Math.abs(g.skewX ?? 0) > 0.05), 'Afterimage records dynamic pose shear');
 }
 
+function testAddictiveCombatLoops() {
+  // 1. Stagger Execute triggers on low-HP stagger-broken elite, refunds 30% skill CD & grants awakening + loot
+  const w = new CombatWorld({
+    classId: 'berserker',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 1,
+    seed: 901,
+    callbacks: {
+      onRoomCleared: () => {},
+      onBossCleared: () => {},
+      onGameOver: () => {},
+      onToast: () => {},
+    },
+  });
+  const elite = w.spawnEnemy('elite_lugaru', w.player.x + 70, w.player.y);
+  elite.hp = Math.max(10, Math.round(elite.maxHp * 0.2));
+  elite.staggerBreakTimer = 2.5;
+  assert.equal(isExecuteWindow(elite), true, 'Low-HP stagger-broken elite enters Stagger Execute window');
+
+  w.player.skillCooldowns.bsk_skill1 = 10;
+  w.player.awakeningCharge = 20;
+  w.player.facing = 1;
+  w.step(FIXED_DT, neutralInput({ attack: true }));
+  for (let i = 0; i < 16; i++) w.step(FIXED_DT, neutralInput());
+
+  assert.equal(elite.hp, 0, 'Stagger Execute instantly finishes elite');
+  assert.ok(w.executes >= 1, 'World executes counter incremented');
+  assert.ok(
+    (w.player.skillCooldowns.bsk_skill1 ?? 0) < 7.5,
+    'Stagger Execute refunded ~30% active skill cooldown',
+  );
+  assert.ok(w.player.awakeningCharge >= 40, 'Stagger Execute granted +20 awakening charge');
+
+  // 2. Mystery Chest prop spawns & bursts into coins + crystals when broken
+  const chest = w.spawnProp('mystery_chest', w.player.x + 65, w.player.y);
+  chest.hp = 10;
+  const lootsBefore = w.loots.length;
+  const goldBefore = w.goldEarned;
+  const crystalsBefore = w.crystalsEarned;
+  w.player.moveId = null;
+  w.player.state = 'idle';
+  w.step(FIXED_DT, neutralInput({ attack: true }));
+  for (let i = 0; i < 14; i++) w.step(FIXED_DT, neutralInput());
+  assert.equal(chest.hp, 0, 'Mystery chest broken by player attack');
+  assert.equal(w.chestsOpened, 1, 'chestsOpened counter incremented');
+  assert.ok(
+    w.loots.length > lootsBefore + 2 || w.goldEarned > goldBefore || w.crystalsEarned > crystalsBefore,
+    'Mystery chest erupted with coins and crystals',
+  );
+
+  // 3. Loot Magnet non-drift invariant: far-away drops NEVER move while enemies remain, close drops pull in
+  const farDrop = w.spawnLoot('gold', w.player.x + 600, w.player.y, 15);
+  farDrop.z = 0;
+  farDrop.vz = 0;
+  farDrop.vx = 0;
+  farDrop.age = 0.5;
+  const farStartX = farDrop.x;
+  const nearDrop = w.spawnLoot('gold', w.player.x + 160, w.player.y, 15);
+  nearDrop.z = 0;
+  nearDrop.vz = 0;
+  nearDrop.vx = 0;
+  nearDrop.age = 0.5;
+  const nearStartX = nearDrop.x;
+
+  w.step(FIXED_DT, neutralInput());
+  w.step(FIXED_DT, neutralInput());
+  assert.equal(farDrop.x, farStartX, 'Far idle coin stays completely stationary during combat');
+  assert.ok(nearDrop.x < nearStartX - 5, 'Nearby landed coin smoothly pulls toward player');
+}
+
 function runAll() {
   testClassesAndCadence();
   testComboBufferAirSlamAndCancels();
@@ -707,8 +779,9 @@ function runAll() {
   testBossPhasesAndEndless();
   test600TickZeroNanStability();
   testMultiWaveAndBossPhases();
+  testAddictiveCombatLoops();
   console.log(
-    '[test-combat] ALL PASS: 3 classes + walk cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/AbyssLord 3-phase Bosses, 3-wave Combat, Endless scaling, and 600-tick zero-NaN stability verified.',
+    '[test-combat] ALL PASS: 3 classes + walk cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/AbyssLord 3-phase Bosses, 3-wave Combat, Endless scaling, Stagger Execute / Mystery Chest / Magnet Loot, and 600-tick zero-NaN stability verified.',
   );
 }
 
