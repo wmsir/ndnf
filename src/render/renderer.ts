@@ -631,6 +631,7 @@ function renderActor(
   reduceFlash = false,
   feverTier = 0,
   feverColor = '#ffd24c',
+  colorblindMode = false,
 ): void {
   if (actor.state === 'dead' && actor.hp <= 0) return;
 
@@ -665,8 +666,44 @@ function renderActor(
   let smearAlpha = 0;
   let smearTint: string | undefined;
   let rimColor: string | undefined;
+  let windupGlintRatio = -1;
 
-  if (actor.z > 2) {
+  if (actor.state === 'knockdown') {
+    // Expressive horizontal ground-sprawl with subtle squash & flash shudder
+    tiltRad = -actor.facing * 1.15;
+    skewX = actor.facing * 0.12;
+    scaleX = 1.12;
+    scaleY = 0.84;
+    bobY = 12;
+    if (actor.flashTimer > 0 || hitstopActive) {
+      offsetX += Math.sin(simTime * 165) * 3.5;
+    }
+  } else if (actor.state === 'hitstun') {
+    const recoil = Math.min(1, Math.max(0.25, actor.hitstunTimer / 0.32));
+    const kbDir = actor.vx !== 0 ? Math.sign(actor.vx) : -actor.facing;
+    if (actor.z > 8) {
+      // Airborne juggle tumble: dynamic pitch/arc driven by vertical & horizontal velocity
+      const vzNorm = Math.max(-1, Math.min(1, actor.vz / 480));
+      const spinWave = Math.sin(actor.animTime * 11 + (actor.juggleHits ?? 0) * 1.15) * 0.16;
+      tiltRad = kbDir * Math.max(0.28, Math.min(1.26, 0.72 + vzNorm * 0.38 + spinWave));
+      skewX = -kbDir * 0.14;
+      scaleX = vzNorm > 0.2 ? 0.9 : 1.07;
+      scaleY = vzNorm > 0.2 ? 1.12 : 0.93;
+      if (actor.flashTimer > 0 || hitstopActive) {
+        offsetX += Math.sin(simTime * 165) * 4.5;
+      }
+    } else {
+      // Ground hitstun backward recoil tilt, impact compression & high-frequency micro-jitter
+      tiltRad = -actor.facing * 0.24 * recoil;
+      skewX = actor.facing * 0.16 * recoil;
+      scaleX = 0.88 + 0.12 * (1 - recoil);
+      scaleY = 1.12 - 0.12 * (1 - recoil);
+      offsetX = -actor.facing * 9 * recoil;
+      if (actor.flashTimer > 0 || actor.hitstunTimer > 0.16 || hitstopActive) {
+        offsetX += Math.sin(simTime * 165) * 4.5;
+      }
+    }
+  } else if (actor.z > 2) {
     if (actor.state === 'attack' || actor.state === 'skill') {
       const move = getAnyMoveDef(actor.moveId);
       const dur = Math.max(0.08, move?.duration ?? 0.3);
@@ -892,6 +929,9 @@ function renderActor(
         ctx.fill();
         ctx.restore();
         if (u > 0.7) rimColor = '#ffffff';
+      } else if (!actor.isPlayer && actStart >= 0.14 && u >= 0.55) {
+        // Enemy attack windup danger glint cue (last 45% before strike release)
+        windupGlintRatio = (u - 0.55) / 0.45;
       }
     } else if (t <= actEnd) {
       // Strike release peak — tailored per combo step & skill archetype
@@ -974,23 +1014,34 @@ function renderActor(
           ctx.restore();
         }
       } else {
-        // Normal 4-hit combo differentiation (_n1 cut / _n2 reverse rip / _n3 rising hop / _n4 finisher)
-        const comboTilt = isN2 ? -0.1 : isN3 ? -0.07 : isN4 ? 0.1 : 0;
+        // Normal 4-hit combo differentiation (_n1 downward cut / _n2 upward rip / _n3 rising hop / _n4 heavy lunge finisher)
+        const isN1 = Boolean(move?.id.endsWith('_n1'));
+        const comboTilt = isN1
+          ? 0.04
+          : isN2
+            ? -0.14 + 0.18 * s
+            : isN3
+              ? -0.09
+              : isN4
+                ? 0.14
+                : 0;
         tiltRad = actor.facing * ((isLauncher ? -0.06 : 0.2 - s * 0.05) + comboTilt);
-        skewX = -actor.facing * (isN4 ? 0.24 : isN2 ? 0.09 : 0.18) * (1 - s * 0.35);
-        offsetX = actor.facing * (isN4 ? 18 : isN3 ? 13 : 10) * (1 - s * 0.4);
-        scaleX = (isN4 ? 1.2 : 1.15) - s * 0.06;
-        scaleY = (isN2 ? 1.04 : 0.88) + s * 0.05;
+        skewX = -actor.facing * (isN4 ? 0.26 : isN2 ? 0.08 : isN3 ? 0.2 : 0.18) * (1 - s * 0.35);
+        offsetX = actor.facing * (isN4 ? 22 : isN3 ? 14 : isN1 ? 11 : 9) * (1 - s * 0.38);
+        scaleX = (isN4 ? 1.24 : isN1 ? 1.16 : 1.14) - s * 0.07;
+        scaleY = (isN2 ? 1.07 : isN3 ? 1.06 : 0.87) + s * 0.05;
         bobY = isN3
-          ? -16 * Math.sin(s * Math.PI)
+          ? -20 * Math.sin(s * Math.PI)
           : isN4
             ? -14 * (1 - s)
             : isN2
-              ? -6 * (1 - s)
-              : 0;
-        if (isN3 || isN4 || actor.state === 'skill') {
-          smearOffsetX = -actor.facing * (isN4 ? 22 : 14);
-          smearAlpha = (isN4 ? 0.42 : 0.28) * (1 - s * 0.55);
+              ? -9 * (1 - s * 0.5)
+              : isN1
+                ? 3 * s
+                : 0;
+        if (isN2 || isN3 || isN4 || actor.state === 'skill') {
+          smearOffsetX = -actor.facing * (isN4 ? 24 : isN3 ? 16 : 11);
+          smearAlpha = (isN4 ? 0.44 : isN3 ? 0.3 : 0.2) * (1 - s * 0.55);
           smearTint = clsAccent;
         }
       }
@@ -1001,13 +1052,14 @@ function renderActor(
         rimColor = '#ffffff';
       }
     } else {
-      // Recovery ease-out
+      // Recovery ease-out with subtle skill/finisher follow-through settle
       const r = Math.min(1, (t - actEnd) / Math.max(0.01, dur - actEnd));
-      tiltRad = actor.facing * 0.11 * (1 - r);
-      skewX = -actor.facing * 0.09 * (1 - r);
-      offsetX = actor.facing * 6 * (1 - r);
-      scaleX = 1.06 - 0.06 * r;
-      scaleY = 0.94 + 0.06 * r;
+      const settle = (actor.state === 'skill' || isN4) ? Math.sin(r * Math.PI) * 0.05 : 0;
+      tiltRad = actor.facing * (0.12 * (1 - r) - settle);
+      skewX = -actor.facing * 0.1 * (1 - r);
+      offsetX = actor.facing * ((isN4 ? 10 : 6) * (1 - r));
+      scaleX = 1.06 - 0.06 * r - settle * 0.5;
+      scaleY = 0.94 + 0.06 * r + settle * 0.5;
       if (r < 0.45 && actor.state === 'skill') rimColor = clsAccent;
     }
 
@@ -1037,6 +1089,11 @@ function renderActor(
     // Keep feet planted cleanly on shadow while breathing gently
     scaleY = 1 + Math.sin(simTime * 3.0 + actor.id) * 0.024;
     scaleX = 1 / scaleY;
+  }
+
+  // Subtle impact shudder when super-armored enemies/bosses absorb a hit
+  if (!actor.isPlayer && actor.state !== 'hitstun' && actor.state !== 'knockdown' && actor.flashTimer > 0) {
+    offsetX += Math.sin(simTime * 175) * 3.0;
   }
 
   if ((actor.landSquashTimer ?? 0) > 0 && actor.z <= 2) {
@@ -1348,6 +1405,79 @@ function renderActor(
     actor.isPlayer ? '#4fd2ff' : actor.isBoss ? '#ff3b56' : '#85c46c',
     actorSpriteOpts,
   );
+
+  // Enemy attack windup danger glint (✦) drawn over strike side so players read Perfect Dodge timing!
+  if (windupGlintRatio >= 0 && actor.hp > 0) {
+    const g = windupGlintRatio;
+    const peak = Math.sin(g * Math.PI * 0.85);
+    const scaleBoost = actor.isBoss ? 1.35 : actor.isElite ? 1.15 : 1;
+    const gx = sx + actor.facing * (actor.width * 0.46) + offsetX;
+    const gy = sy - actor.height * 0.62 + bobY;
+    const alphaCap = reduceFlash ? 0.46 : 0.96;
+    const outerCol = colorblindMode ? '#ffcf24' : '#ff3b56';
+    const midCol = colorblindMode ? '#fff3a1' : '#ffd84c';
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.translate(gx, gy);
+
+    // Converging high-contrast timing ring
+    const ringR = (26 - g * 13) * scaleBoost;
+    ctx.globalAlpha = alphaCap * (0.45 + 0.45 * peak);
+    ctx.strokeStyle = outerCol;
+    ctx.lineWidth = (2.2 + g * 1.4) * scaleBoost;
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(4, ringR), 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 4-point danger star glint (✦)
+    ctx.rotate(g * 0.65);
+    const longArm = (16 + peak * 20) * scaleBoost;
+    const shortW = (3.4 + peak * 2.4) * scaleBoost;
+    ctx.globalAlpha = alphaCap * (0.65 + 0.35 * peak);
+    ctx.fillStyle = midCol;
+    ctx.beginPath();
+    ctx.moveTo(0, -longArm);
+    ctx.lineTo(shortW, -shortW);
+    ctx.lineTo(longArm, 0);
+    ctx.lineTo(shortW, shortW);
+    ctx.lineTo(0, longArm);
+    ctx.lineTo(-shortW, shortW);
+    ctx.lineTo(-longArm, 0);
+    ctx.lineTo(-shortW, -shortW);
+    ctx.closePath();
+    ctx.fill();
+
+    // Razor-bright white core star
+    const coreArm = longArm * 0.62;
+    const coreW = shortW * 0.48;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(0, -coreArm);
+    ctx.lineTo(coreW, -coreW);
+    ctx.lineTo(coreArm, 0);
+    ctx.lineTo(coreW, coreW);
+    ctx.lineTo(0, coreArm);
+    ctx.lineTo(-coreW, coreW);
+    ctx.lineTo(-coreArm, 0);
+    ctx.lineTo(-coreW, -coreW);
+    ctx.closePath();
+    ctx.fill();
+
+    if (!renderQuality.low && !reduceFlash) {
+      // Crisp secondary diagonal star cross
+      ctx.strokeStyle = outerCol;
+      ctx.lineWidth = 1.6;
+      const diag = longArm * 0.52;
+      ctx.beginPath();
+      ctx.moveTo(-diag, -diag);
+      ctx.lineTo(diag, diag);
+      ctx.moveTo(diag, -diag);
+      ctx.lineTo(-diag, diag);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   // Directional golden-cyan tower energy shield in front of Shield Warden (bypassed when stagger-broken!)
   if (isShieldWarden && !isStaggerBroken && actor.hp > 0) {
@@ -2311,6 +2441,7 @@ export function renderCombatWorld(
         reduceFlash,
         fever.tier,
         fever.color,
+        world.colorblindMode,
       );
     else renderProjectile(ctx, entry.proj!, camX, world.simTime);
     // Clear references immediately so completed rooms are never retained by the module pool

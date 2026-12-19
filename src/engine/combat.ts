@@ -754,38 +754,74 @@ export function resolveAttackHit(
     ctx.emitText(defender.x, defender.y, defender.z + defender.height + 16, '背击!', '#b46bff', false);
   }
 
-  // Impact VFX, hit-confirm audio & directional spark particles
-  const sparkVariant =
-    isCrit || move.vfxKind === 'combo_finisher' || move.kind === 'awakening'
-      ? 3
-      : move.hitstop >= 0.04
-        ? 2
-        : 1;
-  ctx.emitVfx({
-    kind: 'hit_spark',
-    x: defender.x,
-    y: defender.y,
-    z: defender.z + defender.height * 0.45,
-    facing: attacker.facing,
-    radius: isCrit ? 76 : 58,
-    variant: sparkVariant,
-    scale: isCrit
-      ? 1.32
-      : move.kind === 'skill' || move.kind === 'awakening'
-        ? 1.12
-        : 0.95,
-    color: textColor,
-    duration: isCrit ? 0.26 : 0.21,
-  });
-  ctx.emitParticles(
-    defender.x + attacker.facing * 12,
-    defender.y,
-    defender.z + defender.height * 0.45,
-    textColor,
-    isCrit ? 12 : 7,
-    isCrit ? 260 : 185,
-    true,
-  );
+  // Impact VFX, guard-block visual brace, hit-confirm audio & directional spark particles
+  if (frontalBlocked) {
+    // Crisp cyan-gold shield deflect burst & purely visual brace squash (zero velocity/DPS/range change)
+    const shieldX = defender.x + defender.facing * 26;
+    const shieldZ = defender.z + defender.height * 0.48;
+    ctx.emitVfx({
+      kind: 'hit_spark',
+      x: shieldX,
+      y: defender.y,
+      z: shieldZ,
+      facing: (-attacker.facing) as 1 | -1,
+      radius: 64,
+      variant: 2,
+      scale: 1.08,
+      color: '#7dd3fc',
+      duration: 0.22,
+    });
+    ctx.emitParticles(shieldX, defender.y, shieldZ, '#7dd3fc', 6, 225, true);
+    ctx.emitParticles(shieldX, defender.y, shieldZ, '#ffe494', 5, 250, true);
+    if (defender.z <= 2) {
+      defender.landSquashTimer = Math.max(defender.landSquashTimer ?? 0, 0.08);
+    }
+    ctx.addShake(0.03);
+  } else {
+    const isFinisherHit =
+      move.vfxKind === 'combo_finisher' ||
+      move.vfxKind === 'air_slam' ||
+      move.kind === 'awakening' ||
+      move.id.endsWith('_n4');
+    const isHeavyHit = move.hitstop >= 0.04 || move.kind === 'skill';
+    const sparkVariant = isCrit || isFinisherHit ? 3 : isHeavyHit ? 2 : 1;
+    const sparkRadius = isCrit ? 82 : isFinisherHit ? 76 : isHeavyHit ? 64 : 48;
+    const sparkScale = isCrit ? 1.35 : isFinisherHit ? 1.24 : isHeavyHit ? 1.1 : 0.88;
+    const particleCount = isCrit ? 13 : isFinisherHit ? 11 : isHeavyHit ? 9 : 5;
+    const particleSpeed = isCrit ? 275 : isFinisherHit ? 245 : isHeavyHit ? 215 : 160;
+    ctx.emitVfx({
+      kind: 'hit_spark',
+      x: defender.x,
+      y: defender.y,
+      z: defender.z + defender.height * 0.45,
+      facing: attacker.facing,
+      radius: sparkRadius,
+      variant: sparkVariant,
+      scale: sparkScale,
+      color: textColor,
+      duration: isCrit || isFinisherHit ? 0.26 : isHeavyHit ? 0.22 : 0.18,
+    });
+    ctx.emitParticles(
+      defender.x + attacker.facing * 12,
+      defender.y,
+      defender.z + defender.height * 0.45,
+      textColor,
+      particleCount,
+      particleSpeed,
+      true,
+    );
+    if (isPlayerAttack && (isCrit || isFinisherHit)) {
+      ctx.emitParticles(
+        defender.x + attacker.facing * 10,
+        defender.y,
+        defender.z + defender.height * 0.48,
+        '#fff3c4',
+        4,
+        290,
+        true,
+      );
+    }
+  }
 
   if (isPlayerAttack && !executed) {
     if (frontalBlocked) {

@@ -270,6 +270,8 @@ export class CombatWorld {
   public pillarCleared = false;
 
   private rng: () => number;
+  /** Dedicated PRNG for purely visual particles so VFX never perturbs gameplay/seed determinism. */
+  private vfxRng: () => number;
   private nextId = 1;
   private audio?: AudioEngine;
   private callbacks: CombatCallbacks;
@@ -327,6 +329,8 @@ export class CombatWorld {
     rewarded: boolean;
   } | null = null;
   private sweepingBossAdds = false;
+  /** Tracks non-boss enemies that already performed their 1-time airborne juggle bounce. */
+  private bouncedActorIds = new Set<number>();
   /** Reusable buffers & context objects so 60Hz ticks allocate zero closures/arrays. */
   private allActorsBuf: Actor[] = [];
   private combatCtxCache: CombatContext | null = null;
@@ -390,6 +394,7 @@ export class CombatWorld {
       opts.seed ??
       ((this.act * 9187 + this.layer * 1301 + this.endlessDepth * 547 + 424242) >>> 0);
     this.rng = createMulberry32(seed);
+    this.vfxRng = createMulberry32((seed ^ 0x9e3779b9) >>> 0);
     this.mods = opts.mods ? { ...opts.mods, activeSets: { ...opts.mods.activeSets } } : createDefaultBoonMods();
     if (this.modifier) {
       this.mods.atkPct += this.modifier.playerAtkPct;
@@ -1741,7 +1746,11 @@ export class CombatWorld {
             p.vy = rawY * classDef.moveSpeedY * speedMult;
             if (p.z <= 2) p.state = 'dash';
             if (Math.floor(this.simTime * 20) !== Math.floor((this.simTime - dt) * 20)) {
-              this.emitAfterimage(p, classDef.accent);
+              const dashTint =
+                this.cosmeticTrail && this.cosmeticTrail.id !== 'default'
+                  ? this.cosmeticTrail.primaryColor
+                  : classDef.accent;
+              this.emitAfterimage(p, dashTint);
             }
           } else {
             this.dashKeyBuffer = false;
@@ -1942,6 +1951,10 @@ export class CombatWorld {
       }
     }
 
+    const activeTrail = this.cosmeticTrail && this.cosmeticTrail.id !== 'default' ? this.cosmeticTrail : null;
+    const dodgePrimaryTint = isPerfect ? '#5ef2ff' : (activeTrail ? activeTrail.primaryColor : classDef.accent);
+    const dodgeSecondaryTint = isPerfect ? '#ffd84c' : (activeTrail ? activeTrail.secondaryColor : classDef.accent);
+
     if (dirX !== 0 || dirY !== 0) {
       if (dirX !== 0) p.facing = dirX > 0 ? 1 : -1;
       const speedMult = 1 + clamp(this.mods.moveSpeedPct, -0.3, 1.0);
@@ -1951,8 +1964,12 @@ export class CombatWorld {
           ? (dirX === 0 ? dirY * classDef.moveSpeedY * 2.1 : rawY * classDef.moveSpeedY * 1.25) * speedMult
           : rawY * classDef.moveSpeedY * speedMult;
       p.state = p.z > 2 ? 'jump' : 'dash';
-      const activeTrail = this.cosmeticTrail && this.cosmeticTrail.id !== 'default' ? this.cosmeticTrail : null;
-      this.emitAfterimage(p, isPerfect ? '#5ef2ff' : (activeTrail ? activeTrail.primaryColor : classDef.accent));
+      // 3-step smooth dodge afterimage trajectory ribbon
+      const stepDx = clamp(p.vx * 0.085, -72, 72);
+      const stepDy = clamp(p.vy * 0.085, -24, 24);
+      this.emitAfterimageAt(p, dodgeSecondaryTint, originX, originY, p.z, p.facing * 0.06, 0.44, 0.18);
+      this.emitAfterimageAt(p, dodgePrimaryTint, originX + stepDx * 0.48, originY + stepDy * 0.48, p.z + 2, p.facing * 0.12, 0.64, 0.24);
+      this.emitAfterimageAt(p, dodgePrimaryTint, originX + stepDx * 0.92, originY + stepDy * 0.92, p.z + 3, p.facing * 0.16, 0.82, 0.3);
       this.emitVfx({
         kind: 'evade_burst',
         x: originX,
@@ -1960,7 +1977,7 @@ export class CombatWorld {
         z: p.z + 44,
         facing: p.facing,
         radius: 62,
-        color: isPerfect ? '#5ef2ff' : (activeTrail ? activeTrail.primaryColor : classDef.accent),
+        color: dodgePrimaryTint,
         duration: 0.28,
       });
       if (!isPerfect) {
@@ -1971,6 +1988,10 @@ export class CombatWorld {
       if (evadeMove) {
         this.startActorMove(p, evadeMove);
         p.invulnTimer = Math.max(p.invulnTimer, isPerfect ? 0.34 : 0.24);
+        const stepDx = -p.facing * 52;
+        this.emitAfterimageAt(p, dodgeSecondaryTint, originX, originY, p.z, -p.facing * 0.06, 0.44, 0.18);
+        this.emitAfterimageAt(p, dodgePrimaryTint, originX + stepDx * 0.48, originY, p.z + 2, -p.facing * 0.12, 0.64, 0.24);
+        this.emitAfterimageAt(p, dodgePrimaryTint, originX + stepDx * 0.92, originY, p.z + 3, -p.facing * 0.16, 0.8, 0.3);
       }
     }
 
@@ -2426,6 +2447,36 @@ export class CombatWorld {
         ) {
           const nextHitTime = move.activeStart + actor.moveHitTick * interval;
           if (actor.moveTimer >= nextHitTime || prevT < move.activeStart) {
+            // Crisp Anticipation -> Impact blade/cast release flash on _n4 finishers & skills
+            if (
+              actor.isPlayer &&
+              prevT < move.activeStart &&
+              !move.projectile &&
+              (move.id.endsWith('_n4') || move.kind === 'skill' || move.kind === 'awakening')
+            ) {
+              const flashColor =
+                move.element === 'blood'
+                  ? '#ff3b56'
+                  : move.element === 'thunder'
+                    ? '#4fd2ff'
+                    : move.element === 'frost'
+                      ? '#8ce9ff'
+                      : move.element === 'void'
+                        ? '#b46bff'
+                        : '#ffd86b';
+              const reachX = clamp(move.offsetX * 0.55, 36, 84);
+              this.emitVfx({
+                kind: 'cast_burst',
+                x: actor.x + actor.facing * reachX,
+                y: actor.y,
+                z: actor.z + actor.height * 0.48,
+                facing: actor.facing,
+                radius: move.kind === 'awakening' ? 76 : move.id.endsWith('_n4') ? 56 : 44,
+                variant: move.id.endsWith('_n4') ? 4 : 3,
+                color: flashColor,
+                duration: 0.2,
+              });
+            }
             actor.moveHitTick++;
             actor.moveHitTargets = [];
             this.executeMoveHitPulse(actor, move, combatCtx);
@@ -2501,38 +2552,64 @@ export class CombatWorld {
       actor.z += actor.vz * dt;
       actor.vz -= GRAVITY * dt;
       if (actor.z <= 0) {
-        actor.z = 0;
-        actor.vz = 0;
-        actor.juggleHits = 0;
-        if (actor.isPlayer) {
-          this.airComboCount = 0;
-        }
-        if (prevZ > 8) {
+        // Classic DNF/arcade 1-time juggle ground-bounce for launched non-boss enemies
+        if (
+          !actor.isPlayer &&
+          !actor.isBoss &&
+          actor.state === 'hitstun' &&
+          actor.vz < -280 &&
+          !this.bouncedActorIds.has(actor.id)
+        ) {
+          this.bouncedActorIds.add(actor.id);
+          actor.z = 1;
+          actor.vz = 155;
+          actor.vx *= 0.62;
           actor.landSquashTimer = 0.16;
           this.emitVfx({
             kind: 'land_dust',
             x: actor.x,
             y: actor.y,
             z: 0,
-            radius: actor.isBoss ? 86 : 52,
-            color: 'rgba(215, 200, 175, 0.72)',
-            duration: 0.3,
+            radius: 58,
+            color: 'rgba(228, 214, 186, 0.78)',
+            duration: 0.28,
           });
-          this.emitParticles(actor.x, actor.y, 4, 'rgba(215, 200, 175, 0.85)', 6, 130, false);
+          this.emitParticles(actor.x, actor.y, 4, 'rgba(224, 210, 182, 0.85)', 5, 125, false);
+        } else {
+          this.bouncedActorIds.delete(actor.id);
+          actor.z = 0;
+          actor.vz = 0;
+          actor.juggleHits = 0;
           if (actor.isPlayer) {
-            this.audio?.playSfx('land');
+            this.airComboCount = 0;
           }
-        }
-        if (actor.isPlayer && this.airSlamActive) {
-          this.airSlamActive = false;
-          const slamMove = getAnyMoveDef(getClassDef(this.classId).airSlamMove);
-          if (slamMove) {
-            this.startActorMove(actor, slamMove);
-            this.shakeTimer = Math.max(this.shakeTimer, 0.16);
-            this.callbacks.onHaptic?.([18, 28]);
+          if (prevZ > 8) {
+            actor.landSquashTimer = 0.16;
+            this.emitVfx({
+              kind: 'land_dust',
+              x: actor.x,
+              y: actor.y,
+              z: 0,
+              radius: actor.isBoss ? 86 : 52,
+              color: 'rgba(215, 200, 175, 0.72)',
+              duration: 0.3,
+            });
+            this.emitParticles(actor.x, actor.y, 4, 'rgba(215, 200, 175, 0.85)', 6, 130, false);
+            if (actor.isPlayer) {
+              this.audio?.playSfx('land');
+            }
           }
-        } else if (actor.state === 'jump') {
-          actor.state = 'idle';
+          if (actor.isPlayer && this.airSlamActive) {
+            this.airSlamActive = false;
+            const slamMove = getAnyMoveDef(getClassDef(this.classId).airSlamMove);
+            if (slamMove) {
+              this.startActorMove(actor, slamMove);
+              this.shakeTimer = Math.max(this.shakeTimer, 0.16);
+              this.callbacks.onHaptic?.([18, 28]);
+            }
+          } else if (actor.state === 'jump') {
+            actor.state = 'idle';
+          }
         }
       }
     }
@@ -2545,16 +2622,27 @@ export class CombatWorld {
       if (actor.walkDistAccum >= stepPx) {
         actor.walkDistAccum -= stepPx;
         actor.walkPhase = ((actor.walkPhase + 1) % 4) as 0 | 1 | 2 | 3;
-        this.emitVfx({
-          kind: 'footstep',
-          x: actor.x,
-          y: actor.y,
-          z: 0,
-          color: 'rgba(215, 200, 175, 0.55)',
-          duration: 0.25,
-        });
-        if (actor.isPlayer) {
-          this.audio?.playSfx('footstep');
+        if (actor.walkPhase === 1 || actor.walkPhase === 3) {
+          this.emitVfx({
+            kind: 'footstep',
+            x: actor.x,
+            y: actor.y,
+            z: 0,
+            color: actor.state === 'dash' ? 'rgba(232, 220, 194, 0.68)' : 'rgba(215, 200, 175, 0.55)',
+            duration: 0.24,
+          });
+          if (actor.isPlayer) {
+            this.emitParticles(
+              actor.x - actor.facing * 8,
+              actor.y,
+              2,
+              'rgba(220, 206, 182, 0.72)',
+              actor.state === 'dash' ? 3 : 2,
+              actor.state === 'dash' ? 95 : 62,
+              false,
+            );
+            this.audio?.playSfx('footstep');
+          }
         }
       }
     } else if (actor.state === 'idle') {
@@ -3696,10 +3784,66 @@ export class CombatWorld {
     const diff = DIFFICULTIES[this.difficultyId] ?? DIFFICULTIES.normal;
 
     this.kills += 1;
+    this.bouncedActorIds.delete(victim.id);
     if (victim.isElite || victim.isBoss) this.elitesKilled += 1;
+    if (!this.sweepingBossAdds) {
+      // Directional knockback death ghost follow-through + elemental shatter burst
+      const awayDir: 1 | -1 = victim.x >= this.player.x ? 1 : -1;
+      const deathTint =
+        victim.freezeTimer > 0 || victim.chillStacks > 0
+          ? '#8ce9ff'
+          : victim.shockTimer > 0
+            ? '#4fd2ff'
+            : victim.voidMarkTimer > 0
+              ? '#b46bff'
+              : victim.bleedTimer > 0
+                ? '#ff3b56'
+                : this.cosmeticTrail && this.cosmeticTrail.id !== 'default'
+                  ? this.cosmeticTrail.primaryColor
+                  : '#ffb86c';
+      this.emitAfterimageAt(
+        victim,
+        deathTint,
+        victim.x + awayDir * 14,
+        victim.y,
+        victim.z + 10,
+        awayDir * 0.42,
+        0.74,
+        0.26,
+      );
+      this.emitAfterimageAt(
+        victim,
+        deathTint,
+        victim.x + awayDir * 36,
+        victim.y,
+        victim.z + 24,
+        awayDir * 0.82,
+        0.54,
+        0.34,
+      );
+      this.emitVfx({
+        kind: 'impact',
+        x: victim.x + awayDir * 8,
+        y: victim.y,
+        z: victim.z + 44,
+        facing: awayDir,
+        radius: victim.isBoss ? 120 : victim.isElite ? 76 : 50,
+        color: deathTint,
+        duration: 0.26,
+      });
+      this.emitParticles(
+        victim.x,
+        victim.y,
+        victim.z + 46,
+        deathTint,
+        victim.isBoss ? 16 : victim.isElite ? 11 : 7,
+        victim.isBoss ? 260 : 205,
+        true,
+      );
+    }
     if (this.cosmeticTrail && this.cosmeticTrail.id !== 'default' && !this.sweepingBossAdds) {
-      this.emitParticles(victim.x, victim.y, victim.z + 48, this.cosmeticTrail.primaryColor, 12, 225, true);
-      this.emitParticles(victim.x, victim.y, victim.z + 40, this.cosmeticTrail.secondaryColor, 7, 160, true);
+      this.emitParticles(victim.x, victim.y, victim.z + 48, this.cosmeticTrail.primaryColor, 10, 225, true);
+      this.emitParticles(victim.x, victim.y, victim.z + 40, this.cosmeticTrail.secondaryColor, 6, 160, true);
     }
     if (!this.sweepingBossAdds) {
       this.multiKillCount = this.multiKillTimer > 0 ? this.multiKillCount + 1 : 1;
@@ -4390,19 +4534,19 @@ export class CombatWorld {
     additive = true,
   ): void {
     for (let i = 0; i < count; i++) {
-      const ang = this.rng() * Math.PI * 2;
-      const spd = (0.35 + this.rng() * 0.85) * speed;
+      const ang = this.vfxRng() * Math.PI * 2;
+      const spd = (0.35 + this.vfxRng() * 0.85) * speed;
       spawnParticleInPool(this.particles, MAX_PARTICLES, {
         x,
         y,
         z,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd * 0.45,
-        vz: 80 + this.rng() * speed * 0.9,
-        size: 3 + this.rng() * 4,
+        vz: 80 + this.vfxRng() * speed * 0.9,
+        size: 3 + this.vfxRng() * 4,
         color,
         alpha: 0.92,
-        life: 0.28 + this.rng() * 0.25,
+        life: 0.28 + this.vfxRng() * 0.25,
         maxLife: 0.52,
         gravity: 680,
         additive,
@@ -4456,6 +4600,36 @@ export class CombatWorld {
       isCrit,
       age: 0,
       maxAge: 0.78,
+    });
+  }
+
+  private emitAfterimageAt(
+    actor: Actor,
+    tint: string,
+    x: number,
+    y: number,
+    z: number,
+    tiltRad: number,
+    alpha: number,
+    maxAge: number,
+  ): void {
+    if (this.afterimages.length >= MAX_AFTERIMAGES) {
+      this.afterimages.shift();
+    }
+    this.afterimages.push({
+      x,
+      y,
+      z,
+      facing: actor.facing,
+      spriteKey: actor.spriteKey,
+      tint,
+      alpha,
+      age: 0,
+      maxAge,
+      tiltRad,
+      skewX: -actor.facing * 0.14,
+      scaleX: 1.06,
+      scaleY: 0.94,
     });
   }
 

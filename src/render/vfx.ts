@@ -87,6 +87,35 @@ function drawTaperedArcRibbon(
     else ctx.lineTo(px, py);
   }
   ctx.stroke();
+
+  // White-hot outer cutting edge gleam & tapered blade-tip sparks (zero shadowBlur, zero allocs)
+  if (!renderQuality.low) {
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(1.4, maxThickness * 0.13);
+    ctx.beginPath();
+    for (let i = 2; i <= steps - 1; i++) {
+      if (i === 2) ctx.moveTo(arcOuterX[i], arcOuterY[i]);
+      else ctx.lineTo(arcOuterX[i], arcOuterY[i]);
+    }
+    ctx.stroke();
+
+    // 3 tapered sparks flying tangentially off the blade tip
+    const tipX = arcOuterX[steps - 1];
+    const tipY = arcOuterY[steps - 1];
+    const tipAng = reverse ? startAng : endAng;
+    const tanAng = tipAng + (reverse ? -Math.PI * 0.5 : Math.PI * 0.5);
+    const sparkLen = Math.max(14, maxThickness * 0.95);
+    ctx.lineWidth = Math.max(1.5, maxThickness * 0.1);
+    for (let k = -1; k <= 1; k++) {
+      const a = tanAng + k * 0.24;
+      const len = sparkLen * (k === 0 ? 1.15 : 0.72);
+      ctx.strokeStyle = k === 0 ? '#ffffff' : outerColor;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(tipX + Math.cos(a) * len, tipY + Math.sin(a) * len);
+      ctx.stroke();
+    }
+  }
 }
 
 export function renderFloorDecals(
@@ -394,28 +423,29 @@ export function renderVfxEvents(
       const f = ev.facing ?? 1;
 
       ctx.translate(sx, sy);
-      // Expanding hit ring
+      // Directional velocity-stretched impact ring (angled along strike vector)
+      const impactTilt = f < 0 ? -0.26 : 0.26;
       ctx.strokeStyle = col;
-      ctx.lineWidth = (crit ? 4.5 : 3) * fade;
+      ctx.lineWidth = (crit ? 4.5 : heavy ? 3.5 : 2.6) * fade;
       ctx.beginPath();
-      ctx.arc(0, 0, r * 0.65, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, r * 0.72, r * (heavy ? 0.56 : 0.65), impactTilt, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (crit) {
+      if (heavy) {
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.5 * fade;
+        ctx.lineWidth = (crit ? 2.8 : 1.8) * fade;
         ctx.beginPath();
-        ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, r * (crit ? 0.96 : 0.82), r * (crit ? 0.52 : 0.42), impactTilt, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Crisp anime slash cross flash
-      const crossLen = r * (crit ? 1.25 : 0.92);
+      // Crisp anime slash cross flash + angled cleave streak for heavy/crit hits
+      const crossLen = r * (crit ? 1.32 : heavy ? 1.08 : 0.86);
       const rot = (ev.id % 5) * 0.28 + (f < 0 ? 0.4 : 0);
       ctx.rotate(rot);
       for (let arm = 0; arm < (heavy ? 2 : 1); arm++) {
-        const len = arm === 0 ? crossLen : crossLen * 0.72;
-        const w = (crit ? 6.5 : 4.5) * fade;
+        const len = arm === 0 ? crossLen : crossLen * 0.74;
+        const w = (crit ? 6.8 : heavy ? 5.2 : 3.8) * fade;
         ctx.fillStyle = arm === 0 ? '#ffffff' : col;
         ctx.beginPath();
         ctx.moveTo(-len, 0);
@@ -428,13 +458,13 @@ export function renderVfxEvents(
       }
 
       // Directional ember needles flying along hit direction
-      const rays = crit ? 7 : 5;
+      const rays = crit ? 7 : heavy ? 6 : 4;
       for (let k = 0; k < rays; k++) {
         const ang = (k / rays - 0.5) * 1.65 + (f < 0 ? Math.PI : 0);
         const r1 = r * (0.35 + p * 0.45);
         const r2 = r * (0.85 + p * 0.65);
         ctx.strokeStyle = k % 2 === 0 ? '#ffffff' : col;
-        ctx.lineWidth = 2.2 * fade;
+        ctx.lineWidth = (crit ? 2.6 : 2.1) * fade;
         ctx.beginPath();
         ctx.moveTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
         ctx.lineTo(Math.cos(ang) * r2, Math.sin(ang) * r2);
@@ -483,10 +513,13 @@ export function renderVfxEvents(
       const spriteAsset = ev.spriteKey ? assets.get(ev.spriteKey) : undefined;
       const sc = ev.scale ?? 1;
       const ang = ev.angle ?? 0;
-      const reverse = (ev.variant ?? 1) === 2;
+      const variant = ev.variant ?? 1;
+      const reverse = variant === 2;
       const radius = (ev.radius ?? 95) * sc * (0.82 + p * 0.34);
       const sweepGrow = Math.min(1, 0.42 + p * 1.45);
-      const arcSpan = 1.05 * sweepGrow;
+      // Distinct per-step arc silhouettes: N1 downward cut, N2 upward rip, N3 rising hop crescent, N4 heavy arc
+      const arcStart = (variant === 1 ? -1.12 : variant === 2 ? -0.92 : variant === 3 ? -1.2 : -1.15) * sweepGrow;
+      const arcEnd = (variant === 1 ? 0.94 : variant === 2 ? 1.15 : variant === 3 ? 1.2 : 1.15) * sweepGrow;
       if (spriteAsset) {
         const w = (ev.radius ?? 140) * 1.45 * sc;
         const h = w * (spriteAsset.img.naturalHeight / Math.max(1, spriteAsset.img.naturalWidth));
@@ -504,19 +537,19 @@ export function renderVfxEvents(
       drawTaperedArcRibbon(
         ctx,
         radius,
-        22 * sc * (0.35 + 0.65 * fade),
-        -arcSpan,
-        arcSpan,
+        (variant >= 3 ? 25 : 22) * sc * (0.35 + 0.65 * fade),
+        arcStart,
+        arcEnd,
         ev.color || '#ff5268',
         '#ffffff',
         reverse,
       );
 
-      if (sc > 1.15 || (ev.variant ?? 1) === 3) {
+      if (sc > 1.15 || variant >= 3) {
         ctx.strokeStyle = ev.color || '#ff5268';
         ctx.lineWidth = 3 * fade;
         ctx.beginPath();
-        ctx.arc(0, 0, radius * (1.12 + p * 0.22), -0.72, 0.72);
+        ctx.arc(0, 0, radius * (1.14 + p * 0.22), arcStart * 0.72, arcEnd * 0.72);
         ctx.stroke();
       }
       ctx.restore();
@@ -1148,13 +1181,20 @@ export function renderVfxEvents(
       );
       ctx.restore();
 
+      // Expanding impact shock halo & central X-gleam on heavy N4 combo finisher
+      ctx.strokeStyle = ev.color || '#ffd56b';
+      ctx.lineWidth = 3.2 * fade;
+      ctx.beginPath();
+      ctx.ellipse(0, 8, r * (0.95 + p * 0.28), r * (0.42 + p * 0.14), 0, 0, Math.PI * 2);
+      ctx.stroke();
+
       for (let ray = 0; ray < 7; ray++) {
         const a = -0.9 + (ray / 6) * 1.8;
         ctx.strokeStyle = ray % 2 === 0 ? '#ffffff' : ev.color || '#ffd56b';
-        ctx.lineWidth = 2.6 * fade;
+        ctx.lineWidth = 2.8 * fade;
         ctx.beginPath();
-        ctx.moveTo(Math.cos(a) * r * 0.55, Math.sin(a) * r * 0.55);
-        ctx.lineTo(Math.cos(a) * r * (1.22 + p * 0.25), Math.sin(a) * r * (1.22 + p * 0.25));
+        ctx.moveTo(Math.cos(a) * r * 0.52, Math.sin(a) * r * 0.52);
+        ctx.lineTo(Math.cos(a) * r * (1.26 + p * 0.25), Math.sin(a) * r * (1.26 + p * 0.25));
         ctx.stroke();
       }
     } else if (ev.kind === 'air_slam') {
