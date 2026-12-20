@@ -1,0 +1,54 @@
+# AGENTS.md — Abyss Covenant (`abyss-breaker`)
+
+Rules and automated enforcers for every contributor (human or agent).
+When a review catches a repeat mistake, fix it at the highest level that works (architecture → types → guard/ratchet → test → doc) and add it to the Rule Table below.
+
+## Workspace & Commands
+
+- **Repo scope**: Edit only inside `abyss-breaker/`. Never modify sibling projects (such as `../dnf-web`).
+- **Windows PowerShell 5.1**: Do not chain commands with `&&` or `||`; use `;` and inspect `$LASTEXITCODE`.
+- **Single source of truth for version**: Bump `version` only in `package.json`, then run `npm run sync-version`.
+
+```bash
+npm run typecheck                  # TypeScript check (tsc --noEmit)
+npm test                           # All 8 offline suites (systems, combat, monetization, modes, progression, platform, guards, electron-policy)
+npm run test:guards                # Prove-it fixtures (frozen v3.0.0 bugs) + live structural guards & ratchets
+npm run build                      # Typecheck + Vite production bundle (dist/)
+npm run test:live                  # Live Playwright anti-occlusion & input-neutrality gate (844x390, 390x844, 1280x720)
+npm run sync-version -- --check    # Verify package.json version matches lockfile, constants.ts, index.html, Android & iOS
+```
+
+> **Live QA hooks (`?qa=1`)**: `test:live` drives the built bundle with `?qa=1` (`window.__ABYSS_DEBUG__.qa.castAwakening()`, `.getInputState()`, `.inputNeutral`). Always run `npm run build` before `npm run test:live` when testing `src/` changes.
+
+## Rule Table (Mistake Class → Enforcer)
+
+| Mistake Class | Rule | Enforcer |
+|---|---|---|
+| **Mobile HUD occlusion & stacked prompts** | Every transient HUD overlay registers a slot (`ribbon-top`, `rail-l`, `rail-r`, `dock-bottom`, `modal`) in `HudOverlayManager` (`src/ui/hud-overlays.ts`). Passive overlays must never cover the central playfield (`x 12–88%, y 22–78%`). Mobile Ult cut-in (`#hud-cutin`) is a `<= 52px` top-edge ribbon with `pointer-events: none` outer wrapper, `aria-hidden="true"` art, 1-tap `#hud-cutin-dismiss`, auto-collapsed tutorial, and `html[data-ult-banner="off"]` hide rule. Portrait `#hud-tutorial` uses `left`/`right` insets with `transform: none` (`>= 300px` wide, `<= 2` lines, 1-tap `#hud-tutorial-toggle`). Mobile touch controls are `>= 44x44px`. | `src/ui/hud-overlays.ts` (architecture) · `hud-contract` (`npm run test:guards`) · `npm run test:live` (844x390, 390x844, 1280x720) |
+| **Duplicate overlay CSS & `!important` creep** | Each top-level overlay selector in `src/styles.css` is defined once; never duplicate a selector or use inline `width`/`height`/`font-size` in `src/ui/hud.ts` to override layout. | `css-overlay-duplicates`, `cssImportant` & `hudInlineDimStyles` ratchets (`npm run test:guards`) |
+| **Stale 3-act assumptions in a 5-act game** | Never compare `act >= 3` or hardcode "3 acts" in UI, i18n, or monetization copy. Use `ACT_COUNT`, `FINAL_ACT`, and `isFinalAct(act, endlessDepth)` from `src/data/constants.ts`. | `src/data/constants.ts` (single owner) · `act-count` + `actNumericComparisons` / `staleActPhrases` ratchets (`npm run test:guards`) · `scripts/test-systems.mjs` |
+| **Version drift across web / mobile manifests** | Never hand-edit version strings in `package-lock.json`, `src/data/constants.ts`, `index.html`, `android/app/build.gradle`, or `ios/App/App.xcodeproj/project.pbxproj`. Edit `package.json` and run `npm run sync-version`. | `scripts/sync-version.mjs` · `version-sync` (`npm run test:guards`) |
+| **Third-party IP naming leaks** | Never introduce banned third-party game titles in code, comments, tests, docs, metadata, or `dist/`. Always use the original brand (`"铁壁突袭"` / `"Iron Assault"` via `t('contra.modeTitle')`). | `ip-scrub` (`npm run test:guards` & `scripts/test-platform.mjs`, scanning repo + `dist/`) |
+| **Canvas hot-path & DOM churn regressions** | Never use `ctx.shadowBlur` in `src/render/` (use zero-blur layered halos in `src/render/vfx.ts`). Patch cached DOM nodes in `src/ui/hud.ts` instead of rebuilding `innerHTML` per frame. | `render-perf` & `hudInnerHtmlAssignments` ratchet (`npm run test:guards`) · `npm run test:live` DOM mutation budget (`<= 140/s`) |
+| **Stuck touch / pointer / keyboard inputs** | Every touch/pointer session, aim/cancel chip, and virtual key state must reset cleanly on `pointercancel`, `window.blur`, and `document.visibilitychange` (`hidden`), leaving `inputNeutral === true`. | `src/ui/touch-controls.ts` & `src/main.ts` · `npm run test:live` (`pointerChecks`) |
+| **Combat & AI state regressions** | Hero/P2 deaths must never increment `enemiesKilled` or spawn enemy loot. Room hazards must throttle enemy damage ticks. Bespoke-AI enemies (`assault_trooper`, `turret_bunker`) must fire reliably without depending on standard combat tokens. Local 2P dash must persist beyond 1 frame and preserve P1 combo state. | `scripts/test-combat.mjs` (`testRegressionsV310`) |
+| **Cloud save, leaderboard & co-op integrity** | `ACCLOUD3:` cloud bundles must strip and ignore entitlements/redeemed codes so device entitlements cannot be forged or wiped. Ascending boards (`time_trial`, `boss_rush`) must reject `<= 0` / non-finite scores and honor live server ranks. Co-op wire messages must validate `partnerClassId` and peer count. | `scripts/test-platform.mjs` |
+| **Modal accessibility & headless safety** | Modals use `enhanceModalA11y` (`src/ui/a11y-modal.ts`) for dialog roles, Esc close, and focus return, and must degrade to a no-op cleanup when called in headless DOM mocks. | `src/ui/a11y-modal.ts` · `scripts/test-progression.mjs` |
+
+## Guard Exceptions & Ratchets
+
+- **Ratchets (`scripts/guards/baseline.json`)** may only go **down**. Never raise a baseline number to make a failing check pass—fix the change. When a refactor reduces a count, tighten it with:
+  ```bash
+  node scripts/test-guards.mjs --update-baseline
+  ```
+- **Inline exceptions** require a reason, an expiry date, and human approval on the offending line or the line immediately above it:
+  ```ts
+  // guard-allow: <rule-id> reason="<why>" expires=YYYY-MM-DD approved-by=<human>
+  ```
+  Expired or malformed `guard-allow` comments fail `npm run test:guards`.
+
+## Judgment Calls (Not Automated)
+
+- Keep ZH/EN game copy idiomatic, concise, and consistent with `src/platform/i18n.ts`—avoid verbose explanations inside combat overlays.
+- Preserve responsive layouts across landscape touch (`844x390`), portrait touch (`390x844`), and desktop (`1280x720`) whenever touching UI components or `src/styles.css`.
+- Verify visual polish (silhouette readability, VFX contrast, audio balance) in a real browser session before release.

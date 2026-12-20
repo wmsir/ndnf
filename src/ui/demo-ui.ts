@@ -8,6 +8,7 @@
 import type { ClassId } from '../types.ts';
 import { getLocale, t, type Locale } from '../platform/i18n.ts';
 import { trackTelemetry } from '../platform/telemetry.ts';
+import { enhanceModalA11y } from './a11y-modal.ts';
 
 function esc(s: string): string {
   return s
@@ -195,4 +196,5 @@ export function mountDemoCompleteModal(
   container.querySelector('#demo-replay-cta')?.addEventListener('click', () => {
     opts.onReplayAct1();
   });
+  enhanceModalA11y(container, { onEscape: opts.onReplayAct1 });
 }

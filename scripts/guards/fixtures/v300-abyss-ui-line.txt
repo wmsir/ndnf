@@ -1,0 +1,2 @@
+// frozen from git 906f6ae src/ui/abyss-ui.ts:87
+          奖励：金币 +${pct(eff.goldMult)} · 结晶 +${pct(eff.crystalMult)} · 灵魂 +${pct(eff.soulMult)} · 每间房额外掉装备 ${Math.round(eff.bonusDropChance * 100)}% · 打通三幕得 ${covenantClearShards(eff.heat)} ${ICON_SHARD}

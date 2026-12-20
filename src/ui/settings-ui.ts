@@ -6,7 +6,9 @@ import type {
   GamepadGlyphPref,
   HudScaleLevel,
   IntensityLevel,
+  UltBannerStyle,
 } from '../platform/accessibility.ts';
+import { enhanceModalA11y } from './a11y-modal.ts';
 import {
   ACTION_IDS,
   ACTION_META,
@@ -273,6 +275,23 @@ export function mountSettingsModal(
                     .join('')}
                 </div>
               </div>
+              <div>
+                <div class="settings-hint" style="margin-bottom:4px">${esc(loc === 'en-US' ? 'Awakening Cut-In Banner (Never blocks playfield on mobile)' : '奥义播报样式（手机端永不遮挡主战场）')}</div>
+                <div class="settings-seg-row">
+                  ${(
+                    [
+                      ['auto', loc === 'en-US' ? 'Auto (Slim Mobile)' : '自动（手机精简）'],
+                      ['compact', loc === 'en-US' ? 'Top Ribbon' : '顶部精简条'],
+                      ['off', loc === 'en-US' ? 'Off' : '关闭播报'],
+                    ] as Array<[UltBannerStyle, string]>
+                  )
+                    .map(
+                      ([mode, label]) =>
+                        `<button class="diff-btn ${a11y.ultBannerStyle === mode ? 'active' : ''}" data-a11y-ult="${mode}" type="button">${esc(label)}</button>`,
+                    )
+                    .join('')}
+                </div>
+              </div>
               <div class="settings-toggle-grid">
                 <button class="audio-toggle-btn ${a11y.showDamageNumbers ? '' : 'is-synth'}" data-a11y-bool="showDamageNumbers" type="button">
                   ${esc(a11y.showDamageNumbers ? tr('settings.a11y.dmgOn') : tr('settings.a11y.dmgOff'))}
@@ -286,7 +305,10 @@ export function mountSettingsModal(
                 <button class="audio-toggle-btn ${a11y.assistMode ? 'is-synth' : ''}" data-a11y-bool="assistMode" type="button" title="${esc(tr('settings.a11y.assistTip'))}">
                   ${esc(a11y.assistMode ? tr('settings.a11y.assistOn') : tr('settings.a11y.assistOff'))}
                 </button>
-                <button class="audio-toggle-btn ${a11y.showPerfHud ? 'is-synth' : ''}" data-a11y-bool="showPerfHud" type="button" style="grid-column:1 / -1" title="${esc(tr('settings.a11y.perfHudTip'))}">
+                <button class="audio-toggle-btn ${a11y.minimalCombatPrompts ? 'is-synth' : ''}" data-a11y-bool="minimalCombatPrompts" type="button" title="${esc(loc === 'en-US' ? 'Start tutorial/coach collapsed and hide low-priority tips' : '默认折叠战斗引导与低优先级战术提示，保持主战场最清透')}">
+                  ${esc(a11y.minimalCombatPrompts ? (loc === 'en-US' ? 'Minimal Prompts: ON' : '战斗提示精简：开启') : (loc === 'en-US' ? 'Minimal Prompts: OFF' : '战斗提示精简：关闭'))}
+                </button>
+                <button class="audio-toggle-btn ${a11y.showPerfHud ? 'is-synth' : ''}" data-a11y-bool="showPerfHud" type="button" title="${esc(tr('settings.a11y.perfHudTip'))}">
                   ${esc(a11y.showPerfHud ? tr('settings.a11y.perfHudOn') : tr('settings.a11y.perfHudOff'))}
                 </button>
               </div>
@@ -393,7 +415,7 @@ export function mountSettingsModal(
             <div style="font-size:14px;font-weight:800;color:#d6a9ff">${summary.storeViews}</div>
           </div>
         </div>
-        <textarea class="code-input ui-hidden" id="settings-telemetry-json-box" rows="3" readonly></textarea>
+        <textarea class="code-input ui-hidden" id="settings-telemetry-json-box" rows="3" readonly aria-label="${esc(tr('settings.telemetry.title'))}"></textarea>
       </section>
     `;
 
@@ -411,8 +433,8 @@ export function mountSettingsModal(
             <button class="iron-btn" id="settings-copy" type="button" disabled>${esc(tr('settings.saves.copyBtn'))}</button>
             ${view.canOpenSavesFolder && handlers.onOpenSavesFolder && (!view.saveSlots || view.saveSlots.length === 0) ? `<button class="iron-btn" id="settings-open-saves-dir" type="button">${esc(tr('settings.saves.openFolder'))}</button>` : ''}
           </div>
-          <textarea class="code-input" id="settings-export-box" rows="2" readonly placeholder="${esc(tr('settings.saves.exportPlaceholder'))}"></textarea>
-          <textarea class="code-input" id="settings-import-box" rows="2" placeholder="${esc(tr('settings.saves.importPlaceholder'))}"></textarea>
+          <textarea class="code-input" id="settings-export-box" rows="2" readonly aria-label="${esc(tr('settings.saves.exportPlaceholder'))}" placeholder="${esc(tr('settings.saves.exportPlaceholder'))}"></textarea>
+          <textarea class="code-input" id="settings-import-box" rows="2" aria-label="${esc(tr('settings.saves.importPlaceholder'))}" placeholder="${esc(tr('settings.saves.importPlaceholder'))}"></textarea>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="iron-btn" id="settings-import" type="button">${esc(tr('settings.saves.importBtn'))}</button>
             ${handlers.onOpenLegal ? `<button class="iron-btn" id="settings-legal-btn" type="button">${esc(tr('settings.saves.legalBtn'))}</button>` : ''}
@@ -467,7 +489,7 @@ export function mountSettingsModal(
             ${tabDefs
               .map(
                 (tab) =>
-                  `<button class="hub-tab-btn ${tab.id === activeDef.id ? 'active' : ''}" data-settings-tab="${tab.id}" type="button" role="tab">${esc(tab.label)}</button>`,
+                  `<button class="hub-tab-btn ${tab.id === activeDef.id ? 'active' : ''}" data-settings-tab="${tab.id}" type="button" role="tab" aria-selected="${tab.id === activeDef.id ? 'true' : 'false'}">${esc(tab.label)}</button>`,
               )
               .join('')}
           </div>
@@ -485,11 +507,18 @@ export function mountSettingsModal(
         if (nextTab && nextTab !== activeSettingsTab) {
           activeSettingsTab = nextTab;
           renderTabContent();
+          container.querySelector<HTMLButtonElement>(`[data-settings-tab="${nextTab}"]`)?.focus();
         }
       });
     });
 
     wireCurrentTab(loc);
+    enhanceModalA11y(container, {
+      onEscape: () => {
+        clearActiveRebind();
+        handlers.onClose();
+      },
+    });
   };
 
   const wireCurrentTab = (loc: Locale): void => {
@@ -552,6 +581,14 @@ export function mountSettingsModal(
           if (val) onUpdateA11y({ gamepadGlyph: val });
         });
       });
+      container.querySelectorAll<HTMLButtonElement>('[data-a11y-ult]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = btn.dataset.a11yUlt as UltBannerStyle;
+          if (val === 'auto' || val === 'compact' || val === 'off') {
+            onUpdateA11y({ ultBannerStyle: val });
+          }
+        });
+      });
       container.querySelectorAll<HTMLButtonElement>('[data-a11y-bool]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const key = btn.dataset.a11yBool as
@@ -559,12 +596,15 @@ export function mountSettingsModal(
             | 'reduceFlash'
             | 'colorblindMode'
             | 'assistMode'
+            | 'minimalCombatPrompts'
             | 'showPerfHud';
           if (key === 'showDamageNumbers') onUpdateA11y({ showDamageNumbers: !a11y.showDamageNumbers });
           else if (key === 'reduceFlash') onUpdateA11y({ reduceFlash: !a11y.reduceFlash });
           else if (key === 'colorblindMode') onUpdateA11y({ colorblindMode: !a11y.colorblindMode });
           else if (key === 'assistMode') onUpdateA11y({ assistMode: !a11y.assistMode });
-          else if (key === 'showPerfHud') onUpdateA11y({ showPerfHud: !a11y.showPerfHud });
+          else if (key === 'minimalCombatPrompts') {
+            onUpdateA11y({ minimalCombatPrompts: !a11y.minimalCombatPrompts });
+          } else if (key === 'showPerfHud') onUpdateA11y({ showPerfHud: !a11y.showPerfHud });
         });
       });
     }
@@ -795,6 +835,7 @@ export function mountPauseModal(
     confirmBox?.classList.add('ui-hidden');
   });
   container.querySelector('#pause-abandon-yes')?.addEventListener('click', handlers.onAbandon);
+  enhanceModalA11y(container, { onEscape: handlers.onResume });
 }
 
 export function mountLegalModal(
@@ -831,6 +872,7 @@ export function mountLegalModal(
     </div>
   `;
   container.querySelector('#legal-close')?.addEventListener('click', onClose);
+  enhanceModalA11y(container, { onEscape: onClose });
 }
 
 export function mountConfirmModal(
@@ -852,4 +894,5 @@ export function mountConfirmModal(
   `;
   container.querySelector('#confirm-yes')?.addEventListener('click', opts.onConfirm);
   container.querySelector('#confirm-no')?.addEventListener('click', opts.onCancel);
+  enhanceModalA11y(container, { onEscape: opts.onCancel });
 }

@@ -10,6 +10,7 @@ import {
   COMBO_RANK_THRESHOLDS,
   LAYERS_PER_ACT,
   RARITY_META,
+  isFinalAct,
 } from '../data/constants.ts';
 import { getAspectDef } from '../data/aspects.ts';
 import { getRelicDef } from '../data/relics.ts';
@@ -17,6 +18,8 @@ import { CONTRA_POWERUP_META, CONTRA_WEAPON_DEFS } from '../systems/contra.ts';
 import { assets } from '../render/assets.ts';
 import { renderElementalBondBar } from './boon-ui.ts';
 import { getSkillIconSvg } from './skill-icons.ts';
+import { HudOverlayManager } from './hud-overlays.ts';
+import { enhanceModalA11y } from './a11y-modal.ts';
 import {
   ICON_CRYSTAL,
   ICON_GOLD,
@@ -138,6 +141,9 @@ export class CombatHudView {
   private lastObjSig = '';
   private tutorialActive = false;
   private isDemo = false;
+  private overlays = new HudOverlayManager();
+  private stageShell: HTMLElement | null = null;
+  private challengeTextRaw: string | null = null;
 
   // Cached static DOM references (populated once in renderShell -> ZERO querySelector in update)
   private elHpFill: HTMLElement | null = null;
@@ -162,8 +168,11 @@ export class CombatHudView {
   private elGoTitle: HTMLElement | null = null;
   private elGoSub: HTMLElement | null = null;
   private elCoachPill: HTMLElement | null = null;
+  private elCoachText: HTMLElement | null = null;
+  private elCoachDismiss: HTMLButtonElement | null = null;
   private elChallenge: HTMLElement | null = null;
   private elTutorialBox: HTMLElement | null = null;
+  private elTutorialToggle: HTMLButtonElement | null = null;
   private elTutorialStep: HTMLElement | null = null;
   private elTutorialText: HTMLElement | null = null;
   private elPotHpBtn: HTMLElement | null = null;
@@ -189,6 +198,7 @@ export class CombatHudView {
   private elMobileBondWrap: HTMLElement | null = null;
   private elCutin: HTMLElement | null = null;
   private elCutinTitle: HTMLElement | null = null;
+  private elCutinDismiss: HTMLButtonElement | null = null;
   private elPerfBadge: HTMLElement | null = null;
   private elSkillDock: HTMLElement | null = null;
   private elContraBar: HTMLElement | null = null;
@@ -279,6 +289,7 @@ export class CombatHudView {
   private lastModSig = '';
   private lastModVisible = false;
   private contraModeActive = false;
+  private lastTutorialCollapsed = false;
 
   constructor(
     root: HTMLElement,
@@ -294,12 +305,75 @@ export class CombatHudView {
   }
 
   setClassDef(classDef: ClassDef): void {
+    this.clearTimers();
     this.classDef = classDef;
     this.renderShell();
   }
 
   triggerCutIn(moveName: string): void {
     this.cutInMoveName = moveName;
+  }
+
+  /** Immediately hides the Awakening cut-in ribbon (e.g. pause, modal open, room end, or user ✕). */
+  dismissCutIn(): void {
+    this.overlays.dismissCutIn();
+    if (this.elCutin && this.lastCutinVisible) {
+      this.lastCutinVisible = false;
+      this.elCutin.classList.add('ui-hidden');
+    } else if (this.elCutin && !this.elCutin.classList.contains('ui-hidden')) {
+      this.elCutin.classList.add('ui-hidden');
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.potHpPressTimer !== null) {
+      window.clearTimeout(this.potHpPressTimer);
+      this.potHpPressTimer = null;
+    }
+    if (this.potMpPressTimer !== null) {
+      window.clearTimeout(this.potMpPressTimer);
+      this.potMpPressTimer = null;
+    }
+    for (const slot of this.skillSlots) {
+      if (slot.pressTimer !== null) {
+        window.clearTimeout(slot.pressTimer);
+        slot.pressTimer = null;
+      }
+      if (slot.castTimer !== null) {
+        window.clearTimeout(slot.castTimer);
+        slot.castTimer = null;
+      }
+      if (slot.rejectTimer !== null) {
+        window.clearTimeout(slot.rejectTimer);
+        slot.rejectTimer = null;
+      }
+      if (slot.readyTimer !== null) {
+        window.clearTimeout(slot.readyTimer);
+        slot.readyTimer = null;
+      }
+    }
+  }
+
+  /** Cleans up all active HUD timers and DOM on combat exit/restart. */
+  destroy(): void {
+    this.clearTimers();
+    this.dismissCutIn();
+    this.overlays.reset(false);
+    this.resetDirtyCaches();
+    this.root.textContent = '';
+  }
+
+  private applyTutorialCollapse(): void {
+    const collapsed = this.overlays.isTutorialCollapsed();
+    if (collapsed === this.lastTutorialCollapsed && this.elTutorialBox) {
+      return;
+    }
+    this.lastTutorialCollapsed = collapsed;
+    this.elTutorialBox?.classList.toggle('is-collapsed', collapsed);
+    if (this.elTutorialToggle) {
+      this.elTutorialToggle.textContent = collapsed ? '🧭 引导' : '−';
+      this.elTutorialToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    }
   }
 
   /** Tactile press pulse when keyboard/gamepad/click triggers a skill or potion slot. */
@@ -488,6 +562,8 @@ export class CombatHudView {
     this.lastModSig = '';
     this.lastModVisible = false;
     this.contraModeActive = false;
+    this.lastTutorialCollapsed = false;
+    this.challengeTextRaw = null;
   }
 
   private renderShell(): void {
@@ -501,7 +577,7 @@ export class CombatHudView {
         const elClass = sk.elementHint ? `el-${sk.elementHint}` : '';
         const shortName = sk.shortName ?? sk.name.replace(/[·•\s]/g, '').slice(0, 4);
         return `
-      <button class="skill-slot-btn ${isAwk ? 'is-awakening' : ''} ${elClass}" data-skill-key="${sk.key}" title="${esc(sk.name)} (${isAwk ? '觉醒100%' : `${sk.mp} MP`}) - ${esc(sk.desc)}" type="button">
+      <button class="skill-slot-btn ${isAwk ? 'is-awakening' : ''} ${elClass}" data-skill-key="${sk.key}" aria-label="${esc(sk.name)} (${isAwk ? '觉醒100%' : `${sk.mp} MP`})" type="button">
         <span class="skill-key-tag" data-skill-key-label="${sk.key}">${sk.key}</span>
         <span class="skill-medallion-core">
           <span class="skill-medallion-svg">${getSkillIconSvg(sk.moveId)}</span>
@@ -516,6 +592,9 @@ export class CombatHudView {
       .join('');
 
     this.resetDirtyCaches();
+    const minimalInit =
+      typeof document !== 'undefined' && document.documentElement.dataset.minimalPrompts === '1';
+    this.overlays.reset(minimalInit);
 
     this.root.innerHTML = `
       <div class="combat-hud" id="combat-hud-root">
@@ -525,11 +604,11 @@ export class CombatHudView {
               <div class="hud-player-box">
                 <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" />
                 <div class="orb-pair">
-                  <div class="liquid-orb" title="生命值 HP">
+                  <div class="liquid-orb" aria-label="生命值 HP">
                     <div class="liquid-orb-fill hp" id="hud-hp-fill" style="height:100%"></div>
                     <span class="liquid-orb-text" id="hud-hp-text">100%</span>
                   </div>
-                  <div class="liquid-orb" title="魔法值 MP">
+                  <div class="liquid-orb" aria-label="魔法值 MP">
                     <div class="liquid-orb-fill mp" id="hud-mp-fill" style="height:100%"></div>
                     <span class="liquid-orb-text" id="hud-mp-text">100%</span>
                   </div>
@@ -569,8 +648,8 @@ export class CombatHudView {
               <div class="hud-contra-bar is-hidden" id="hud-contra-bar" aria-live="off">
                 <span class="hud-contra-lives" id="hud-contra-lives">❤️ ×3</span>
                 <span class="hud-contra-weapon" id="hud-contra-weapon">基础武器</span>
-                <button class="hud-contra-btn" id="hud-contra-swap-btn" type="button" title="切换备用武器 [R]" disabled>🔁 R</button>
-                <button class="hud-contra-btn is-bomb" id="hud-contra-bomb-btn" type="button" title="破晓清屏轰炸 [B]">💣×2</button>
+                <button class="hud-contra-btn" id="hud-contra-swap-btn" type="button" aria-label="切换备用武器 [R]" disabled>🔁 R</button>
+                <button class="hud-contra-btn is-bomb" id="hud-contra-bomb-btn" type="button" aria-label="破晓清屏轰炸 [B]">💣×2</button>
                 <span class="hud-contra-barrier is-hidden" id="hud-contra-barrier">🛡️ 0.0s</span>
                 <div class="hud-contra-progress">
                   <div class="hud-contra-progress-track">
@@ -591,9 +670,9 @@ export class CombatHudView {
                 <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">${esc(t('hud.wave', { current: 1, total: 1 }))}</span>
                 <span id="hud-enemy-badge" style="color:#ff8699;font-weight:800">${esc(t('hud.enemiesLeft', { count: 0 }))}</span>
                 <span id="hud-mult-badge" style="color:#ff9d3b;font-weight:700">×1.0</span>
-                <button class="audio-toggle-btn" id="hud-audio-btn" type="button">${esc(t('title.audioFlow'))}</button>
-                <button class="iron-btn mobile-only-btn" id="hud-fullscreen-btn" style="padding:3px 8px;font-size:11px" type="button">⛶ ${esc(t('hud.fullscreen'))}</button>
-                <button class="iron-btn" id="hud-pause-btn" style="padding:3px 8px;font-size:11px" type="button" title="${esc(t('hud.pause'))} [Esc / P]">⏸ ${esc(t('hud.pause'))}</button>
+                <button class="audio-toggle-btn" id="hud-audio-btn" type="button" aria-label="${esc(t('title.audioFlow'))}">${esc(t('title.audioFlow'))}</button>
+                <button class="iron-btn mobile-only-btn hud-top-btn" id="hud-fullscreen-btn" type="button" aria-label="${esc(t('hud.fullscreen'))}">⛶ ${esc(t('hud.fullscreen'))}</button>
+                <button class="iron-btn hud-top-btn" id="hud-pause-btn" type="button" aria-label="${esc(t('hud.pause'))}">⏸ ${esc(t('hud.pause'))}</button>
               </div>
               <div class="combo-badge-box" id="hud-combo-box" data-fever-tier="0">
                 <div class="combo-rank-letter" id="hud-rank-letter" style="color:#6b7280">F</div>
@@ -605,22 +684,28 @@ export class CombatHudView {
           </div>
 
           <div class="hud-center-stack" id="hud-center-stack">
-            <div class="hud-objective-pill ui-hidden" id="hud-objective-pill"></div>
-            <div class="hud-wave-banner ui-hidden" id="hud-wave-banner"></div>
-            <div class="hud-multikill-pill ui-hidden" id="hud-multikill-pill"></div>
-            <div class="hud-coach-pill ui-hidden" id="hud-coach-pill"></div>
-            <div class="hud-challenge-timer ui-hidden" id="hud-challenge"></div>
+            <div class="hud-objective-pill ui-hidden" id="hud-objective-pill" data-hud-slot="dock-bottom"></div>
+            <div class="hud-wave-banner ui-hidden" id="hud-wave-banner" data-hud-slot="dock-bottom" role="status" aria-live="polite"></div>
+            <div class="hud-multikill-pill ui-hidden" id="hud-multikill-pill" data-hud-slot="dock-bottom"></div>
+            <div class="hud-coach-pill ui-hidden" id="hud-coach-pill" data-hud-slot="dock-bottom" role="status" aria-live="polite">
+              <span class="hud-coach-text" id="hud-coach-text"></span>
+              <button class="hud-coach-dismiss" id="hud-coach-dismiss" type="button" aria-label="收起提示">✕</button>
+            </div>
+            <div class="hud-challenge-timer ui-hidden" id="hud-challenge" data-hud-slot="dock-bottom"></div>
           </div>
         </div>
 
-        <div class="hud-go-banner ui-hidden" id="hud-go-banner">
+        <div class="hud-go-banner ui-hidden" id="hud-go-banner" data-hud-slot="rail-r">
           <div class="hud-go-title" id="hud-go-title">推进 ❯❯</div>
           <div class="hud-go-sub" id="hud-go-sub">向右推进</div>
         </div>
-        <div class="hud-tutorial ui-hidden" id="hud-tutorial">
-          <div class="hud-tutorial-step" id="hud-tutorial-step"></div>
-          <div class="hud-tutorial-text" id="hud-tutorial-text"></div>
-          <button class="iron-btn" id="hud-tutorial-skip" type="button">跳过引导</button>
+        <div class="hud-tutorial ui-hidden ${minimalInit ? 'is-collapsed' : ''}" id="hud-tutorial" data-hud-slot="dock-bottom" role="status" aria-live="polite">
+          <button class="iron-btn hud-tutorial-toggle" id="hud-tutorial-toggle" type="button" aria-label="收起或展开引导" aria-expanded="${minimalInit ? 'false' : 'true'}">${minimalInit ? '🧭 引导' : '−'}</button>
+          <div class="hud-tutorial-body">
+            <div class="hud-tutorial-step" id="hud-tutorial-step"></div>
+            <div class="hud-tutorial-text" id="hud-tutorial-text"></div>
+          </div>
+          <button class="iron-btn hud-tutorial-skip" id="hud-tutorial-skip" type="button" aria-label="跳过引导">跳过</button>
         </div>
 
         <div class="combat-hud-bottom">
@@ -629,12 +714,12 @@ export class CombatHudView {
           <div class="skill-dock" id="hud-skill-dock">
             ${skillBtns}
             <div class="skill-dock-divider"></div>
-            <button class="skill-slot-btn pot-slot" id="hud-pot-hp" type="button" title="使用生命药水 [Q]">
+            <button class="skill-slot-btn pot-slot" id="hud-pot-hp" type="button" aria-label="使用生命药水 [Q]">
               <span class="skill-key-tag" id="hud-pot-hp-key">Q</span>
               <span class="skill-medallion-core pot-core hp">${ICON_HP_POT}</span>
               <span id="hud-pot-hp-cnt" class="skill-slot-cost" style="color:#ff8699">×3</span>
             </button>
-            <button class="skill-slot-btn pot-slot" id="hud-pot-mp" type="button" title="使用魔力药水 [E]">
+            <button class="skill-slot-btn pot-slot" id="hud-pot-mp" type="button" aria-label="使用魔力药水 [E]">
               <span class="skill-key-tag" id="hud-pot-mp-key">E</span>
               <span class="skill-medallion-core pot-core mp">${ICON_MP_POT}</span>
               <span id="hud-pot-mp-cnt" class="skill-slot-cost" style="color:#7ec8ff">×3</span>
@@ -646,13 +731,14 @@ export class CombatHudView {
           </div>
         </div>
 
-        <div class="awakening-cutin ui-hidden" id="hud-cutin">
+        <div class="awakening-cutin ui-hidden" id="hud-cutin" data-hud-slot="ribbon-top" aria-hidden="true">
           <div class="awakening-cutin-strip">
-            <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:160px;height:160px;border-radius:12px;border:3px solid #ffe49e;object-fit:cover;box-shadow:0 0 30px rgba(255,215,100,0.6)" />
-            <div>
-              <div style="font-size:14px;letter-spacing:0.28em;color:#fff2c6;font-weight:800">深渊觉醒奥义</div>
-              <div id="hud-cutin-title" style="font-size:40px;font-weight:900;color:#ffffff;font-family:var(--font-display);text-shadow:0 4px 16px rgba(0,0,0,0.85)">${esc(this.classDef.skills[4]?.name ?? '觉醒奥义')}</div>
+            <img class="awakening-cutin-portrait" src="${esc(portraitUrl)}" alt=""${this.classDef.portraitFilter ? ` style="filter:${esc(this.classDef.portraitFilter)}"` : ''} />
+            <div class="awakening-cutin-copy">
+              <div class="awakening-cutin-eyebrow">深渊觉醒奥义</div>
+              <div id="hud-cutin-title" class="awakening-cutin-title">${esc(this.classDef.skills[4]?.name ?? '觉醒奥义')}</div>
             </div>
+            <button class="awakening-cutin-dismiss" id="hud-cutin-dismiss" type="button" aria-label="收起奥义播报">✕</button>
           </div>
         </div>
       </div>
@@ -660,6 +746,8 @@ export class CombatHudView {
 
     // Cache every single HUD element ref ONCE so update() performs ZERO querySelector calls
     const q = <T extends HTMLElement>(sel: string): T | null => this.root.querySelector<T>(sel);
+    this.stageShell = this.root.closest<HTMLElement>('.stage-shell');
+    this.lastTutorialCollapsed = minimalInit;
     this.elHpFill = q('#hud-hp-fill');
     this.elMpFill = q('#hud-mp-fill');
     this.elHpText = q('#hud-hp-text');
@@ -682,8 +770,11 @@ export class CombatHudView {
     this.elGoTitle = q('#hud-go-title');
     this.elGoSub = q('#hud-go-sub');
     this.elCoachPill = q('#hud-coach-pill');
+    this.elCoachText = q('#hud-coach-text');
+    this.elCoachDismiss = q<HTMLButtonElement>('#hud-coach-dismiss');
     this.elChallenge = q('#hud-challenge');
     this.elTutorialBox = q('#hud-tutorial');
+    this.elTutorialToggle = q<HTMLButtonElement>('#hud-tutorial-toggle');
     this.elTutorialStep = q('#hud-tutorial-step');
     this.elTutorialText = q('#hud-tutorial-text');
     this.elPotHpBtn = q('#hud-pot-hp');
@@ -707,6 +798,7 @@ export class CombatHudView {
     this.elMobileBondWrap = q('#hud-bond-mobile');
     this.elCutin = q('#hud-cutin');
     this.elCutinTitle = q('#hud-cutin-title');
+    this.elCutinDismiss = q<HTMLButtonElement>('#hud-cutin-dismiss');
     this.elPerfBadge = q('#hud-perf-badge');
     this.elSkillDock = q('#hud-skill-dock');
     this.elContraBar = q('#hud-contra-bar');
@@ -776,6 +868,22 @@ export class CombatHudView {
     q('#hud-tutorial-skip')?.addEventListener('click', () => {
       this.handlers.onSkipTutorial?.();
     });
+    this.elTutorialToggle?.addEventListener('click', () => {
+      this.overlays.toggleTutorialCollapsed();
+      this.applyTutorialCollapse();
+    });
+    this.elCutinDismiss?.addEventListener('click', () => {
+      this.dismissCutIn();
+    });
+    this.elCoachDismiss?.addEventListener('click', () => {
+      if (this.lastCoachText) {
+        this.overlays.dismissCoach(this.lastCoachText);
+      }
+      if (this.elCoachPill) {
+        this.lastCoachClass = 'hud-coach-pill ui-hidden';
+        this.elCoachPill.className = this.lastCoachClass;
+      }
+    });
     this.elContraSwapBtn?.addEventListener('click', () => {
       this.handlers.onSwapWeapon?.();
     });
@@ -786,6 +894,7 @@ export class CombatHudView {
 
   /** Challenge-mode stopwatch / stage label; null hides it. */
   setChallengeText(text: string | null): void {
+    this.challengeTextRaw = text;
     const el = this.elChallenge;
     if (!el) return;
     if (!text) {
@@ -815,7 +924,11 @@ export class CombatHudView {
       if (!box.classList.contains('ui-hidden')) box.classList.add('ui-hidden');
       return;
     }
-    const label = `新手引导 ${effective.index + 1}/${effective.total}`;
+    const minimalPrompts =
+      typeof document !== 'undefined' && document.documentElement.dataset.minimalPrompts === '1';
+    this.overlays.syncMinimalPrompts(minimalPrompts);
+    this.applyTutorialCollapse();
+    const label = `引导 ${effective.index + 1}/${effective.total}`;
     if (this.elTutorialStep && this.elTutorialStep.textContent !== label) {
       this.elTutorialStep.textContent = label;
     }
@@ -843,7 +956,7 @@ export class CombatHudView {
             <div class="boss-hp-under" style="width:100%;opacity:0.65"></div>
             <div class="boss-hp-top" style="width:100%"></div>
           </div>
-          <div class="hud-boss-armor is-hidden" id="hud-boss-armor" title="装甲护盾">
+          <div class="hud-boss-armor is-hidden" id="hud-boss-armor" aria-label="装甲护盾">
             <div class="hud-boss-armor-fill" data-boss-armor-fill style="width:0%"></div>
           </div>
           ${
@@ -955,7 +1068,8 @@ export class CombatHudView {
       }
     }
 
-    const awkPct = `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`;
+    const awkInt = Math.max(0, Math.min(100, Math.floor(p.awakeningCharge)));
+    const awkPct = `${awkInt}%`;
     if (awkPct !== this.lastAwkPct) {
       this.lastAwkPct = awkPct;
       if (this.elAwkFill) this.elAwkFill.style.width = awkPct;
@@ -1144,11 +1258,14 @@ export class CombatHudView {
       }
     }
 
-    // Active Relics & Endless Mutators Mod Strip (rebuilt ONLY on signature change)
+    // Active Relics & Endless Mutators Mod Strip (rebuilt ONLY on signature change; hidden on mobile during Boss/Assault)
+    const isMobileViewport = Boolean(this.stageShell?.classList.contains('is-mobile'));
     if (this.elModStrip) {
       const relics = snap.activeRelicIds ?? [];
       const muts = snap.activeMutators ?? [];
-      const showMod = relics.length > 0 || muts.length > 0;
+      const showMod =
+        (relics.length > 0 || muts.length > 0) &&
+        !(isMobileViewport && (Boolean(snap.boss) || isContra));
       if (showMod !== this.lastModVisible) {
         this.lastModVisible = showMod;
         this.elModStrip.classList.toggle('is-hidden', !showMod);
@@ -1160,10 +1277,10 @@ export class CombatHudView {
           const chips: string[] = [];
           for (const rid of relics.slice(0, 4)) {
             const def = getRelicDef(rid);
-            if (def) chips.push(`<span class="hud-mod-chip" title="${esc(def.desc)} ${esc(def.curseDesc)}">${def.icon} ${esc(def.name)}</span>`);
+            if (def) chips.push(`<span class="hud-mod-chip" aria-label="${esc(def.name)}">${def.icon} ${esc(def.name)}</span>`);
           }
           for (const m of muts.slice(0, 3)) {
-            chips.push(`<span class="hud-mod-chip" style="border-color:${m.color}" title="${esc(m.desc)}">${m.icon} ${esc(m.name)}</span>`);
+            chips.push(`<span class="hud-mod-chip" style="border-color:${m.color}" aria-label="${esc(m.name)}">${m.icon} ${esc(m.name)}</span>`);
           }
           this.elModStrip.innerHTML = chips.join('');
         }
@@ -1187,8 +1304,61 @@ export class CombatHudView {
         this.elEnemyBadge.textContent = wantEnemy;
       }
     }
+
+    // Centralized overlay arbitration (Ult auto-collapse + single-slot mobile banners)
+    const ultBannerPref =
+      typeof document !== 'undefined' ? (document.documentElement.dataset.ultBanner ?? 'auto') : 'auto';
+    const minimalPrompts =
+      typeof document !== 'undefined' && document.documentElement.dataset.minimalPrompts === '1';
+    this.overlays.syncMinimalPrompts(minimalPrompts);
+
+    const cutinTimerActive = snap.awakeningCutInTimer > 0 && ultBannerPref !== 'off';
+    const { shouldAutoCollapse } = this.overlays.syncCutInTimer(cutinTimerActive);
+    if (shouldAutoCollapse) {
+      this.applyTutorialCollapse();
+      if (this.lastCoachText) {
+        this.overlays.dismissCoach(this.lastCoachText);
+      }
+    } else if (this.tutorialActive) {
+      this.applyTutorialCollapse();
+    }
+    const showCutin = cutinTimerActive && !this.overlays.isCutInDismissed();
+
+    const nav = snap.navigation;
+    const trial = snap.roomTrial ?? null;
+    const objText = nav?.objectiveText ?? '';
+    const waveWant = snap.waveBannerTimer > 0 && Boolean(snap.waveBannerText);
+    const mkWant = Boolean(snap.multiKill && snap.multiKill.timer > 0);
+    const rawCoachHint = snap.coachHint ?? null;
+    if (rawCoachHint) {
+      this.overlays.clearCoachDismissIfChanged(rawCoachHint.text);
+    }
+    const coachCandidate =
+      rawCoachHint &&
+      (!minimalPrompts || rawCoachHint.tone === 'warn') &&
+      !this.overlays.isCoachDismissed(rawCoachHint.text) &&
+      (!waveWant || rawCoachHint.tone === 'warn')
+        ? rawCoachHint
+        : null;
+
+    const slots = this.overlays.resolveCenterStack({
+      isMobile: isMobileViewport,
+      cutinVisible: showCutin,
+      tutorialVisible: this.tutorialActive,
+      tutorialCollapsed: this.overlays.isTutorialCollapsed(),
+      minimalPrompts,
+      suppressObjective: isContra || Boolean(snap.boss),
+      want: {
+        multikill: mkWant,
+        'wave-banner': waveWant,
+        coach: Boolean(coachCandidate),
+        challenge: Boolean(this.challengeTextRaw),
+        objective: Boolean(objText || trial),
+      },
+    });
+
     if (this.elWaveBanner) {
-      const showBanner = !this.tutorialActive && snap.waveBannerTimer > 0 && Boolean(snap.waveBannerText);
+      const showBanner = slots['wave-banner'];
       if (showBanner !== this.lastWaveBannerVisible) {
         this.lastWaveBannerVisible = showBanner;
         this.elWaveBanner.classList.toggle('ui-hidden', !showBanner);
@@ -1199,11 +1369,8 @@ export class CombatHudView {
       }
     }
 
-    const nav = snap.navigation;
     if (this.elObjPill) {
-      const trial = snap.roomTrial ?? null;
-      const objText = nav?.objectiveText ?? '';
-      const showObj = !this.tutorialActive && Boolean(objText || trial);
+      const showObj = slots.objective;
       if (showObj) {
         const sig = `${objText}|${trial ? `${trial.label}:${trial.progress}:${trial.completed ? 1 : 0}:${trial.failed ? 1 : 0}` : ''}`;
         if (sig !== this.lastObjSig) {
@@ -1240,8 +1407,16 @@ export class CombatHudView {
       }
     }
 
+    if (this.elChallenge) {
+      const showChal = slots.challenge;
+      if (showChal !== this.lastChallengeVisible) {
+        this.lastChallengeVisible = showChal;
+        this.elChallenge.classList.toggle('ui-hidden', !showChal);
+      }
+    }
+
     if (this.elGoBanner) {
-      const showGo = Boolean(nav?.showGoBanner);
+      const showGo = Boolean(nav?.showGoBanner) && !(isMobileViewport && showCutin);
       if (showGo !== this.lastGoVisible) {
         this.lastGoVisible = showGo;
         this.elGoBanner.classList.toggle('ui-hidden', !showGo);
@@ -1252,6 +1427,7 @@ export class CombatHudView {
         if (dirLeft !== this.lastGoDirLeft) {
           this.lastGoDirLeft = dirLeft;
           this.elGoBanner.classList.toggle('dir-left', dirLeft);
+          this.elGoBanner.dataset.hudSlot = dirLeft ? 'rail-l' : 'rail-r';
         }
         if (isClear !== this.lastGoClear) {
           this.lastGoClear = isClear;
@@ -1269,9 +1445,7 @@ export class CombatHudView {
     }
 
     if (this.elCoachPill) {
-      const waveShowing = snap.waveBannerTimer > 0 && Boolean(snap.waveBannerText);
-      const rawHint = !this.tutorialActive ? snap.coachHint : null;
-      const hint = rawHint && (!waveShowing || rawHint.tone === 'warn') ? rawHint : null;
+      const hint = slots.coach ? coachCandidate : null;
       const wantClass = hint ? `hud-coach-pill tone-${hint.tone}` : 'hud-coach-pill ui-hidden';
       if (wantClass !== this.lastCoachClass) {
         this.lastCoachClass = wantClass;
@@ -1279,7 +1453,7 @@ export class CombatHudView {
       }
       if (hint && hint.text !== this.lastCoachText) {
         this.lastCoachText = hint.text;
-        this.elCoachPill.textContent = hint.text;
+        if (this.elCoachText) this.elCoachText.textContent = hint.text;
       }
     }
 
@@ -1358,9 +1532,9 @@ export class CombatHudView {
       }
     }
 
-    // Multi-kill streak callout pill
+    // Multi-kill streak callout pill (governed by single-slot overlay manager)
     if (this.elMkPill) {
-      const showMk = !this.tutorialActive && Boolean(snap.multiKill && snap.multiKill.timer > 0);
+      const showMk = slots.multikill;
       if (showMk !== this.lastMkVisible) {
         this.lastMkVisible = showMk;
         this.elMkPill.classList.toggle('ui-hidden', !showMk);
@@ -1597,9 +1771,8 @@ export class CombatHudView {
       }
     }
 
-    // Awakening Cut-In Banner
+    // Awakening Cut-In Banner (top compact ribbon on mobile / compact mode; off when disabled)
     if (this.elCutin) {
-      const showCutin = snap.awakeningCutInTimer > 0;
       if (showCutin !== this.lastCutinVisible) {
         this.lastCutinVisible = showCutin;
         this.elCutin.classList.toggle('ui-hidden', !showCutin);
@@ -1627,14 +1800,14 @@ export function mountExtractDecisionModal(
     onDescend: () => void;
   },
 ): void {
-  const isFinalAct = opts.act >= 3 || opts.endlessDepth > 0;
+  const finalAct = isFinalAct(opts.act, opts.endlessDepth);
   container.innerHTML = `
     <div class="modal-overlay" data-modal="extract-decision">
       <div class="gothic-panel" style="width:740px;max-width:100%;padding:26px;display:flex;flex-direction:column;gap:18px;">
         <div style="text-align:center">
           <div style="font-size:12px;letter-spacing:0.25em;color:var(--gold)">${opts.endlessDepth > 0 ? '无尽层已肃清' : '领主已陨落'} · 深渊抉择时刻</div>
           <div style="font-size:26px;font-weight:900;color:#ffe6ab;font-family:var(--font-display);margin-top:4px">
-            ${isFinalAct ? '魔君陨落 · 撤离或撕裂无尽深渊' : `第 ${opts.act} 幕领主已败 · 选择你的命运`}
+            ${finalAct ? '魔君陨落 · 撤离或撕裂无尽深渊' : `第 ${opts.act} 幕领主已败 · 选择你的命运`}
           </div>
           <div style="font-size:13px;color:var(--text-secondary);margin-top:6px">
             当前累计收益：${ICON_GOLD} ${opts.goldEarned} · ${ICON_CRYSTAL} ${opts.crystalsEarned} · ${ICON_SOUL}魂 ${opts.soulsEarned} · 装备 ${opts.itemsCount} 件（当前倍率 ×${opts.currentMult.toFixed(1)}）
@@ -1656,7 +1829,7 @@ export function mountExtractDecisionModal(
             <div>
               <div style="font-size:20px;font-weight:900;color:#ff8ea0">⚡ 撕裂深渊 · 继续下潜（×${opts.nextMult.toFixed(1)}）</div>
               <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.55">
-                ${isFinalAct ? '强行撕裂无尽深渊第 ' + (opts.endlessDepth + 1) + ' 层！敌方大幅强化，但全收益跃升至 ×' + opts.nextMult.toFixed(1) + ' 倍！' : '向第 ' + (opts.act + 1) + ' 幕深渊星图继续推进！收益倍率跃升至 ×' + opts.nextMult.toFixed(1) + ' 倍。'}
+                ${finalAct ? '强行撕裂无尽深渊第 ' + (opts.endlessDepth + 1) + ' 层！敌方大幅强化，但全收益跃升至 ×' + opts.nextMult.toFixed(1) + ' 倍！' : '向第 ' + (opts.act + 1) + ' 幕深渊星图继续推进！收益倍率跃升至 ×' + opts.nextMult.toFixed(1) + ' 倍。'}
               </div>
             </div>
             <div style="font-size:13px;font-weight:800;color:#ff8ea0">高风险高回报 →</div>
@@ -1668,6 +1841,7 @@ export function mountExtractDecisionModal(
 
   container.querySelector('#btn-safe-extract')?.addEventListener('click', opts.onExtract);
   container.querySelector('#btn-tear-descend')?.addEventListener('click', opts.onDescend);
+  enhanceModalA11y(container);
 }
 
 export interface RunMasteryPreviewView {
@@ -1794,6 +1968,7 @@ export function mountVictoryCardsModal(
   if (opts.onPlayAgain) {
     container.querySelector('#victory-play-again')?.addEventListener('click', opts.onPlayAgain);
   }
+  enhanceModalA11y(container, { onEscape: opts.onFinish });
 }
 
 export function mountGameOverModal(
@@ -1848,6 +2023,7 @@ export function mountGameOverModal(
       sw.onClick();
     });
   }
+  enhanceModalA11y(container);
 }
 
 export function describeEquipmentLine(item: EquipmentItem): string {

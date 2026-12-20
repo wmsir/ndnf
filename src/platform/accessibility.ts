@@ -10,6 +10,8 @@ import type { StorageLike } from '../systems/meta-save.ts';
 export type IntensityLevel = 0 | 0.5 | 1;
 export type HudScaleLevel = 1 | 1.15 | 1.25 | 1.4 | 1.5;
 export type GamepadGlyphPref = 'auto' | 'xbox' | 'playstation' | 'steamdeck';
+/** Awakening cut-in banner: `auto` = full on desktop / slim ribbon on mobile, `compact` = slim everywhere, `off` = hidden. */
+export type UltBannerStyle = 'auto' | 'compact' | 'off';
 
 export interface AccessibilityConfig {
   /** Camera screen-shake multiplier: 0 = Off, 0.5 = Mild, 1 = Standard. */
@@ -34,6 +36,10 @@ export interface AccessibilityConfig {
   confirmBeforeQuit: boolean;
   /** Show compact live FPS / frame-time / quality performance overlay during combat. */
   showPerfHud: boolean;
+  /** Awakening Ultimate cut-in banner style (never blocks the central playfield on mobile). */
+  ultBannerStyle: UltBannerStyle;
+  /** Start combat tutorial / coach prompts collapsed and hide low-priority combat pills. */
+  minimalCombatPrompts: boolean;
 }
 
 export type AccessibilitySettings = AccessibilityConfig;
@@ -61,6 +67,8 @@ export const DEFAULT_ACCESSIBILITY: Readonly<AccessibilityConfig> = Object.freez
   gamepadGlyph: 'auto',
   confirmBeforeQuit: true,
   showPerfHud: false,
+  ultBannerStyle: 'auto',
+  minimalCombatPrompts: false,
 });
 
 function pickIntensity(v: unknown, fallback: IntensityLevel): IntensityLevel {
@@ -69,6 +77,10 @@ function pickIntensity(v: unknown, fallback: IntensityLevel): IntensityLevel {
 
 function pickHudScale(v: unknown, fallback: HudScaleLevel): HudScaleLevel {
   return v === 1 || v === 1.15 || v === 1.25 || v === 1.4 || v === 1.5 ? v : fallback;
+}
+
+function pickUltBanner(v: unknown, fallback: UltBannerStyle): UltBannerStyle {
+  return v === 'auto' || v === 'compact' || v === 'off' ? v : fallback;
 }
 
 function pickGlyphPref(v: unknown, fallback: GamepadGlyphPref): GamepadGlyphPref {
@@ -109,6 +121,11 @@ export function normalizeAccessibilityConfig(
       typeof src.showPerfHud === 'boolean'
         ? src.showPerfHud
         : DEFAULT_ACCESSIBILITY.showPerfHud,
+    ultBannerStyle: pickUltBanner(src.ultBannerStyle, DEFAULT_ACCESSIBILITY.ultBannerStyle),
+    minimalCombatPrompts:
+      typeof src.minimalCombatPrompts === 'boolean'
+        ? src.minimalCombatPrompts
+        : DEFAULT_ACCESSIBILITY.minimalCombatPrompts,
   };
 }
 
@@ -170,6 +187,8 @@ export class AccessibilityStore {
     root.dataset.colorblind = this.config.colorblindMode ? '1' : '0';
     root.dataset.hudScale = String(this.config.hudScale);
     root.dataset.perfHud = this.config.showPerfHud ? '1' : '0';
+    root.dataset.ultBanner = this.config.ultBannerStyle;
+    root.dataset.minimalPrompts = this.config.minimalCombatPrompts ? '1' : '0';
   }
 
   /** Pushes all combat/render accessibility switches onto a live `CombatWorld`. */

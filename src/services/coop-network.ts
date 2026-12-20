@@ -8,6 +8,7 @@
  *   `offline_local` for instant AI Buddy or Local 2P same-screen play.
  */
 import type { ClassId } from '../types.ts';
+import { CLASSES } from '../data/classes.ts';
 
 export type CoopRoomState = 'idle' | 'hosting' | 'joined' | 'offline_local';
 export type CoopControlMode = 'ai_buddy' | 'local_2p';
@@ -242,7 +243,7 @@ export class CoopRoomBridge {
       partnerClassId,
       controlMode,
       relayConfigured: true,
-      connectedPeers: 2,
+      connectedPeers: 1,
       lastPingMs: null,
       lastMessage: `正在加入房间 ${code}…`,
     });
@@ -305,6 +306,7 @@ export class CoopRoomBridge {
         if (this.socket !== ws) return;
         this.sendPacket(handshake);
         this.updateSnapshot({
+          connectedPeers: this.snapshot.state === 'joined' ? 2 : this.snapshot.connectedPeers,
           lastMessage: `已连入联机房间 ${this.snapshot.roomCode ?? ''}`,
         });
       };
@@ -314,8 +316,12 @@ export class CoopRoomBridge {
           const pkt = JSON.parse(ev.data) as CoopPacket;
           if (!pkt || typeof pkt !== 'object' || typeof pkt.type !== 'string') return;
           if (pkt.type === 'room_join') {
+            const validPartnerClass: ClassId =
+              typeof pkt.partnerClassId === 'string' && pkt.partnerClassId in CLASSES
+                ? (pkt.partnerClassId as ClassId)
+                : this.snapshot.partnerClassId;
             this.updateSnapshot({
-              partnerClassId: pkt.partnerClassId,
+              partnerClassId: validPartnerClass,
               connectedPeers: 2,
               lastMessage: '搭档已加入房间！',
             });

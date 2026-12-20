@@ -12,7 +12,7 @@ import { CombatWorld } from '../src/engine/world.ts';
 import { CONTRA_STAGES } from '../src/systems/contra.ts';
 import { getHeroTrialSpec } from '../src/systems/hero-trials.ts';
 import { getEndlessMilestoneTwinBosses, rollEndlessMutators } from '../src/systems/endless.ts';
-import { applyChillStack, isExecuteWindow, triggerChainLightning } from '../src/engine/combat.ts';
+import { applyChillStack, isExecuteWindow, resolveAttackHit, triggerChainLightning } from '../src/engine/combat.ts';
 
 function neutralInput(overrides = {}) {
   return {
@@ -1517,6 +1517,198 @@ function testCoopPartner() {
   assertFiniteSnapshot(assault.getSnapshot('combat'), 'Iron Assault + co-op soak');
 }
 
+// ---------------------------------------------------------------------------------------------
+// v3.1.0 regressions (each guards a real bug found by the v3.0.0 audit; see AGENTS.md rule table)
+// ---------------------------------------------------------------------------------------------
+const REGRESSION_HIT = {
+  id: 'bsk_n1',
+  name: 'regression hit',
+  kind: 'normal',
+  duration: 0.3,
+  activeStart: 0.05,
+  activeEnd: 0.2,
+  dmgMult: 80,
+  rangeX: 140,
+  rangeY: 80,
+  offsetX: 60,
+  knockbackX: 0,
+  launchZ: 0,
+  hitstun: 0.2,
+  hitstop: 0,
+  element: 'blood',
+  spritePose: 'attack',
+};
+
+function makeCoopWorld(seed, controlMode = 'ai_buddy', extra = {}) {
+  return new CombatWorld({
+    classId: 'berserker',
+    difficultyId: 'normal',
+    roomMode: 'combat',
+    act: 1,
+    layer: 1,
+    seed,
+    coopConfig: { enabled: true, partnerClassId: 'gunner', controlMode },
+    callbacks: noopCallbacks,
+    ...extra,
+  });
+}
+
+function testHeroDeathsAreNotEnemyKills() {
+  // P0: a downed 2P partner or hero must never run through the enemy kill/loot/score pipeline.
+  const w = makeCoopWorld(501);
+  const ctx = w['buildCombatContext']();
+  const attacker = w.enemies.find((e) => !e.isBoss);
+  const partner = w.coopPartner;
+  partner.hp = 5;
+  partner.invulnTimer = 0;
+  partner.state = 'idle';
+  partner.x = attacker.x - 40;
+  partner.y = attacker.y;
+  const before = { kills: w.kills, gold: w.goldEarned, crystals: w.crystalsEarned, loots: w.loots.length, elites: w.elitesKilled };
+  resolveAttackHit(ctx, attacker, partner, REGRESSION_HIT);
+  assert.equal(partner.hp, 0, 'partner is downed by a lethal hit');
+  assert.equal(w.kills, before.kills, 'partner death does not count as a kill');
+  assert.equal(w.goldEarned, before.gold, 'partner death drops no gold');
+  assert.equal(w.crystalsEarned, before.crystals, 'partner death drops no crystals');
+  assert.equal(w.loots.length, before.loots, 'partner death drops no loot');
+  assert.equal(w.elitesKilled, before.elites);
+
+  // Iron Assault: losing a life must not award the +150 enemy-kill score nor a kill.
+  const a = makeAssaultWorld(1);
+  clearNearbyEnemies(a, 5400);
+  const trooper = a.spawnEnemy('assault_trooper', a.player.x + 60, a.player.y);
+  const actx = a['buildCombatContext']();
+  a.player.hp = 5;
+  a.player.invulnTimer = 0;
+  a.player.state = 'idle';
+  const aBefore = { kills: a.kills, score: a.contraScore, gold: a.goldEarned };
+  resolveAttackHit(actx, trooper, a.player, REGRESSION_HIT);
+  assert.equal(a.player.hp, 0);
+  assert.equal(a.kills, aBefore.kills, 'hero death is not a kill');
+  assert.equal(a.contraScore, aBefore.score, 'hero death awards no Iron Assault score');
+  assert.equal(a.goldEarned, aBefore.gold, 'hero death awards no gold');
+
+  // Control: a real enemy kill still pays out.
+  const victim = w.enemies.find((e) => !e.isBoss && e.hp > 0);
+  victim.hp = 1;
+  victim.shieldHp = 0;
+  victim.invulnTimer = 0;
+  const kills = w.kills;
+  resolveAttackHit(ctx, w.player, victim, REGRESSION_HIT);
+  assert.equal(w.kills, kills + 1, 'killing an enemy still counts');
+}
+
+function testRoomHazardEnemyTickIsThrottled() {
+  // P1: hazards used to damage every enemy standing in them on EVERY tick (60x/s).
+  const w = new CombatWorld({ classId: 'berserker', difficultyId: 'normal', roomMode: 'combat', act: 1, layer: 2, seed: 601, callbacks: noopCallbacks });
+  const pool = w.roomHazards[0];
+  assert.equal(pool.kind, 'poison_pool');
+  w.player.x = 300;
+  w.player.y = pool.y;
+  w.player.invulnTimer = 99;
+  const ctx = w['buildCombatContext']();
+  const e = w.spawnEnemy('goblin', pool.x, pool.y);
+  e.z = 0;
+  e.hp = e.maxHp = 100000;
+  const hp0 = e.hp;
+  for (let i = 0; i < 60; i++) w['updateRoomHazards'](FIXED_DT, ctx);
+  const lost = hp0 - e.hp;
+  const perTick = 16 + w.act * 6;
+  assert.ok(lost > 0, 'hazard still hurts enemies standing in it');
+  assert.ok(lost <= perTick * 3 * 1.6, `hazard ticks enemies at most ~1.5x/s, not 60x/s (lost ${Math.round(lost)} HP in 1s)`);
+}
+
+function countEnemyShots(kind, { roomMode = 'combat', stage = 1 } = {}) {
+  const w =
+    roomMode === 'contra_assault'
+      ? makeAssaultWorld(stage)
+      : new CombatWorld({ classId: 'berserker', difficultyId: 'normal', roomMode: 'combat', act: 3, layer: 2, seed: 602, callbacks: noopCallbacks });
+  clearNearbyEnemies(w, 99999);
+  w.player.x = Math.min(w.player.x, 900);
+  const e = w.spawnEnemy(kind, w.player.x + 330, w.player.y);
+  e.hp = e.maxHp = 1e9;
+  const seen = new Set();
+  let attackTicks = 0;
+  for (let i = 0; i < 60 * 20; i++) {
+    w.player.hp = w.player.maxHp;
+    w.player.invulnTimer = 5;
+    w.player.x = Math.min(w.player.x, 900);
+    w.step(FIXED_DT, neutralInput());
+    for (const p of w.projectiles) if (!p.isPlayerOwned && p.ownerId === e.id) seen.add(p.id);
+    if (e.state === 'attack') attackTicks += 1;
+  }
+  return { shots: seen.size, attackTicks, x: e.x };
+}
+
+function testBespokeEnemiesStillFire() {
+  // Bosses, turrets and assault troopers use CombatWorld.updateContraAndFortressAi. Excluding them from the
+  // standard token pass (v3.1.0) must not leave that bespoke AI waiting for a token that never comes:
+  // the first cut made assault_trooper inert in every room (0 shots in 20 s).
+  for (const mode of ['combat', 'contra_assault']) {
+    const turret = countEnemyShots('turret_bunker', { roomMode: mode });
+    assert.ok(turret.shots >= 8, `turret_bunker keeps firing in ${mode} rooms (${turret.shots} shots / 20 s)`);
+    const trooper = countEnemyShots('assault_trooper', { roomMode: mode });
+    assert.ok(trooper.shots >= 6, `assault_trooper keeps firing in ${mode} rooms (${trooper.shots} shots / 20 s, ${trooper.attackTicks} attack ticks)`);
+  }
+  // Control: standard melee enemies still receive attack tokens.
+  const ctl = new CombatWorld({ classId: 'berserker', difficultyId: 'normal', roomMode: 'combat', act: 3, layer: 2, seed: 602, callbacks: noopCallbacks });
+  clearNearbyEnemies(ctl, 99999);
+  const grunt = ctl.spawnEnemy('goblin', ctl.player.x + 260, ctl.player.y);
+  let gotToken = false;
+  for (let i = 0; i < 60 && !gotToken; i++) {
+    ctl.player.hp = ctl.player.maxHp;
+    ctl.player.invulnTimer = 5;
+    ctl.step(FIXED_DT, neutralInput());
+    gotToken = grunt.hasToken === true;
+  }
+  assert.ok(gotToken, 'ordinary enemies still receive attack tokens');
+  // Bosses never take standard tokens
+  const boss = new CombatWorld({ classId: 'berserker', difficultyId: 'normal', roomMode: 'boss', act: 4, layer: 5, seed: 603, callbacks: noopCallbacks });
+  for (let i = 0; i < 180; i++) {
+    boss.player.hp = boss.player.maxHp;
+    boss.player.invulnTimer = 5;
+    boss.step(FIXED_DT, neutralInput());
+    for (const e of boss.enemies) if (e.isBoss) assert.notEqual(e.hasToken, true, 'bosses never take standard attack tokens');
+  }
+}
+
+function testLocalP2DashAndSharedComboState() {
+  // P2: the local-2P dash lasted one frame, and P2 landings/moves reset P1's air combo & chain-cancel.
+  const w = makeCoopWorld(604, 'local_2p');
+  clearNearbyEnemies(w, 6000);
+  const x0 = w.coopPartner.x;
+  w.step(FIXED_DT, neutralInput(), neutralInput({ dash: true, right: true }));
+  for (let i = 0; i < 4; i++) w.step(FIXED_DT, neutralInput(), neutralInput({ right: true }));
+  assert.equal(w.coopPartner.state, 'dash', 'P2 dash persists beyond one frame');
+  assert.ok(w.coopPartner.x > x0 + 20, `P2 dash travels (dx=${(w.coopPartner.x - x0).toFixed(1)})`);
+
+  const v = makeCoopWorld(605, 'local_2p');
+  clearNearbyEnemies(v, 6000);
+  v.player.z = 220;
+  v.player.vz = 0;
+  v.player.invulnTimer = 9;
+  v['airComboCount'] = 3;
+  v.step(FIXED_DT, neutralInput(), neutralInput({ attack: true }));
+  for (let i = 0; i < 3; i++) v.step(FIXED_DT, neutralInput(), neutralInput());
+  assert.equal(v['airComboCount'], 3, "P2 activity must not reset P1's air-combo counter");
+  v['activeChainCancelMult'] = 1.15;
+  v.player.z = 220;
+  v.player.vz = 0;
+  for (let i = 0; i < 24; i++) {
+    v.player.z = 220;
+    v.player.vz = 0;
+    v.step(FIXED_DT, neutralInput(), neutralInput());
+  }
+  assert.equal(v['activeChainCancelMult'], 1.15, "P2 finishing a move must not reset P1's chain-cancel bonus");
+}
+
+function testRegressionsV310() {
+  testHeroDeathsAreNotEnemyKills();
+  testRoomHazardEnemyTickIsThrottled();
+  testBespokeEnemiesStillFire();
+  testLocalP2DashAndSharedComboState();
+}
+
 function runAll() {
   testClassesAndCadence();
   testComboBufferAirSlamAndCancels();
@@ -1534,8 +1726,9 @@ function runAll() {
   testEndlessMutatorsAndTwinBosses();
   testRelicEffectsOnWorld();
   testCoopPartner();
+  testRegressionsV310();
   console.log(
-    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Iron Assault 5400px mode (capsules, S/L/B, 3-lives, platforms, crouch, 8-way aim, reserve swap, Nova Bomb, rescue pods, boss armor break across all 5 mech bosses + Stage 99), 5 biome room hazards, Astral Phantom / Frost Archon campaign bosses, 50F Hero Trial rooms, Endless mutators & milestone twin-bosses, relic curses, 2P Co-op (AI buddy / local 2P / auto-revive), Stagger Execute / Mystery Chest / Magnet Loot, and 600-tick zero-NaN stability verified.',
+    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Iron Assault 5400px mode (capsules, S/L/B, 3-lives, platforms, crouch, 8-way aim, reserve swap, Nova Bomb, rescue pods, boss armor break across all 5 mech bosses + Stage 99), 5 biome room hazards, Astral Phantom / Frost Archon campaign bosses, 50F Hero Trial rooms, Endless mutators & milestone twin-bosses, relic curses, 2P Co-op (AI buddy / local 2P / auto-revive), Stagger Execute / Mystery Chest / Magnet Loot, 600-tick zero-NaN stability, and v3.1.0 regressions (hero/P2 deaths are not kills, hazard tick throttle, bespoke enemies (turret / assault trooper) keep firing, local-2P dash & shared combo state) verified.',
   );
 }
 

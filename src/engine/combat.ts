@@ -5,7 +5,7 @@ import {
 import { VAMPIRIC_HEAL_PCT, absorbWithShield } from '../systems/elite-affixes.ts';
 import { CLASSES, MOVES } from '../data/classes.ts';
 import { ENEMY_MOVES, getEnemyDef } from '../data/enemies.ts';
-import { aggregateRelicEffects } from '../data/relics.ts';
+import { aggregateRelicEffects, type AggregatedRelicEffects } from '../data/relics.ts';
 import type {
   Actor,
   BoonCombatMods,
@@ -29,6 +29,8 @@ export interface CombatContext {
   feverCritBonus?: number;
   /** Optional v3.0 owned relic IDs for curse defense/damage-taken & shred modifiers. */
   relicIds?: string[];
+  /** Optional pre-aggregated relic effects cache (avoids per-hit aggregation overhead). */
+  relicFx?: AggregatedRelicEffects | null;
   /** Optional v3.0 Iron Assault boss armor-broken exposed-core flag (+30% burst). */
   bossArmorExposed?: boolean;
   voidRifts: VoidRiftZone[];
@@ -446,9 +448,11 @@ export function resolveAttackHit(
   const mods = ctx.mods;
   const isPlayerAttack = attacker.isPlayer;
   const relicFx =
-    ctx.relicIds && ctx.relicIds.length > 0
-      ? aggregateRelicEffects(ctx.relicIds)
-      : null;
+    ctx.relicFx !== undefined
+      ? ctx.relicFx
+      : ctx.relicIds && ctx.relicIds.length > 0
+        ? aggregateRelicEffects(ctx.relicIds)
+        : null;
 
   const isCounter =
     defender.state === 'attack' || defender.state === 'skill';
@@ -1273,34 +1277,36 @@ export function resolveAttackHit(
     defender.state = 'dead';
     defender.hp = 0;
 
-    // Blood Nova on kill
-    if (isPlayerAttack && mods.bloodNovaOnKill) {
-      triggerBloodNova(
-        ctx,
-        attacker,
-        defender.x,
-        defender.y,
-        mods.bloodNovaRadius,
-        attacker.atk * mods.bloodNovaDmgMult,
-      );
-    }
+    if (!defender.isPlayer) {
+      // Blood Nova on kill
+      if (isPlayerAttack && mods.bloodNovaOnKill) {
+        triggerBloodNova(
+          ctx,
+          attacker,
+          defender.x,
+          defender.y,
+          mods.bloodNovaRadius,
+          attacker.atk * mods.bloodNovaDmgMult,
+        );
+      }
 
-    // Duo Blood + Thunder on kill
-    if (isPlayerAttack && mods.duoBloodThunder) {
-      triggerChainLightning(ctx, attacker, defender);
-    }
+      // Duo Blood + Thunder on kill
+      if (isPlayerAttack && mods.duoBloodThunder) {
+        triggerChainLightning(ctx, attacker, defender);
+      }
 
-    // Thunder Kill Haste stack (雷鸣猎杀)
-    if (isPlayerAttack && (mods.killAttackSpeedStack ?? 0) > 0) {
-      grantKillHasteStack(ctx, attacker);
-    }
+      // Thunder Kill Haste stack (雷鸣猎杀)
+      if (isPlayerAttack && (mods.killAttackSpeedStack ?? 0) > 0) {
+        grantKillHasteStack(ctx, attacker);
+      }
 
-    // Void Execute / Kill Mini Collapse (寂灭坍缩)
-    if (isPlayerAttack && mods.executeVoidNova) {
-      triggerExecuteVoidNova(ctx, attacker, defender.x, defender.y, executed);
-    }
+      // Void Execute / Kill Mini Collapse (寂灭坍缩)
+      if (isPlayerAttack && mods.executeVoidNova) {
+        triggerExecuteVoidNova(ctx, attacker, defender.x, defender.y, executed);
+      }
 
-    ctx.onActorKilled(defender, attacker);
+      ctx.onActorKilled(defender, attacker);
+    }
   } else if (defender.hp <= 0 && defender.state === 'dead') {
     killed = true;
   }

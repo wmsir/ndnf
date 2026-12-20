@@ -466,7 +466,7 @@ export function mountHubScreen(
   const tabsHtml = primaryTabs
     .map(
       (tab) =>
-        `<button class="hub-tab-btn ${tab.active ? 'active' : ''}" data-hub-tab="${tab.id}" title="${esc(tab.title)}" type="button">${esc(tab.label)}</button>`,
+        `<button class="hub-tab-btn ${tab.active ? 'active' : ''}" data-hub-tab="${tab.id}" role="tab" aria-selected="${tab.active ? 'true' : 'false'}" title="${esc(tab.title)}" type="button">${esc(tab.label)}</button>`,
     )
     .join('');
 
@@ -570,9 +570,9 @@ export function mountHubScreen(
 
     const rosterFiltersHtml = `
       <div class="hero-roster-filters" id="hero-roster-filters" role="tablist" aria-label="${esc(t('hub.classSelect'))}">
-        <button class="hero-filter-btn ${activeRosterFilter === 'all' ? 'active' : ''}" data-roster-filter="all" type="button">${esc(t('hub.roster.all'))}</button>
-        <button class="hero-filter-btn ${activeRosterFilter === 'melee' ? 'active' : ''}" data-roster-filter="melee" type="button">${esc(t('hub.roster.melee'))}</button>
-        <button class="hero-filter-btn ${activeRosterFilter === 'ranged' ? 'active' : ''}" data-roster-filter="ranged" type="button">${esc(t('hub.roster.ranged'))}</button>
+        <button class="hero-filter-btn ${activeRosterFilter === 'all' ? 'active' : ''}" data-roster-filter="all" role="tab" aria-selected="${activeRosterFilter === 'all' ? 'true' : 'false'}" type="button">${esc(t('hub.roster.all'))}</button>
+        <button class="hero-filter-btn ${activeRosterFilter === 'melee' ? 'active' : ''}" data-roster-filter="melee" role="tab" aria-selected="${activeRosterFilter === 'melee' ? 'true' : 'false'}" type="button">${esc(t('hub.roster.melee'))}</button>
+        <button class="hero-filter-btn ${activeRosterFilter === 'ranged' ? 'active' : ''}" data-roster-filter="ranged" role="tab" aria-selected="${activeRosterFilter === 'ranged' ? 'true' : 'false'}" type="button">${esc(t('hub.roster.ranged'))}</button>
       </div>
     `;
 
@@ -811,7 +811,7 @@ export function mountHubScreen(
             </div>
             <div class="coop-room-row">
               <button class="iron-btn" id="hub-coop-host-btn" type="button" style="padding:3px 7px;font-size:10px">创建房间</button>
-              <input class="coop-code-input" id="hub-coop-code-input" maxlength="6" placeholder="6位房间码" value="${esc(activeRoomCode)}" />
+              <input class="coop-code-input" id="hub-coop-code-input" maxlength="6" aria-label="6位联机房间码" placeholder="6位房间码" value="${esc(activeRoomCode)}" />
               <button class="iron-btn" id="hub-coop-join-btn" type="button" style="padding:3px 7px;font-size:10px">加入</button>
               ${activeRoomCode ? `<button class="iron-btn" id="hub-coop-copy-btn" type="button" style="padding:3px 7px;font-size:10px" title="复制房间码">复制</button>` : ''}
             </div>
@@ -1498,12 +1498,12 @@ export function mountHubScreen(
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="bronze-btn primary" id="hub-cloud-export-btn" type="button" style="flex:1;padding:8px 12px;font-size:12.5px">☁️ 生成并复制云存档码</button>
             </div>
-            <textarea class="cloud-code-area" id="hub-cloud-code-out" readonly rows="3" placeholder="点击上方按钮生成您的云存档快照码…"></textarea>
+            <textarea class="cloud-code-area" id="hub-cloud-code-out" readonly rows="3" aria-label="云存档导出码" placeholder="点击上方按钮生成您的云存档快照码…"></textarea>
             <div style="font-size:11.5px;color:#9ef7c2;min-height:16px" id="hub-cloud-export-msg"></div>
 
             <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
               <div style="font-size:13px;font-weight:800;color:#ffe6aa">📥 导入云存档码恢复进度</div>
-              <textarea class="cloud-code-area" id="hub-cloud-code-in" rows="3" placeholder="粘贴以 ACCLOUD3: 开头的云存档同步码…"></textarea>
+              <textarea class="cloud-code-area" id="hub-cloud-code-in" rows="3" aria-label="粘贴云存档导入码" placeholder="粘贴以 ACCLOUD3: 开头的云存档同步码…"></textarea>
               <button class="bronze-btn violet" id="hub-cloud-import-btn" type="button" style="padding:8px 12px;font-size:12.5px">导入并覆盖当前存档</button>
               <div style="font-size:11.5px;color:#ffd88a;min-height:16px" id="hub-cloud-import-msg"></div>
             </div>
@@ -1569,7 +1569,7 @@ export function mountHubScreen(
     <div class="hub-screen ${view.activeTab === 'expedition' ? 'is-expedition' : ''}" style="background-image:url('${esc(hubBg)}')">
       <div class="hub-scrim"></div>
       <div class="gothic-panel hub-header">
-        <div class="hub-nav">${tabsHtml}</div>
+        <div class="hub-nav" role="tablist">${tabsHtml}</div>
         <div class="hub-resources">
           <span class="res-chip" title="金币">${ICON_GOLD} ${save.gold}</span>
           <span class="res-chip" title="深渊结晶">${ICON_CRYSTAL} ${save.abyssCrystals}</span>
@@ -1578,7 +1578,7 @@ export function mountHubScreen(
           <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="hub-audio-btn" type="button">
             ${esc(save.audioMode === 'flow' ? t('title.audioFlow') : t('title.audioSynth'))}
           </button>
-          <button class="iron-btn" id="hub-settings-btn" type="button" title="${esc(t('title.settings'))}">⚙️</button>
+          <button class="iron-btn" id="hub-settings-btn" type="button" aria-label="${esc(t('title.settings'))}" title="${esc(t('title.settings'))}">⚙️</button>
           <button class="iron-btn" id="hub-title-btn" type="button">${esc(isEn ? t('hub.backToTitle') : '标题')}</button>
         </div>
       </div>
@@ -1618,7 +1618,11 @@ export function mountHubScreen(
     btn.addEventListener('click', () => {
       const f = (btn.dataset.rosterFilter ?? 'all') as RosterFilter;
       activeRosterFilter = f;
-      filterBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      filterBtns.forEach((b) => {
+        const isOn = b === btn;
+        b.classList.toggle('active', isOn);
+        b.setAttribute('aria-selected', isOn ? 'true' : 'false');
+      });
       rosterTiles.forEach((tile) => {
         const arch = tile.dataset.archetype ?? 'melee';
         tile.style.display = f === 'all' || arch === f ? '' : 'none';

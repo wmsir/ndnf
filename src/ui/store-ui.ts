@@ -514,7 +514,7 @@ export function renderStoreTab(view: StoreView): string {
       <div class="redeem-box">
         <div style="font-size:14px;font-weight:900;color:#ffe6ab">🔑 兑换码</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <input class="code-input" id="redeem-input" maxlength="160" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="粘贴兑换码，空格和横线可以保留" style="flex:1;min-width:220px" ${view.redeemBusy ? 'disabled' : ''} />
+          <input class="code-input" id="redeem-input" maxlength="160" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="输入兑换码" placeholder="粘贴兑换码，空格和横线可以保留" style="flex:1;min-width:220px" ${view.redeemBusy ? 'disabled' : ''} />
           <button class="bronze-btn primary" id="redeem-btn" type="button" ${view.redeemBusy ? 'disabled' : ''}>${view.redeemBusy ? '校验中…' : '兑换'}</button>
         </div>
         ${view.redeemMessage ? `<div class="redeem-msg ${view.redeemMessage.tone}">${esc(view.redeemMessage.text)}</div>` : ''}

@@ -11,7 +11,7 @@ import type {
 declare const __APP_VERSION__: string | undefined;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '3.0.0';
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '3.1.0';
 
 // ----------------------------------------------------------------------------
 // 2.5D Belt-Scroller Stage & Physics Constants
@@ -48,6 +48,11 @@ export const SAVE_STORAGE_KEY = 'abyss_covenant_v1';
 export const SAVE_VERSION = 2;
 export const MAX_INVENTORY_SIZE = 60;
 export const ACT_COUNT = 5;
+/** Last act of the campaign; use `isFinalAct` instead of hard-coded `act >= 3` comparisons. */
+export const FINAL_ACT = ACT_COUNT;
+export function isFinalAct(act: number, endlessDepth = 0): boolean {
+  return act >= FINAL_ACT || endlessDepth > 0;
+}
 export const LAYERS_PER_ACT = 6;
 export const CONTRA_STAGE_COUNT = 99;
 export const HERO_TRIAL_FLOORS = 5;

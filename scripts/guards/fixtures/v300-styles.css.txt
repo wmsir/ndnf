@@ -1,0 +1,90 @@
+/* frozen from git 906f6ae src/styles.css (v3.0.0): cutin 2069-2097, touch-skill-aim 2393-2410 + 5520-5522, tutorial 3923-3941, mobile cutin 3587-3599 and mobile tutorial 3969-3973 */
+.awakening-cutin {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.awakening-cutin-strip {
+  width: 100%;
+  height: 220px;
+  background: linear-gradient(90deg, rgba(12, 8, 22, 0.1) 0%, rgba(160, 28, 56, 0.92) 30%, rgba(255, 178, 64, 0.92) 70%, rgba(12, 8, 22, 0.1) 100%);
+  border-top: 3px solid #ffe49e;
+  border-bottom: 3px solid #ffe49e;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  box-shadow: 0 0 60px rgba(255, 70, 96, 0.65);
+  animation: cutin-slash 0.25s ease-out;
+}
+
+@keyframes cutin-slash {
+  from { transform: scaleY(0.15) skewX(-12deg); opacity: 0; }
+  to { transform: scaleY(1) skewX(-6deg); opacity: 1; }
+}
+.touch-skill-aim {
+  position: absolute;
+  right: 108px;
+  bottom: 214px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1.5px solid #ffd57a;
+  background: linear-gradient(135deg, rgba(26, 22, 42, 0.94), rgba(12, 16, 28, 0.94));
+  color: #ffefc2;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
+}
+.hud-tutorial {
+  position: absolute;
+  top: auto;
+  bottom: 108px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(560px, 88%);
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: rgba(18, 14, 30, 0.92);
+  border: 1px solid #b46bff;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55), 0 0 18px rgba(180, 107, 255, 0.3);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+  z-index: 7;
+  animation: tutorial-pulse 1.8s ease-in-out infinite;
+}
+@media (max-width: 900px) {
+  .awakening-cutin-strip {
+    height: 120px;
+    gap: 12px;
+  }
+
+  .awakening-cutin-strip img {
+    width: 82px !important;
+    height: 82px !important;
+  }
+
+  #hud-cutin-title {
+    font-size: 22px !important;
+  }
+}
+.stage-shell.is-mobile .hud-tutorial {
+  top: auto;
+  bottom: 18px;
+  padding: 6px 10px;
+}
+.touch-skill-aim {
+  box-shadow: 0 0 16px rgba(102, 232, 255, 0.55);
+}

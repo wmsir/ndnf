@@ -19,6 +19,7 @@ import { assets } from '../render/assets.ts';
 import { getActDirectorSpec, recommendNextNode } from '../systems/stage-director.ts';
 import { getLocale, t } from '../platform/i18n.ts';
 import { renderElementalBondBar } from './boon-ui.ts';
+import { enhanceModalA11y } from './a11y-modal.ts';
 import {
   ICON_CRYSTAL,
   ICON_GOLD,
@@ -532,6 +533,7 @@ export function mountCampfireModal(
   `;
   container.querySelector('#camp-rest-btn')?.addEventListener('click', opts.onRest);
   container.querySelector('#camp-temper-btn')?.addEventListener('click', opts.onTemper);
+  enhanceModalA11y(container);
 }
 
 export function mountAltarModal(
@@ -582,6 +584,7 @@ export function mountAltarModal(
   }
   container.querySelector('#altar-gold-btn')?.addEventListener('click', opts.onPrayForWealth);
   container.querySelector('#altar-leave-btn')?.addEventListener('click', opts.onLeave);
+  enhanceModalA11y(container, { onEscape: opts.onLeave });
 }
 
 export function mountGoblinShopModal(
@@ -644,4 +647,5 @@ export function mountGoblinShopModal(
     });
   });
   container.querySelector('#shop-leave-btn')?.addEventListener('click', opts.onLeave);
+  enhanceModalA11y(container, { onEscape: opts.onLeave });
 }

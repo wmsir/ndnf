@@ -55,7 +55,7 @@ import {
   getContraSubModeDef,
   type ContraStageDef,
 } from '../systems/contra.ts';
-import { aggregateRelicEffects } from '../data/relics.ts';
+import { aggregateRelicEffects, type AggregatedRelicEffects } from '../data/relics.ts';
 import {
   aggregateEndlessMutatorMods,
   getEndlessMilestoneTwinBosses,
@@ -313,6 +313,7 @@ export class CombatWorld {
   private coopPartnerWeapon: ContraWeaponId | null = null;
   private coopPartnerAiCd = 0;
   private coopPartnerSkillCd = 0;
+  private coopPartnerDashTimer = 0;
   private coopPartnerPrevInput: InputState = {
     left: false,
     right: false,
@@ -325,9 +326,11 @@ export class CombatWorld {
   private mutatorMods: AggregatedEndlessMutatorMods = aggregateEndlessMutatorMods([]);
   private endlessMeteorTimer = 4.2;
   private roomHazardTickCd = 0;
+  private roomHazardEnemyTickCd = 0;
   private heroTrialTimeLimitSec = 0;
   private enemyAtkMultOverride = 1;
   private bossIdOverride: EnemyId | null = null;
+  private cachedRelicFx: AggregatedRelicEffects | null = null;
   private relicMaxHpMult = 1;
   private relicGoldMult = 1;
   private relicCrystalMult = 1;
@@ -478,6 +481,25 @@ export class CombatWorld {
   private combatCtxCache: CombatContext | null = null;
   private aiCtxCache: AiContext | null = null;
   private playerOnlyTargetBuf: [Actor] | null = null;
+  private playerAndCoopTargetBuf: [Actor, Actor] | null = null;
+  private readonly syntheticProjMoveBuf: MoveDef = {
+    id: 'projectile',
+    name: '法球',
+    kind: 'normal',
+    duration: 0.1,
+    activeStart: 0,
+    activeEnd: 0.1,
+    dmgMult: 1,
+    rangeX: 20,
+    rangeY: 10,
+    offsetX: 0,
+    knockbackX: 85,
+    launchZ: 0,
+    hitstun: 0.24,
+    hitstop: 0.02,
+    vfxKind: 'impact',
+    spritePose: 'attack',
+  };
 
   private copyInputToPrev(input: InputState): void {
     const p = this.prevInput;
@@ -571,6 +593,7 @@ export class CombatWorld {
     // Relics, Endless Mutators & Hero Trial condition modifiers
     this.relicIds = [...(opts.relicIds ?? [])];
     const relicFx = aggregateRelicEffects(this.relicIds);
+    this.cachedRelicFx = this.relicIds.length > 0 ? relicFx : null;
     this.relicMaxHpMult = relicFx.maxHpMult;
     this.relicGoldMult = 1 + relicFx.goldMultBonus;
     this.relicCrystalMult = 1 + relicFx.crystalMultBonus;
@@ -3003,7 +3026,7 @@ export class CombatWorld {
         if (actor.moveTimer >= move.duration) {
           actor.moveId = null;
           actor.moveTimer = 0;
-          if (actor.isPlayer) this.activeChainCancelMult = 1;
+          if (actor.id === this.player.id) this.activeChainCancelMult = 1;
           actor.superArmor = Boolean(
             !actor.isPlayer && actor.enemyId && getEnemyDef(actor.enemyId).superArmorAlways,
           );
@@ -3123,7 +3146,7 @@ export class CombatWorld {
           actor.z = 0;
           actor.vz = 0;
           actor.juggleHits = 0;
-          if (actor.isPlayer) {
+          if (actor.id === this.player.id) {
             this.airComboCount = 0;
           }
           if (prevZ > 8) {
@@ -4042,11 +4065,20 @@ export class CombatWorld {
       } else {
         this.playerOnlyTargetBuf[0] = this.player;
       }
-      const targets = proj.isPlayerOwned
-        ? this.enemies
-        : this.coopPartner && this.coopPartner.hp > 0 && this.coopPartner.state !== 'dead'
-          ? [this.player, this.coopPartner]
-          : this.playerOnlyTargetBuf;
+      let targets: Actor[];
+      if (proj.isPlayerOwned) {
+        targets = this.enemies;
+      } else if (this.coopPartner && this.coopPartner.hp > 0 && this.coopPartner.state !== 'dead') {
+        if (!this.playerAndCoopTargetBuf) {
+          this.playerAndCoopTargetBuf = [this.player, this.coopPartner];
+        } else {
+          this.playerAndCoopTargetBuf[0] = this.player;
+          this.playerAndCoopTargetBuf[1] = this.coopPartner;
+        }
+        targets = this.playerAndCoopTargetBuf;
+      } else {
+        targets = this.playerOnlyTargetBuf;
+      }
       const owner = proj.isPlayerOwned
         ? this.coopPartner && proj.ownerId === this.coopPartner.id
           ? this.coopPartner
@@ -4073,25 +4105,18 @@ export class CombatWorld {
         if (dx <= proj.radius + target.width * 0.45 && dy <= proj.radius * 0.8 + target.depth * 0.5) {
           proj.hitIds.push(target.id);
           const baseMult = proj.dmg / Math.max(1, owner.atk);
-          const syntheticMove: MoveDef = {
-            id: proj.sourceMoveId ?? 'projectile',
-            name: '法球',
-            kind: proj.sourceMoveKind ?? (proj.isPlayerOwned ? 'normal' : 'enemy'),
-            duration: 0.1,
-            activeStart: 0,
-            activeEnd: 0.1,
-            dmgMult: baseMult,
-            rangeX: proj.radius * 2,
-            rangeY: proj.radius,
-            offsetX: 0,
-            knockbackX: proj.knockbackX ?? 85,
-            launchZ: proj.launchZ ?? 0,
-            hitstun: proj.hitstun ?? 0.24,
-            hitstop: proj.hitstop ?? 0.02,
-            element: proj.element,
-            vfxKind: proj.isFinisher ? 'combo_finisher' : 'impact',
-            spritePose: 'attack',
-          };
+          const syntheticMove = this.syntheticProjMoveBuf;
+          syntheticMove.id = proj.sourceMoveId ?? 'projectile';
+          syntheticMove.kind = proj.sourceMoveKind ?? (proj.isPlayerOwned ? 'normal' : 'enemy');
+          syntheticMove.dmgMult = baseMult;
+          syntheticMove.rangeX = proj.radius * 2;
+          syntheticMove.rangeY = proj.radius;
+          syntheticMove.knockbackX = proj.knockbackX ?? 85;
+          syntheticMove.launchZ = proj.launchZ ?? 0;
+          syntheticMove.hitstun = proj.hitstun ?? 0.24;
+          syntheticMove.hitstop = proj.hitstop ?? 0.02;
+          syntheticMove.element = proj.element;
+          syntheticMove.vfxKind = proj.isFinisher ? 'combo_finisher' : 'impact';
           const cancelOverride =
             proj.isPlayerOwned &&
             (syntheticMove.kind === 'skill' || syntheticMove.kind === 'awakening') &&
@@ -4484,6 +4509,8 @@ export class CombatWorld {
   }
 
   private handleEnemyKilled(victim: Actor): void {
+    // Player & 2P Co-op Partner deaths are handled by respawn/gameover/auto-revive, NEVER enemy kill/loot pipelines.
+    if (victim.isPlayer) return;
     const def = getEnemyDef(victim.enemyId ?? 'goblin');
     const diff = DIFFICULTIES[this.difficultyId] ?? DIFFICULTIES.normal;
 
@@ -5215,6 +5242,7 @@ export class CombatWorld {
         assistMode: this.assistMode,
         feverCritBonus: getComboFeverBonus(this.comboRank).critRateBonus,
         relicIds: this.relicIds,
+        relicFx: this.cachedRelicFx,
         bossArmorExposed: this.contraBossArmorBroken,
         voidRifts: this.voidRifts,
         projectiles: this.projectiles,
@@ -5293,6 +5321,7 @@ export class CombatWorld {
     this.combatCtxCache.assistMode = this.assistMode;
     this.combatCtxCache.feverCritBonus = getComboFeverBonus(this.comboRank).critRateBonus;
     this.combatCtxCache.relicIds = this.relicIds;
+    this.combatCtxCache.relicFx = this.cachedRelicFx;
     this.combatCtxCache.bossArmorExposed = this.contraBossArmorBroken;
     return this.combatCtxCache;
   }
@@ -6447,6 +6476,10 @@ export class CombatWorld {
     if (this.roomHazardTickCd > 0) {
       this.roomHazardTickCd = Math.max(0, this.roomHazardTickCd - dt);
     }
+    if (this.roomHazardEnemyTickCd > 0) {
+      this.roomHazardEnemyTickCd = Math.max(0, this.roomHazardEnemyTickCd - dt);
+    }
+    let hitAnyEnemyThisTick = false;
     const p = this.player;
     for (let i = 0; i < this.roomHazards.length; i++) {
       const hz = this.roomHazards[i];
@@ -6500,16 +6533,20 @@ export class CombatWorld {
         }
       }
 
-      // Environmental hazards also chip enemies standing inside
-      if (this.roomHazardTickCd <= 0 && hz.kind !== 'ice_patch') {
+      // Environmental hazards also chip enemies standing inside (throttled by dedicated cooldown)
+      if (this.roomHazardEnemyTickCd <= 0 && hz.kind !== 'ice_patch') {
         for (let ei = 0; ei < this.enemies.length; ei++) {
           const e = this.enemies[ei];
           if (e.state === 'dead' || e.hp <= 0 || e.isBoss || e.z > 40) continue;
           if (Math.hypot(e.x - hz.x, (e.y - hz.y) * 1.35) <= hz.radius) {
             applyRawElementDamage(combatCtx, this.player, e, 16 + this.act * 6, '#ff9d3b');
+            hitAnyEnemyThisTick = true;
           }
         }
       }
+    }
+    if (hitAnyEnemyThisTick) {
+      this.roomHazardEnemyTickCd = 0.65;
     }
   }
 
@@ -6564,6 +6601,7 @@ export class CombatWorld {
     return {
       id: this.allocId(),
       isPlayer: true,
+      isCoopPartner: true,
       classId,
       name: `${def.name} (P2)`,
       x: clamp(this.player.x - 68, ROOM_LEFT_PAD + 30, this.roomWidth - ROOM_RIGHT_PAD - 30),
@@ -6664,6 +6702,9 @@ export class CombatWorld {
     partner.mp = Math.min(partner.maxMp, partner.mp + 6 * dt);
     if (this.coopPartnerAiCd > 0) this.coopPartnerAiCd = Math.max(0, this.coopPartnerAiCd - dt);
     if (this.coopPartnerSkillCd > 0) this.coopPartnerSkillCd = Math.max(0, this.coopPartnerSkillCd - dt);
+    if (this.coopPartnerDashTimer > 0) {
+      this.coopPartnerDashTimer = Math.max(0, this.coopPartnerDashTimer - dt);
+    }
     if ((partner.dodgeCooldown ?? 0) > 0) {
       partner.dodgeCooldown = Math.max(0, (partner.dodgeCooldown ?? 0) - dt);
     }
@@ -6680,10 +6721,19 @@ export class CombatWorld {
       const dashEdge = p2Input.dash && !this.coopPartnerPrevInput.dash;
       const inMove = partner.state === 'attack' || partner.state === 'skill';
       if (!inMove) {
-        if (dashEdge && (partner.dodgeCooldown ?? 0) <= 0) {
+        if (this.coopPartnerDashTimer > 0) {
+          partner.state = 'dash';
+          partner.vx *= Math.pow(0.45, dt);
+          partner.vy *= Math.pow(0.45, dt);
+        } else if (dashEdge && (partner.dodgeCooldown ?? 0) <= 0) {
+          const rx = (p2Input.right ? 1 : 0) - (p2Input.left ? 1 : 0);
+          const ry = (p2Input.down ? 1 : 0) - (p2Input.up ? 1 : 0);
+          if (rx !== 0) partner.facing = rx > 0 ? 1 : -1;
+          this.coopPartnerDashTimer = 0.24;
           partner.dodgeCooldown = 0.7;
           partner.invulnTimer = Math.max(partner.invulnTimer, 0.25);
-          partner.vx = partner.facing * classDef.dashSpeed * 1.1;
+          partner.vx = (rx !== 0 ? rx : partner.facing) * classDef.dashSpeed * 1.1;
+          partner.vy = ry * classDef.moveSpeedY * 1.15;
           partner.state = 'dash';
           this.emitAfterimage(partner, '#38e8ff');
         } else if (atkEdge || p2Input.attack) {
@@ -6831,24 +6881,40 @@ export class CombatWorld {
       }
 
       if (enemy.enemyId === 'assault_trooper') {
+        if (enemy.state === 'attack' || enemy.state === 'skill') continue;
         const dx = player.x - enemy.x;
         const dy = player.y - enemy.y;
+        const absDx = Math.abs(dx);
+        const absDy = Math.abs(dy);
+        enemy.facing = dx >= 0 ? 1 : -1;
         if (
-          enemy.state !== 'attack' &&
-          enemy.state !== 'skill' &&
-          enemy.hasToken &&
           (enemy.aiCooldown ?? 0) <= 0 &&
-          Math.abs(dx) <= 540 &&
-          Math.abs(dy) <= 76
+          absDx <= 540 &&
+          absDy <= 76
         ) {
-          enemy.facing = dx >= 0 ? 1 : -1;
-          const moveId = Math.abs(dx) < 230 && this.rng() < 0.45 ? 'e_trooper_dash_shot' : 'e_trooper_rifle';
+          enemy.vx = 0;
+          enemy.vy = 0;
+          const moveId = absDx < 230 && this.rng() < 0.45 ? 'e_trooper_dash_shot' : 'e_trooper_rifle';
           const m = getAnyMoveDef(moveId);
           if (m) {
             this.startActorMove(enemy, m);
             enemy.aiCooldown = 1.25 + this.rng() * 0.55;
-            enemy.hasToken = false;
           }
+        } else if (absDx <= 1760) {
+          const def = getEnemyDef('assault_trooper');
+          const slowMult = enemy.chillTimer > 0 ? 0.76 : 1;
+          enemy.vx =
+            absDx > 420
+              ? Math.sign(dx) * def.moveSpeedX * slowMult
+              : absDx < 170
+                ? -Math.sign(dx || 1) * def.moveSpeedX * 0.65 * slowMult
+                : 0;
+          enemy.vy = absDy > 26 ? Math.sign(dy) * def.moveSpeedY * slowMult : 0;
+          enemy.state = enemy.vx !== 0 || enemy.vy !== 0 ? 'walk' : 'idle';
+        } else {
+          enemy.vx = 0;
+          enemy.vy = 0;
+          enemy.state = 'idle';
         }
         continue;
       }

@@ -42,9 +42,9 @@ export interface ChannelPolicy {
   allowSupporterDlcCta: boolean;
   /** True when buyout/free players can unlock the Premium Battle Pass track through gameplay milestones. */
   battlePassBuyoutMilestone: boolean;
-  /** Maximum playable Act in demo mode (`null` = full game, all 3 Acts + Endless). */
+  /** Maximum playable Act in demo mode (`null` = full game, all 5 Acts + Endless). */
   demoMaxAct: number | null;
-  /** Playable starter classes in demo mode (`null` = all 4 classes unlocked). */
+  /** Playable starter classes in demo mode (`null` = all 10 classes unlocked). */
   demoAllowedClasses: readonly ClassId[] | null;
   /** Human-readable billing/unlock disclosure shown in store/wardrobe footer. */
   billingProviderLabel: string;

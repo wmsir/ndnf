@@ -25,6 +25,15 @@ export interface AiContext {
 
 const MAX_ATTACK_TOKENS = 2;
 
+function isCustomAiEnemy(e: Actor): boolean {
+  return (
+    Boolean(e.isBoss) ||
+    Boolean(e.isTreasure) ||
+    e.enemyId === 'turret_bunker' ||
+    e.enemyId === 'assault_trooper'
+  );
+}
+
 /**
  * Updates token budget and AI behavior for all active enemies.
  */
@@ -48,7 +57,7 @@ export function updateEnemiesAi(ctx: AiContext, dt: number): void {
       e.hasToken = false;
       continue;
     }
-    if (e.isBoss || e.isTreasure) continue;
+    if (isCustomAiEnemy(e)) continue;
     if (e.state !== 'attack' && (e.aiCooldown ?? 0) > 0.2) {
       e.hasToken = false;
     }
@@ -63,8 +72,7 @@ export function updateEnemiesAi(ctx: AiContext, dt: number): void {
         (e) =>
           e.state !== 'dead' &&
           e.hp > 0 &&
-          !e.isBoss &&
-          !e.isTreasure &&
+          !isCustomAiEnemy(e) &&
           !e.hasToken &&
           e.freezeTimer <= 0 &&
           e.hitstunTimer <= 0 &&
@@ -117,6 +125,11 @@ export function updateEnemiesAi(ctx: AiContext, dt: number): void {
 
     if (enemy.enemyId === 'boss_abyss_lord') {
       updateAbyssLordBossAi(ctx, enemy);
+      continue;
+    }
+
+    // Bespoke v2/v3 bosses & Iron Assault units are driven exclusively by CombatWorld.updateContraAndFortressAi
+    if (isCustomAiEnemy(enemy)) {
       continue;
     }
 

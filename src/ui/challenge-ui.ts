@@ -5,6 +5,7 @@ import {
   type ChallengeResult,
 } from '../systems/challenge.ts';
 import { ICON_CRYSTAL, ICON_GOLD } from './icons.ts';
+import { enhanceModalA11y } from './a11y-modal.ts';
 
 function esc(s: string): string {
   return s
@@ -14,7 +15,7 @@ function esc(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-const MEDAL_ICON: Record<string, string> = { gold: '🥇', silver: '🥈', bronze: '🥉' };
+const MEDAL_ICON: Record<string, string> = { platinum: '💎', gold: '🥇', silver: '🥈', bronze: '🥉' };
 
 export function mountChallengeResultModal(
   container: HTMLElement,
@@ -58,4 +59,5 @@ export function mountChallengeResultModal(
   `;
   container.querySelector('#btn-challenge-retry')?.addEventListener('click', opts.onRetry);
   container.querySelector('#btn-challenge-done')?.addEventListener('click', opts.onDone);
+  enhanceModalA11y(container, { onEscape: opts.onDone });
 }

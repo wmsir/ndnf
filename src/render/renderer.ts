@@ -369,6 +369,10 @@ const ABYSS_CALLER_SKIN: SkinDef = {
 
 const MAX_PANORAMA_CACHE = 4;
 const panoramaCache = new Map<string, HTMLCanvasElement>();
+const assaultTileCache = new Map<
+  string,
+  { normal: HTMLCanvasElement; mirrored: HTMLCanvasElement }
+>();
 
 export function clearPanoramaCache(): void {
   for (const pano of panoramaCache.values()) {
@@ -376,6 +380,66 @@ export function clearPanoramaCache(): void {
     pano.height = 0;
   }
   panoramaCache.clear();
+  for (const pair of assaultTileCache.values()) {
+    pair.normal.width = 0;
+    pair.normal.height = 0;
+    pair.mirrored.width = 0;
+    pair.mirrored.height = 0;
+  }
+  assaultTileCache.clear();
+}
+
+function getAssaultBgTiles(
+  bgKey: string,
+  img: HTMLImageElement,
+): { normal: HTMLCanvasElement; mirrored: HTMLCanvasElement } | null {
+  if (typeof document === 'undefined' || !img.naturalWidth || !img.naturalHeight) {
+    return null;
+  }
+  const cacheKey = `${bgKey}:${img.currentSrc || img.src}`;
+  const cached = assaultTileCache.get(cacheKey);
+  if (cached) {
+    assaultTileCache.delete(cacheKey);
+    assaultTileCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const normal = document.createElement('canvas');
+  normal.width = STAGE_W;
+  normal.height = STAGE_H;
+  const nCtx = normal.getContext('2d');
+  if (!nCtx) return null;
+  nCtx.drawImage(img, 0, 0, STAGE_W, STAGE_H);
+
+  const mirrored = document.createElement('canvas');
+  mirrored.width = STAGE_W;
+  mirrored.height = STAGE_H;
+  const mCtx = mirrored.getContext('2d');
+  if (!mCtx) {
+    normal.width = 0;
+    normal.height = 0;
+    return null;
+  }
+  mCtx.translate(STAGE_W, 0);
+  mCtx.scale(-1, 1);
+  mCtx.drawImage(normal, 0, 0);
+
+  if (assaultTileCache.size >= MAX_PANORAMA_CACHE) {
+    const oldestKey = assaultTileCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const old = assaultTileCache.get(oldestKey);
+      if (old) {
+        old.normal.width = 0;
+        old.normal.height = 0;
+        old.mirrored.width = 0;
+        old.mirrored.height = 0;
+      }
+      assaultTileCache.delete(oldestKey);
+    }
+  }
+  const pair = { normal, mirrored };
+  assaultTileCache.set(cacheKey, pair);
+  return pair;
 }
 
 function getRoomPanorama(
@@ -594,14 +658,17 @@ function drawBackground(
   const floorX = -Math.round(camX);
   if (bg) {
     if (roomWidth > WORLD_ROOM_W) {
-      // Seamless zero-alloc horizontal mirror-tiling across long Iron Assault corridors (5400px)
+      // Blit pre-scaled & pre-mirrored 1280x720 cached tiles across 5400px Iron Assault stages (zero per-frame scaling!)
       const tileW = STAGE_W;
       const startTile = Math.max(0, Math.floor(camX / tileW));
       const endTile = Math.ceil((camX + STAGE_W) / tileW);
+      const cachedTiles = getAssaultBgTiles(bgKey, bg.img);
       for (let t = startTile; t <= endTile; t++) {
         const dx = t * tileW - Math.round(camX);
         if (dx > STAGE_W || dx + tileW < 0) continue;
-        if (t % 2 === 1) {
+        if (cachedTiles) {
+          ctx.drawImage(t % 2 === 1 ? cachedTiles.mirrored : cachedTiles.normal, dx, 0);
+        } else if (t % 2 === 1) {
           ctx.save();
           ctx.translate(dx + tileW, 0);
           ctx.scale(-1, 1);
@@ -1248,9 +1315,10 @@ function renderActor(
     scaleY *= 1 + 0.12 * k;
   }
 
-  let auraTier: 0 | 7 | 10 | 12 = actor.isPlayer ? getWeaponAuraTier(actor.weaponEnhanceLevel) : 0;
+  const isPrimaryPlayer = actor.isPlayer && !actor.isCoopPartner;
+  let auraTier: 0 | 7 | 10 | 12 = isPrimaryPlayer ? getWeaponAuraTier(actor.weaponEnhanceLevel) : 0;
   let auraColor: string | undefined = auraTier > 0 ? FORGE_CONFIG.auraColors[auraTier] : undefined;
-  if (actor.isPlayer && (playerLook.auraColor || playerLook.prism)) {
+  if (isPrimaryPlayer && (playerLook.auraColor || playerLook.prism)) {
     // Cosmetic aura: recolours the forge aura, and shows a soft one even without +7.
     if (auraTier === 0) auraTier = 7;
     auraColor = playerLook.prism ? hslHex((simTime * 90) % 360, 0.9, 0.6) : (playerLook.auraColor ?? undefined);
@@ -1466,8 +1534,8 @@ function renderActor(
     ctx.restore();
   }
 
-  // Blazing Combo Fever aura around player at S / SS / SSS rank
-  if (actor.isPlayer && feverTier >= 2 && actor.hp > 0 && !renderQuality.low) {
+  // Blazing Combo Fever aura around primary player at S / SS / SSS rank (never duplicated on 2P partner)
+  if (isPrimaryPlayer && feverTier >= 2 && actor.hp > 0 && !renderQuality.low) {
     if (!rimColor) rimColor = feverColor;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -1501,8 +1569,8 @@ function renderActor(
     ctx.restore();
   }
 
-  // Render equipped cosmetic Kill/Dash trail ribbon right behind the player sprite
-  if (actor.isPlayer) {
+  // Render equipped cosmetic Kill/Dash trail ribbon right behind the primary player sprite only
+  if (isPrimaryPlayer) {
     renderPlayerCosmeticTrail(ctx, camX, simTime, reduceFlash);
   }
 
@@ -1526,7 +1594,7 @@ function renderActor(
   actorSpriteOpts.simTime = simTime;
   actorSpriteOpts.skin =
     actor.isPlayer && actor.classId
-      ? composeClassSkin(getClassDef(actor.classId), playerLook.skin)
+      ? composeClassSkin(getClassDef(actor.classId), isPrimaryPlayer ? playerLook.skin : null)
       : isProjectionBoss
         ? PROJECTION_BOSS_SKIN
         : isShieldWarden
@@ -1841,7 +1909,7 @@ function renderProp(
   const isTall = prop.kind === 'abyss_pillar' || prop.kind === 'boss_pylon';
   drawGroundShadow(ctx, sx, sy, 0, isTall ? 46 : 30);
 
-  // Interactive prop: Contra Armored Steel Barricade (钢铁拒马)
+  // Interactive prop: Iron Assault Armored Steel Barricade (钢铁拒马)
   if (prop.kind === 'barricade') {
     const w = 88;
     const h = 76;
@@ -2436,19 +2504,23 @@ function renderProjectile(
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
 
-  // Piercing Frost Lance (霜狼投枪) renders as sculpted ice spear with frost wake
+  // Piercing Frost Lance (霜狼投枪) renders as sculpted ice spear with zero-gradient frost wake
   if (proj.element === 'frost' && proj.pierce) {
     ctx.translate(sx, sy);
     ctx.rotate(ang);
-    const wakeGrad = ctx.createLinearGradient(0, 0, -tailLen * 1.6, 0);
-    wakeGrad.addColorStop(0, 'rgba(180, 246, 255, 0.92)');
-    wakeGrad.addColorStop(1, 'rgba(140, 233, 255, 0)');
-    ctx.strokeStyle = wakeGrad;
-    ctx.lineWidth = proj.radius * 0.72;
     ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(140, 233, 255, 0.36)';
+    ctx.lineWidth = proj.radius * 0.78;
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.lineTo(-tailLen * 1.6, 0);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(205, 248, 255, 0.85)';
+    ctx.lineWidth = proj.radius * 0.38;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-tailLen * 0.95, 0);
     ctx.stroke();
 
     // Lance head & frost fins
@@ -2484,32 +2556,35 @@ function renderProjectile(
     return;
   }
 
-  // Directional comet energy trail
-  const tailGrad = ctx.createLinearGradient(
-    sx,
-    sy,
-    sx - dirX * tailLen,
-    sy - dirY * tailLen,
-  );
-  tailGrad.addColorStop(0, proj.color);
-  tailGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.strokeStyle = tailGrad;
-  ctx.lineWidth = proj.radius * 1.15;
+  // Zero-gradient directional comet energy trail (two layered alpha passes avoid per-projectile CanvasGradient churn)
   ctx.lineCap = 'round';
+  ctx.strokeStyle = proj.color;
+  ctx.globalAlpha = 0.28;
+  ctx.lineWidth = proj.radius * 1.15;
   ctx.beginPath();
   ctx.moveTo(sx, sy);
   ctx.lineTo(sx - dirX * tailLen, sy - dirY * tailLen);
   ctx.stroke();
 
-  // Outer flare
-  const grad = ctx.createRadialGradient(sx, sy, 2, sx, sy, proj.radius * 1.75);
-  grad.addColorStop(0, '#ffffff');
-  grad.addColorStop(0.35, proj.color);
-  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = grad;
+  ctx.globalAlpha = 0.62;
+  ctx.lineWidth = proj.radius * 0.62;
   ctx.beginPath();
-  ctx.arc(sx, sy, proj.radius * 1.75, 0, Math.PI * 2);
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(sx - dirX * tailLen * 0.52, sy - dirY * tailLen * 0.52);
+  ctx.stroke();
+
+  // Zero-gradient concentric additive flare (replaces per-projectile createRadialGradient)
+  ctx.fillStyle = proj.color;
+  ctx.globalAlpha = 0.26;
+  ctx.beginPath();
+  ctx.arc(sx, sy, proj.radius * 1.65, 0, Math.PI * 2);
   ctx.fill();
+
+  ctx.globalAlpha = 0.68;
+  ctx.beginPath();
+  ctx.arc(sx, sy, proj.radius * 1.02, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
 
   // Void orb orbiting halo / Frost 6-point crystal star core
   if (proj.element === 'void') {
@@ -3136,17 +3211,17 @@ function renderContraPlatforms(
       ctx.strokeRect(px, topY + 12, 10, Math.max(12, plat.z - 8));
     }
 
-    // Steel deck beam
-    const deckGrad = ctx.createLinearGradient(sx, topY, sx, topY + 16);
-    deckGrad.addColorStop(0, '#7c92b0');
-    deckGrad.addColorStop(0.4, '#39475e');
-    deckGrad.addColorStop(1, '#1b2230');
-    ctx.fillStyle = deckGrad;
+    // Steel deck beam (zero per-frame gradient allocation)
+    ctx.fillStyle = '#39475e';
     ctx.strokeStyle = '#ffd24c';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.roundRect(sx, topY, plat.width, 16, 4);
     ctx.fill();
+    ctx.fillStyle = '#7c92b0';
+    ctx.fillRect(sx + 2, topY + 1, plat.width - 4, 4);
+    ctx.fillStyle = '#1b2230';
+    ctx.fillRect(sx + 2, topY + 12, plat.width - 4, 3);
     ctx.stroke();
 
     // Caution stripe accents along catwalk edge

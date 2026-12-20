@@ -542,11 +542,24 @@ export function loadRunSnapshot(storage?: StorageLike | null): ActiveRunState | 
     ) {
       return null;
     }
+    const rawEventFlags = (run as { eventFlags?: unknown }).eventFlags;
+    const normalizedEventFlags: string[] = Array.isArray(rawEventFlags)
+      ? Array.from(new Set(rawEventFlags.filter((x): x is string => typeof x === 'string' && x.length > 0)))
+      : rawEventFlags && typeof rawEventFlags === 'object'
+        ? Object.entries(rawEventFlags as Record<string, unknown>)
+            .filter(([, v]) => Boolean(v))
+            .map(([k]) => k)
+        : [];
     return {
       ...run,
       adReviveUsed: Boolean(run.adReviveUsed),
       challenge: null,
-      duoIds: Array.isArray(run.duoIds) ? run.duoIds : [],
+      duoIds: Array.isArray(run.duoIds) ? run.duoIds.filter((x): x is string => typeof x === 'string') : [],
+      relicIds: Array.isArray(run.relicIds) ? run.relicIds.filter((x): x is string => typeof x === 'string') : [],
+      eventFlags: normalizedEventFlags,
+      endlessMutatorIds: Array.isArray(run.endlessMutatorIds)
+        ? run.endlessMutatorIds.filter((x): x is string => typeof x === 'string')
+        : [],
     };
   } catch {
     return null;

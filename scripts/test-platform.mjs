@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import { diskContext, repoRoot } from './guards/lib.mjs';
+import { FORBIDDEN_CN, formatViolations, runRules } from './guards/rules.mjs';
 
 import {
   MemoryStorage,
@@ -71,6 +72,7 @@ import {
   SlotAwareStorage,
   copySaveSlot,
   deleteSaveSlot,
+  computeSaveChecksum,
   getAllCommercialPersistentKeys,
   slotBattlePassKey,
   slotStorageKey,
@@ -432,17 +434,10 @@ function testI18n() {
     for (const k of zhKeys) {
       assert.ok(zh[k].trim().length > 0, `zh-CN key ${k} is non-empty`);
       assert.ok(en[k].trim().length > 0, `en-US key ${k} is non-empty`);
-      // Brand hygiene: zero third-party Contra / 魂斗罗 terms in any localized value
-      assert.equal(
-        /魂斗罗|\bcontra\b/i.test(zh[k]),
-        false,
-        `zh-CN value for "${k}" must not contain forbidden IP terms: ${zh[k]}`,
-      );
-      assert.equal(
-        /魂斗罗|\bcontra\b/i.test(en[k]),
-        false,
-        `en-US value for "${k}" must not contain forbidden IP terms: ${en[k]}`,
-      );
+      // Brand hygiene: zero third-party titles in any localized value (term list lives in scripts/guards/rules.mjs)
+      const forbidden = new RegExp(`${FORBIDDEN_CN.source}|\\bcontra\\b`, 'i');
+      assert.equal(forbidden.test(zh[k]), false, `zh-CN value for "${k}" must not contain forbidden IP terms: ${zh[k]}`);
+      assert.equal(forbidden.test(en[k]), false, `en-US value for "${k}" must not contain forbidden IP terms: ${en[k]}`);
     }
 
     // Spot-check v3.0.0 Iron Assault, Hero Trials, Relics, Reforge, Co-op & Online copy
@@ -722,86 +717,22 @@ function testAccessibilityPerfHudPersistence() {
 }
 
 /**
- * Extracts all string literal and template-text tokens from TypeScript/JS source via the official
- * TypeScript scanner (ignores comments, identifiers, and regex literals with 100% accuracy).
+ * Widened structural gates shared with scripts/test-guards.mjs (rules live in scripts/guards/rules.mjs):
+ * - ip-scrub:     no third-party game titles anywhere (src, scripts, docs, electron, public, native res, dist when built);
+ *                 no user-facing "Contra" in src string literals / HTML / JSON / dist.
+ * - act-count:    no hard-coded 3-act assumptions in UI/channel code; FINAL_ACT/isFinalAct own the last-act decision.
+ * - render-perf:  no ctx.shadowBlur in src/render.
+ * - version-sync: every version literal derives from package.json (node scripts/sync-version.mjs).
  */
-function extractStringLiterals(src) {
-  const out = [];
-  const sf = ts.createSourceFile('scan.ts', src, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-  const visit = (node) => {
-    if (
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddle(node) ||
-      ts.isTemplateTail(node)
-    ) {
-      if (node.text) out.push(node.text);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return out;
-}
-
-function testZeroContraIpScrubGate() {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const violations = [];
-
-  const collectTsFiles = (dir) => {
-    const res = [];
-    if (!fs.existsSync(dir)) return res;
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) res.push(...collectTsFiles(full));
-      else if (ent.isFile() && /\.(ts|tsx|html)$/.test(ent.name)) res.push(full);
-    }
-    return res;
-  };
-
-  // 1. Scan index.html + src/platform/i18n.ts + src/ui/ + src/systems/ + src/data/
-  const targets = [
-    path.join(root, 'index.html'),
-    path.join(root, 'src', 'platform', 'i18n.ts'),
-    ...collectTsFiles(path.join(root, 'src', 'ui')),
-    ...collectTsFiles(path.join(root, 'src', 'systems')),
-    ...collectTsFiles(path.join(root, 'src', 'data')),
-  ];
-
-  for (const filePath of targets) {
-    if (!fs.existsSync(filePath)) continue;
-    const rel = path.relative(root, filePath).replace(/\\/g, '/');
-    const raw = fs.readFileSync(filePath, 'utf8');
-
-    // Rule A: Zero occurrences of "魂斗罗" anywhere (code, strings, HTML, or comments)
-    if (raw.includes('魂斗罗')) {
-      violations.push(`${rel}: contains forbidden term "魂斗罗"`);
-    }
-
-    // Rule B: Zero user-facing standalone "Contra" brand word in HTML or string literals
-    // (Internal TS identifiers/keys like contra_assault, contra.modeTitle, data-contra-*,
-    // and unrelated English words like "Contrast" / "high-contrast" remain allowed.)
-    if (rel.endsWith('.html')) {
-      const noHtmlComments = raw.replace(/<!--[\s\S]*?-->/g, '');
-      if (/\bContra\b/.test(noHtmlComments)) {
-        violations.push(`${rel}: contains user-facing brand word "Contra"`);
-      }
-    } else {
-      const literals = extractStringLiterals(raw);
-      for (const lit of literals) {
-        if (/\bContra\b/.test(lit)) {
-          violations.push(`${rel}: string literal contains forbidden brand word "Contra": ${lit.slice(0, 80)}`);
-        }
-      }
-    }
-  }
-
-  assert.deepEqual(
-    violations,
-    [],
-    `Zero-Contra IP scrub gate failed:\n  - ${violations.join('\n  - ')}`,
-  );
-  console.log(`ok zero-Contra IP scrub gate (${targets.length} files scanned, 0 violations)`);
+function testStructuralGuards() {
+  const baselinePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'guards', 'baseline.json');
+  const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
+  const res = runRules(diskContext(repoRoot()), {
+    baseline,
+    only: ['ip-scrub', 'act-count', 'render-perf', 'version-sync'],
+  });
+  assert.deepEqual(res.violations, [], `structural guards failed:\n${formatViolations(res.violations)}`);
+  console.log(`ok structural guards: IP scrub (${res.metrics.ipFilesScanned} files, dist included when built), act-count, render-perf, version-sync`);
 }
 
 async function testOnlineService() {
@@ -866,6 +797,29 @@ async function testOnlineService() {
     assert.equal(sub2.rank, 1);
     assert.equal(getTelemetrySummary(telemetryStorage).onlineSubmissions, 2);
 
+    // v3.1.0: ascending (time) boards reject 0 / negative / NaN so a malformed run can never own #1 forever
+    const boardsBefore = storage.getItem(ONLINE_BOARDS_STORAGE_KEY);
+    for (const bad of [0, -5, Number.NaN]) {
+      const rejected = await submitLeaderboardScore('time_trial', { playerName: 'cheat', classId: 'archer', score: bad }, { endpoint: '', storage });
+      assert.equal(rejected.ok, false, `time_trial rejects score ${bad}`);
+      assert.equal(rejected.rank, null);
+    }
+    const bossRejected = await submitLeaderboardScore('boss_rush', { playerName: 'cheat', classId: 'archer', score: 0 }, { endpoint: '', storage });
+    assert.equal(bossRejected.ok, false, 'boss_rush (ascending) rejects 0');
+    assert.equal(storage.getItem(ONLINE_BOARDS_STORAGE_KEY), boardsBefore, 'rejected scores are never persisted');
+    const zeroEndless = await submitLeaderboardScore('endless', { playerName: 'fresh', classId: 'archer', score: 0 }, { endpoint: '', storage });
+    assert.equal(zeroEndless.ok, true, 'descending boards still accept 0');
+
+    // v3.1.0: in live mode the server-reported rank wins over the local estimate
+    const liveRes = await submitLeaderboardScore(
+      'iron_assault',
+      { playerName: 'live', classId: 'gunner', score: 5 },
+      { endpoint: 'https://api.example.com', storage, fetchImpl: async () => ({ ok: true, json: async () => ({ rank: 7 }) }) },
+    );
+    assert.equal(liveRes.mode, 'live');
+    assert.equal(liveRes.rank, 7, 'live submissions report the server rank');
+    assert.equal(getTelemetrySummary(telemetryStorage).onlineSubmissions, 4, 'only accepted submissions are tracked');
+
     // Live endpoint fallback when remote errors out
     const failingFetch = async () => {
       throw new Error('offline timeout');
@@ -895,6 +849,35 @@ async function testOnlineService() {
       assert.equal(decoded.save.records.contraUnlockedStage, 42);
       assert.deepEqual(decoded.save.records.contraHardcoreClears, [1, 5, 10]);
       assert.equal(decoded.save.records.heroTrialMaxFloor?.gunner, 5);
+    }
+
+    // v3.1.0: cloud snapshots never carry paid entitlements, so a forged code cannot grant them
+    // and an import cannot wipe the purchases that live on this device.
+    const paid = createDefaultSave();
+    paid.entitlements = ['supporter_pack'];
+    paid.redeemedCodeIds = ['CODE-1'];
+    const paidCode = encodeCloudSaveSnapshot(paid);
+    const paidPayload = JSON.parse(Buffer.from(paidCode.split(':')[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    assert.equal('entitlements' in paidPayload.save, false, 'export strips entitlements');
+    assert.equal('redeemedCodeIds' in paidPayload.save, false, 'export strips redeemed codes');
+    const forgedPayload = JSON.stringify({
+      v: 3,
+      appVersion: 'forged',
+      exportedAt: new Date().toISOString(),
+      save: { ...createDefaultSave(), entitlements: ['battlepass_premium', 'supporter_pack'], redeemedCodeIds: ['FORGED'] },
+    });
+    const forgedCode = `ACCLOUD3:${computeSaveChecksum(forgedPayload)}:${Buffer.from(forgedPayload, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')}`;
+    const forgedFresh = decodeCloudSaveSnapshot(forgedCode);
+    assert.equal(forgedFresh.ok, true);
+    if (forgedFresh.ok) {
+      assert.deepEqual(forgedFresh.save.entitlements, [], 'forged entitlements are ignored');
+      assert.deepEqual(forgedFresh.save.redeemedCodeIds, []);
+    }
+    const forgedOnDevice = decodeCloudSaveSnapshot(forgedCode, { entitlements: ['device_pack'], redeemedCodeIds: ['DEVICE-1'] });
+    assert.equal(forgedOnDevice.ok, true);
+    if (forgedOnDevice.ok) {
+      assert.deepEqual(forgedOnDevice.save.entitlements, ['device_pack'], 'import keeps this device\'s purchases');
+      assert.deepEqual(forgedOnDevice.save.redeemedCodeIds, ['DEVICE-1']);
     }
 
     // Tampered checksum & bad prefix are cleanly rejected
@@ -974,6 +957,7 @@ function testCoopNetwork() {
   });
   const liveHost = bridge.hostRoom({ hostClassId: 'warden', partnerClassId: 'archer', seed: 99 });
   assert.equal(liveHost.state, 'hosting');
+  assert.equal(liveHost.connectedPeers, 1, 'a host is alone until a partner actually joins');
   assert.ok(fakeWs, 'wsFactory created socket when relayUrl configured');
   fakeWs.onopen?.({});
   assert.equal(sentPackets[0]?.type, 'room_host');
@@ -982,6 +966,12 @@ function testCoopNetwork() {
   });
   assert.equal(bridge.getSnapshot().partnerClassId, 'paladin');
   assert.equal(bridge.getSnapshot().connectedPeers, 2);
+
+  // v3.1.0: wire data is validated - an unknown partner class is ignored, a valid one is applied
+  fakeWs.onmessage?.({ data: JSON.stringify({ type: 'room_join', roomCode: liveHost.roomCode, partnerClassId: 'hacker', ts: Date.now() }) });
+  assert.equal(bridge.getSnapshot().partnerClassId, 'paladin', 'unknown partnerClassId from the relay is ignored');
+  fakeWs.onmessage?.({ data: JSON.stringify({ type: 'room_join', roomCode: liveHost.roomCode, partnerClassId: 123, ts: Date.now() }) });
+  assert.equal(bridge.getSnapshot().partnerClassId, 'paladin', 'non-string partnerClassId is ignored');
 
   // Relay error gracefully degrades to offline_local without throwing
   fakeWs.onerror?.(new Error('relay dropped'));
@@ -1009,5 +999,5 @@ testAccessibilityPerfHudPersistence();
 testCommercialPersistentKeysAndSlots();
 await testOnlineService();
 testCoopNetwork();
-testZeroContraIpScrubGate();
+testStructuralGuards();
 console.log('platform tests passed');

@@ -84,17 +84,17 @@ export function renderCovenantTab(
           <button class="iron-btn" id="covenant-clear-btn" type="button" ${eff.heat ? '' : 'disabled'}>全部解除</button>
         </div>
         <div class="covenant-reward-line">
-          奖励：金币 +${pct(eff.goldMult)} · 结晶 +${pct(eff.crystalMult)} · 灵魂 +${pct(eff.soulMult)} · 每间房额外掉装备 ${Math.round(eff.bonusDropChance * 100)}% · 打通三幕得 ${covenantClearShards(eff.heat)} ${ICON_SHARD}
+          奖励：金币 +${pct(eff.goldMult)} · 结晶 +${pct(eff.crystalMult)} · 灵魂 +${pct(eff.soulMult)} · 每间房额外掉装备 ${Math.round(eff.bonusDropChance * 100)}% · 打通五幕得 ${covenantClearShards(eff.heat)} ${ICON_SHARD}
           ${camp.covenantRewardPct > 0 ? `<span style="color:#ffd35c">（契约祭坛加成 +${Math.round(camp.covenantRewardPct * 100)}%）</span>` : ''}
         </div>
         <div style="font-size:12px;color:#ffe6aa">最高通关热度：🔥${save.covenant.bestHeatCleared}</div>
         <div class="covenant-grid">${cards}</div>
       </div>
       <div class="gothic-panel panel-scroll covenant-side">
-        <div class="daily-toggle-card ${isWeeklySelected ? 'active' : ''}" id="hub-weekly-toggle">
+        <div class="daily-toggle-card ${isWeeklySelected ? 'active' : ''}" id="hub-weekly-toggle" role="button" tabindex="0" aria-pressed="${isWeeklySelected ? 'true' : 'false'}">
           <div>
             <div style="font-size:13px;font-weight:800;color:#9fe8ff">🗓️ 每周种子挑战 (${week})</div>
-            <div style="font-size:11px;color:var(--text-secondary)">本周所有人同一张星图、同一组契约，固定普通难度，比打通三幕的战斗用时。本周首通 +50 结晶。</div>
+            <div style="font-size:11px;color:var(--text-secondary)">本周所有人同一张星图、同一组契约，固定普通难度，比打通五幕的战斗用时。本周首通 +50 结晶。</div>
             <div class="daily-modifier-line">本周契约：${wCov.map((id) => `${COVENANTS[id].icon} ${esc(COVENANTS[id].name)}`).join('、')}</div>
           </div>
           <span class="badge-pill" style="border-color:${isWeeklySelected ? '#5ec8ff' : '#4a415f'}">${isWeeklySelected ? '已开启' : '未开启'}</span>
@@ -152,7 +152,7 @@ export function renderCodexTab(save: SaveData, cat: CodexCategory): string {
   const tabs = (Object.keys(CODEX_CATEGORY_META) as CodexCategory[])
     .map((c) => {
       const p = codexProgress(save.codex, c);
-      return `<button class="hub-tab-btn ${c === cat ? 'active' : ''}" type="button" data-codex-cat="${c}">${CODEX_CATEGORY_META[c].icon} ${CODEX_CATEGORY_META[c].name} ${p.found}/${p.total}</button>`;
+      return `<button class="hub-tab-btn ${c === cat ? 'active' : ''}" type="button" role="tab" aria-selected="${c === cat ? 'true' : 'false'}" data-codex-cat="${c}">${CODEX_CATEGORY_META[c].icon} ${CODEX_CATEGORY_META[c].name} ${p.found}/${p.total}</button>`;
     })
     .join('');
   const found = codexFound(save.codex, cat);
@@ -176,7 +176,7 @@ export function renderCodexTab(save: SaveData, cat: CodexCategory): string {
   return `
     <div class="gothic-panel panel-scroll" style="flex:1;display:flex;flex-direction:column;gap:12px;">
       <div style="font-size:16px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">📖 深渊图鉴 · ${CODEX_CATEGORY_META[cat].name} ${prog.pct}%</div>
-      <div class="hub-nav" style="flex-wrap:wrap">${tabs}</div>
+      <div class="hub-nav" role="tablist" style="flex-wrap:wrap">${tabs}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px">里程碑（自动发放）：${milestones}</div>
       <div class="codex-grid">${entries}</div>
       <section class="handbook-box">
@@ -206,7 +206,14 @@ export function wireAbyssTabs(container: HTMLElement, h: AbyssTabHandlers): void
     el.addEventListener('click', () => h.onToggleCovenant(el.dataset.covenant as CovenantId)),
   );
   container.querySelector('#covenant-clear-btn')?.addEventListener('click', h.onClearCovenants);
-  container.querySelector('#hub-weekly-toggle')?.addEventListener('click', h.onToggleWeekly);
+  const weeklyToggle = container.querySelector<HTMLElement>('#hub-weekly-toggle');
+  weeklyToggle?.addEventListener('click', h.onToggleWeekly);
+  weeklyToggle?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      h.onToggleWeekly();
+    }
+  });
   container.querySelectorAll<HTMLElement>('[data-camp-upgrade]').forEach((el) =>
     el.addEventListener('click', () => h.onUpgradeCamp(el.dataset.campUpgrade as CampFacilityId)),
   );

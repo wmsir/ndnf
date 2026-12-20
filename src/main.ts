@@ -117,6 +117,7 @@ import {
   telemetry,
 } from './platform/telemetry.ts';
 import { mountDemoCompleteModal } from './ui/demo-ui.ts';
+import { enhanceModalA11y } from './ui/a11y-modal.ts';
 import { getOnlinePaymentProviders, PAYMENT_PROVIDERS } from './monetization/payment.ts';
 import { createAdProvider, type RewardedPlacement } from './monetization/ads.ts';
 import { monetizationConfig } from './monetization/config.ts';
@@ -373,7 +374,6 @@ class AbyssApp {
   private activeChallengeDifficulty: ChallengeDifficulty = 'standard';
   private activeHeroTrial: HeroTrialFloorSpec | null = null;
   private activeContraSubMode: ContraSubMode = 'standard';
-  private runEventFlags: string[] = [];
   private activeArcadeStreak: {
     startStage: number;
     offset: number;
@@ -501,7 +501,7 @@ class AbyssApp {
           </div>
         </div>
         <div id="modal-layer"></div>
-        <div id="toast-stack" class="toast-stack"></div>
+        <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
       </div>
     `;
     this.stageShell = this.appRoot.querySelector<HTMLElement>('.stage-shell')!;
@@ -548,6 +548,16 @@ class AbyssApp {
       airSlam: Boolean(this.touchInput.airSlam || gp.airSlam),
       crouch: Boolean(this.keyInput.crouch),
     };
+  }
+
+  /** True when no key / touch / gamepad direction or action is held (QA invariant for pointer-cancel tests). */
+  private isInputNeutral(): boolean {
+    const i = this.getEffectiveInput();
+    return (
+      !i.left && !i.right && !i.up && !i.down && !i.jump && !i.attack && !i.dash &&
+      !i.sprint && !i.airSlam && !i.crouch &&
+      Math.abs(i.moveX ?? 0) < 0.05 && Math.abs(i.moveY ?? 0) < 0.05
+    );
   }
 
   private getEffectiveP2Input(): InputState | undefined {
@@ -954,8 +964,7 @@ class AbyssApp {
         aliveCount !== this.lastHudEnemies ||
         liveBossHp !== this.lastHudBossHp ||
         this.world.awakeningCutInTimer > 0 ||
-        this.world.roomCleared ||
-        Boolean(this.tutorial);
+        this.world.roomCleared;
       this.hudFrameCounter++;
 
       if (urgentHud) {
@@ -1036,6 +1045,7 @@ class AbyssApp {
   private openPauseMenu(): void {
     if (!this.run || !this.world || this.scene !== 'combat') return;
     this.paused = true;
+    this.clearCutInOverlay();
     this.resetAllInputs();
     const retained = this.retainedOnFailure();
     const node = this.run.map.currentNodeId ? this.run.map.nodes[this.run.map.currentNodeId] : undefined;
@@ -1686,13 +1696,27 @@ class AbyssApp {
     this.resetAllInputs();
   }
 
+  /** Tears down the combat HUD (timers, listeners, Ult cut-in) before it is replaced or dropped. */
+  private disposeHud(): void {
+    if (this.hud) {
+      this.hud.dismissCutIn();
+      this.hud.destroy();
+      this.hud = null;
+    }
+  }
+
+  /** Hides the Awakening cut-in and zeroes its world timer so it can never freeze over a modal. */
+  private clearCutInOverlay(): void {
+    this.hud?.dismissCutIn();
+    if (this.world) this.world.awakeningCutInTimer = 0;
+  }
+
   private enterTitle(): void {
     this.scene = 'title';
     this.paused = false;
     this.world = null;
-    this.hud = null;
+    this.disposeHud();
     this.runEquippedOverrides = {};
-    this.runEventFlags = [];
     this.pendingAspectOffer = false;
     this.aspectDraftOptions = [];
     this.destroyCombatUi();
@@ -1797,10 +1821,9 @@ class AbyssApp {
     this.scene = 'hub';
     this.paused = false;
     this.world = null;
-    this.hud = null;
+    this.disposeHud();
     this.run = null;
     this.runEquippedOverrides = {};
-    this.runEventFlags = [];
     this.pendingAspectOffer = false;
     this.aspectDraftOptions = [];
     this.destroyCombatUi();
@@ -1944,7 +1967,12 @@ class AbyssApp {
             this.showToast(res.error, 'warn');
             return;
           }
-          this.save = this.evaluateAndSyncAchievements(res.save);
+          // Cloud snapshots must never grant or wipe paid entitlements: keep this device's own.
+          this.save = this.evaluateAndSyncAchievements({
+            ...res.save,
+            entitlements: [...this.save.entitlements],
+            redeemedCodeIds: [...this.save.redeemedCodeIds],
+          });
           this.persist();
           this.syncProgressionCosmetics(false);
           this.audio.playSfx('epic_fanfare');
@@ -2207,7 +2235,6 @@ class AbyssApp {
     });
 
     this.runEquippedOverrides = {};
-    this.runEventFlags = [];
     this.pendingAspectOffer = false;
     this.aspectDraftOptions = [];
     const potionMax = 3 + talents.potionMaxBonus;
@@ -2433,7 +2460,7 @@ class AbyssApp {
     this.scene = 'map';
     this.paused = false;
     this.world = null;
-    this.hud = null;
+    this.disposeHud();
     this.destroyCombatUi();
     this.modalLayer.innerHTML = '';
     this.syncViewportMode();
@@ -2658,7 +2685,7 @@ class AbyssApp {
       potionMax: this.run.potionMax,
       shopDiscount: computeCampBonuses(this.save.camp).shopDiscount,
       noRevive: this.runCovenantEffect().noRevive,
-      eventFlags: [...this.runEventFlags],
+      eventFlags: [...(this.run.eventFlags ?? [])],
     };
   }
 
@@ -2669,7 +2696,7 @@ class AbyssApp {
     this.syncViewportMode();
     const eventId = pickEvent(this.run.map.seed, nodeId, {
       act: this.run.map.currentAct,
-      eventFlags: [...this.runEventFlags],
+      eventFlags: [...(this.run.eventFlags ?? [])],
     });
     mountEventModal(this.modalLayer, {
       view: describeEvent(eventId, ctx),
@@ -2680,9 +2707,9 @@ class AbyssApp {
         if (!out) return;
         this.run = applyEventOutcome(this.run, out);
         if (out.setFlag) {
-          if (!this.runEventFlags.includes(out.setFlag)) {
-            this.runEventFlags.push(out.setFlag);
-          }
+          const flags = new Set(this.run.eventFlags ?? []);
+          flags.add(out.setFlag);
+          this.run.eventFlags = [...flags];
         }
         if (out.reforgeCores && out.reforgeCores > 0) {
           this.save = { ...this.save, reforgeCores: (this.save.reforgeCores ?? 0) + out.reforgeCores };
@@ -2779,6 +2806,7 @@ class AbyssApp {
         </div>
       </div>
     `;
+    enhanceModalA11y(this.modalLayer, { onEscape: () => { this.modalLayer.innerHTML = ''; onDone(); } });
     this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-relic-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.relicIdx);
@@ -2967,11 +2995,14 @@ class AbyssApp {
     });
     accessibilityConfig.applyToWorld(this.world);
     this.updatePresence();
-    this.tutorial = this.save.tutorial.combatDone || this.run.challenge
-      ? null
-      : new TutorialTracker(this.touchLayoutActive());
+    const tutorialRoom = opts.roomMode === 'combat' || opts.roomMode === 'hell_pillar';
+    this.tutorial =
+      this.save.tutorial.combatDone || this.run.challenge || !tutorialRoom
+        ? null
+        : new TutorialTracker(this.touchLayoutActive());
 
     const classDef = getClassDef(this.run.classId);
+    this.disposeHud();
     this.hud = new CombatHudView(
       this.uiLayer,
       classDef,
@@ -3096,6 +3127,7 @@ class AbyssApp {
 
   private handleRoomCleared(payload: CombatRoomClearPayload, isBoss: boolean): void {
     if (!this.run) return;
+    this.clearCutInOverlay();
     this.syncRunFromWorld(payload);
     if (isBoss) {
       this.vibrate([30, 40, 60]);
@@ -3619,6 +3651,7 @@ class AbyssApp {
         </div>
       </div>
     `;
+    enhanceModalA11y(this.modalLayer, { onEscape: () => { this.modalLayer.innerHTML = ''; this.enterHub(); } });
     this.modalLayer.querySelector('#trial-next-btn')?.addEventListener('click', () => {
       this.modalLayer.innerHTML = '';
       this.startHeroTrial(spec.classId, spec.floor + 1);
@@ -3896,6 +3929,7 @@ class AbyssApp {
       </div>
     `;
 
+    enhanceModalA11y(this.modalLayer, { onEscape: () => { this.modalLayer.innerHTML = ''; this.enterHub(); } });
     this.modalLayer.querySelector('#contra-next-btn')?.addEventListener('click', () => {
       this.modalLayer.innerHTML = '';
       this.startContraStage(stageIndex + 1, subMode);
@@ -4127,6 +4161,7 @@ class AbyssApp {
 
   private handleGameOver(reason: string): void {
     if (!this.run) return;
+    this.clearCutInOverlay();
     this.scene = 'gameover';
     this.resetAllInputs();
     this.syncViewportMode();
@@ -4189,6 +4224,9 @@ class AbyssApp {
         ? () => {
             const wasContra = this.world?.roomMode === 'contra_assault';
             const contraIdx = this.world?.contraStageIndex ?? 1;
+            const contraSubMode = this.world?.contraSubMode ?? this.activeContraSubMode;
+            const arcadeStart = this.activeArcadeStreak?.startStage ?? contraIdx;
+            const trialSpec = this.world?.roomMode === 'hero_trial' ? this.activeHeroTrial : null;
             if (this.run) {
               this.run.gold = goldRetained;
               this.run.crystalsEarned = crystalsRetained;
@@ -4196,7 +4234,10 @@ class AbyssApp {
             }
             this.commitRunToSave(false);
             if (wasContra) {
-              this.startContraStage(contraIdx);
+              this.activeArcadeStreak = null;
+              this.startContraStage(contraSubMode === 'arcade_5stage' ? arcadeStart : contraIdx, contraSubMode);
+            } else if (trialSpec) {
+              this.startHeroTrial(trialSpec.classId, trialSpec.floor);
             } else {
               this.startNewRun();
             }
@@ -4397,7 +4438,6 @@ class AbyssApp {
     clearRunSnapshot();
     this.run = null;
     this.runEquippedOverrides = {};
-    this.runEventFlags = [];
     this.pendingAspectOffer = false;
     this.aspectDraftOptions = [];
     for (const [msg, tone] of notes) this.showToast(msg, tone);
@@ -4598,7 +4638,8 @@ class AbyssApp {
 
   private installDebugBridge(): void {
     const self = this;
-    const bridge = Object.freeze({
+    const qaEnabled = isQaHooksEnabled();
+    const bridgeBase = {
       get scene(): SceneId {
         return self.scene;
       },
@@ -4657,12 +4698,49 @@ class AbyssApp {
       get perfMetrics() {
         return getLivePerfMetrics(self.fpsSampler.isInWarmup());
       },
-    });
+    };
+    if (qaEnabled) {
+      Object.defineProperties(
+        bridgeBase,
+        Object.getOwnPropertyDescriptors({
+        /** True when every key / touch / gamepad direction & action input is released. */
+        get inputNeutral(): boolean {
+          return self.isInputNeutral();
+        },
+        getInputState(): InputState {
+          return self.getEffectiveInput();
+        },
+        qa: Object.freeze({
+          /** Charges Awakening to 100 and casts the Ultimate through the normal skill pipeline. */
+          castAwakening(): boolean {
+            const w = self.world;
+            if (!w || self.scene !== 'combat' || w.roomCleared) return false;
+            w.player.awakeningCharge = 100;
+            w.player.mp = w.player.maxMp;
+            const awkMove = getClassDef(w.classId).skills[4]?.moveId;
+            if (awkMove) delete w.player.skillCooldowns[awkMove];
+            return w.triggerSkill(4);
+          },
+        }),
+        }),
+      );
+    }
+    const bridge = Object.freeze(bridgeBase);
     Object.defineProperty(window, '__ABYSS_DEBUG__', {
       value: bridge,
       writable: false,
       configurable: true,
     });
+  }
+}
+
+/** QA-only debug hooks (?qa=1 or dev server); never enabled in a plain release URL. */
+function isQaHooksEnabled(): boolean {
+  try {
+    const env = (import.meta as unknown as { env?: { DEV?: boolean } }).env;
+    return Boolean(env?.DEV) || /[?&]qa=1(?:&|$)/.test(window.location.search);
+  } catch {
+    return false;
   }
 }
 

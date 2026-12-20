@@ -302,7 +302,9 @@ export async function submitLeaderboardScore(
   rank: number | null;
 }> {
   const cleanClass: ClassId = VALID_CLASSES.has(submission.classId) ? submission.classId : 'berserker';
-  const cleanScore = Math.max(0, Math.round(Number.isFinite(submission.score) ? submission.score : 0));
+  const order = getOnlineBoardOrder(board);
+  const rawScore = Number.isFinite(submission.score) ? submission.score : 0;
+  const cleanScore = Math.max(0, Math.round(rawScore));
   const entry: OnlineLeaderboardEntry = {
     id: `local_${board}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     playerName: sanitizePlayerName(submission.playerName),
@@ -314,6 +316,11 @@ export async function submitLeaderboardScore(
     isSelf: true,
     source: 'local',
   };
+
+  // Ascending time boards (lower = better) must reject <= 0 scores so malformed 0s runs never lock #1 forever.
+  if (order === 'asc' && (!Number.isFinite(submission.score) || rawScore <= 0 || cleanScore <= 0)) {
+    return { ok: false, mode: 'hybrid_local', entry, rank: null };
+  }
 
   // Persist locally first so offline/hybrid boards always reflect player's best runs
   const stored = readLocalBoards(opts.storage);
@@ -331,6 +338,7 @@ export async function submitLeaderboardScore(
   const api = getOnlineApiEndpoint(opts.endpoint);
   const fetcher = opts.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   let mode: 'live' | 'hybrid_local' = 'hybrid_local';
+  let liveRank: number | null = null;
   if (api && fetcher) {
     try {
       const res = await fetchJsonWithTimeout(
@@ -350,7 +358,19 @@ export async function submitLeaderboardScore(
         },
         fetcher,
       );
-      if (res.ok) mode = 'live';
+      if (res.ok) {
+        mode = 'live';
+        if (typeof res.json === 'function') {
+          try {
+            const body = (await res.json()) as { rank?: unknown } | null;
+            if (body && typeof body.rank === 'number' && Number.isFinite(body.rank) && body.rank >= 1) {
+              liveRank = Math.floor(body.rank);
+            }
+          } catch {
+            /* optional JSON rank payload */
+          }
+        }
+      }
     } catch {
       /* graceful offline fallback */
     }
@@ -358,11 +378,12 @@ export async function submitLeaderboardScore(
 
   const merged = sortEntries(board, [...getSeasonalBenchmarks(board), ...nextLocal]);
   const selfIdx = merged.findIndex((e) => e.id === entry.id);
+  const resolvedRank = mode === 'live' && liveRank !== null ? liveRank : selfIdx >= 0 ? selfIdx + 1 : null;
   return {
     ok: true,
     mode,
-    entry: { ...entry, source: mode === 'live' ? 'live' : 'local', rank: selfIdx >= 0 ? selfIdx + 1 : undefined },
-    rank: selfIdx >= 0 ? selfIdx + 1 : null,
+    entry: { ...entry, source: mode === 'live' ? 'live' : 'local', rank: resolvedRank ?? undefined },
+    rank: resolvedRank,
   };
 }
 
@@ -464,22 +485,32 @@ function base64UrlToUtf8(b64u: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-/** Encodes a `SaveData` into a versioned, FNV-1a checksummed portable cloud snapshot string. */
+/**
+ * Encodes a `SaveData` into a versioned, FNV-1a checksummed portable cloud snapshot string.
+ * Paid purchases (`entitlements`, `redeemedCodeIds`) are stripped so cloud snapshots cannot
+ * forge entitlements or overwrite local device purchases (matching `exportSaveCode`).
+ */
 export function encodeCloudSaveSnapshot(save: SaveData): string {
+  const { entitlements: _e, redeemedCodeIds: _r, ...progress } = save;
   const envelope = {
     v: CLOUD_SNAPSHOT_VERSION,
     appVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
-    save,
+    save: progress,
   };
   const payload = JSON.stringify(envelope);
   const checksum = computeSaveChecksum(payload);
   return `${CLOUD_SNAPSHOT_PREFIX}${checksum}:${utf8ToBase64Url(payload)}`;
 }
 
-/** Decodes & validates a cloud snapshot string (verifies prefix, FNV-1a checksum & normalizes save). */
+/**
+ * Decodes & validates a cloud snapshot string (verifies prefix, FNV-1a checksum & normalizes save).
+ * Never trusts `entitlements`/`redeemedCodeIds` from the cloud payload; preserves `current`'s
+ * local device entitlements when supplied, otherwise leaves them empty.
+ */
 export function decodeCloudSaveSnapshot(
   code: string,
+  current?: Pick<SaveData, 'entitlements' | 'redeemedCodeIds'>,
 ):
   | { ok: true; save: SaveData; checksum: string; version: number; exportedAt: string }
   | { ok: false; error: string } {
@@ -509,9 +540,15 @@ export function decodeCloudSaveSnapshot(
     if (!parsed || typeof parsed !== 'object' || !parsed.save || typeof parsed.save !== 'object') {
       return { ok: false, error: '云端同步码缺少存档载荷' };
     }
+    const rawSave = parsed.save as Partial<SaveData>;
+    const sanitizedSave: Partial<SaveData> = {
+      ...rawSave,
+      entitlements: current ? [...current.entitlements] : [],
+      redeemedCodeIds: current ? [...current.redeemedCodeIds] : [],
+    };
     return {
       ok: true,
-      save: normalizeSave(parsed.save),
+      save: normalizeSave(sanitizedSave),
       checksum: actualChecksum,
       version: typeof parsed.v === 'number' ? parsed.v : CLOUD_SNAPSHOT_VERSION,
       exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),

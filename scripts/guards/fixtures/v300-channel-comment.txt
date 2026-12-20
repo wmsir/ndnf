@@ -1,0 +1,2 @@
+// frozen from git 906f6ae src/monetization/channel.ts:45
+  /** Maximum playable Act in demo mode (`null` = full game, all 3 Acts + Endless). */

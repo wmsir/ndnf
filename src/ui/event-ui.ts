@@ -1,4 +1,5 @@
 import type { EventView } from '../systems/events.ts';
+import { enhanceModalA11y } from './a11y-modal.ts';
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -45,4 +46,5 @@ export function mountEventModal(
       if (id) opts.onChoose(id);
     });
   });
+  enhanceModalA11y(container, { onEscape: () => opts.onChoose('leave') });
 }

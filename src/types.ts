@@ -573,9 +573,9 @@ export interface ActiveRunState {
   affixesSeen?: string[];
   affixKills?: number;
   eventsResolved?: number;
-  /** Combat seconds when the act-3 boss fell (weekly race time) */
+  /** Combat seconds when the final-act boss fell (weekly race time) */
   weeklySeconds?: number | null;
-  /** All three act bosses defeated */
+  /** All campaign act bosses defeated */
   fullClear?: boolean;
   /** Running exponential flow rating [-1, 1] used by the adaptive stage director */
   flowRating?: number;
@@ -592,6 +592,8 @@ export interface ActiveRunState {
   highestRank?: ComboRank;
   /** Cursed / rare relics collected during this run */
   relicIds?: string[];
+  /** Multi-act event chain flags persisted across acts & reloads */
+  eventFlags?: string[];
   /** Active Endless Abyss mutator IDs for current depth */
   endlessMutatorIds?: string[];
 }
@@ -793,6 +795,8 @@ export interface EnemyDef {
 export interface Actor {
   id: number;
   isPlayer: boolean;
+  /** True for the 2P Co-op Partner hero (AI Buddy or Local 2P), distinguishing it from P1. */
+  isCoopPartner?: boolean;
   classId?: ClassId;
   enemyId?: EnemyId;
   name: string;

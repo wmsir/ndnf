@@ -1,0 +1,10 @@
+{
+  "_comment": "Ratchets: counts may only go DOWN. Raise nothing here to make a failing change pass - fix the change. Tighten with: node scripts/test-guards.mjs --update-baseline",
+  "ratchets": {
+    "actNumericComparisons": 54,
+    "staleActPhrases": 2,
+    "cssImportant": 55,
+    "hudInlineDimStyles": 46,
+    "hudInnerHtmlAssignments": 11
+  }
+}

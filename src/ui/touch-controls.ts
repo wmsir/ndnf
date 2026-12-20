@@ -91,6 +91,7 @@ interface CachedTouchSkill {
   lastCdText: string;
   castTimer: number | null;
   rejectTimer: number | null;
+  justReadyTimer: number | null;
 }
 
 export class TouchControlsView {
@@ -103,9 +104,15 @@ export class TouchControlsView {
   private joyOriginX = 0;
   private joyOriginY = 0;
 
-  private buttonPointers = new Map<number, 'attack' | 'jump' | 'dash' | 'airSlam'>();
-  private skillDrag: SkillDragState | null = null;
+  private buttonPointers = new Map<number, { field: 'attack' | 'jump' | 'dash' | 'airSlam'; defaultField: 'attack' | 'jump' | 'dash'; btn: HTMLButtonElement }>();
+  private skillDrag: (SkillDragState & { btn: HTMLButtonElement }) | null = null;
   private lastSkillPointerUpTs = 0;
+  private lastTapBtnTs: Record<'potHp' | 'potMp' | 'swap' | 'bomb', number> = {
+    potHp: 0,
+    potMp: 0,
+    swap: 0,
+    bomb: 0,
+  };
   private isAirborne = false;
   private lastJumpAirborne = false;
   private prevOnCd: boolean[] = [false, false, false, false, false];
@@ -210,11 +217,11 @@ export class TouchControlsView {
       </div>
 
       <div class="touch-action-cluster" id="touch-action-cluster">
-        <div class="touch-skill-cancel ui-hidden" id="touch-skill-cancel">
+        <div class="touch-skill-cancel ui-hidden" id="touch-skill-cancel" data-hud-slot="rail-r">
           <span class="touch-cancel-x" aria-hidden="true">✕</span>
           <span>取消施法</span>
         </div>
-        <div class="touch-skill-aim ui-hidden" id="touch-skill-aim">
+        <div class="touch-skill-aim ui-hidden" id="touch-skill-aim" data-hud-slot="rail-r">
           <span class="touch-aim-arrow" id="touch-aim-arrow"></span>
           <span class="touch-aim-label" id="touch-aim-label"></span>
         </div>
@@ -312,6 +319,7 @@ export class TouchControlsView {
         lastCdText: '',
         castTimer: null,
         rejectTimer: null,
+        justReadyTimer: null,
       };
     });
   }
@@ -384,69 +392,27 @@ export class TouchControlsView {
           originY: e.clientY,
           aimFacing: undefined,
           cancelled: false,
+          btn,
         };
         btn.classList.add('pressed');
-        this.cancelZone?.classList.remove('ui-hidden', 'armed');
         this.handlers.onHaptic?.(8);
       });
 
       btn.addEventListener('pointermove', (e) => {
-        const drag = this.skillDrag;
-        if (!drag || drag.idx !== Number(btn.dataset.touchSkill) || e.pointerId !== drag.pointerId) return;
+        if (!this.skillDrag || e.pointerId !== this.skillDrag.pointerId) return;
         e.preventDefault();
-
-        const dx = e.clientX - drag.originX;
-        const dy = e.clientY - drag.originY;
-        const dist = Math.hypot(dx, dy);
-
-        let insideCancel = false;
-        if (this.cancelZone) {
-          const r = this.cancelZone.getBoundingClientRect();
-          const pad = 16;
-          insideCancel =
-            e.clientX >= r.left - pad &&
-            e.clientX <= r.right + pad &&
-            e.clientY >= r.top - pad &&
-            e.clientY <= r.bottom + pad;
-          this.cancelZone.classList.toggle('armed', insideCancel);
-        }
-        drag.cancelled = insideCancel;
-
-        if (!insideCancel && dist > 18 && Math.abs(dx) > 10) {
-          const facing: 1 | -1 = dx < 0 ? -1 : 1;
-          drag.aimFacing = facing;
-          if (this.aimBubble && this.aimArrow && this.aimLabel) {
-            this.aimBubble.classList.remove('ui-hidden');
-            this.aimArrow.textContent = facing < 0 ? '←' : '→';
-            this.aimLabel.textContent = facing < 0 ? '朝左施放' : '朝右施放';
-          }
-        } else {
-          drag.aimFacing = undefined;
-          this.aimBubble?.classList.add('ui-hidden');
-        }
+        this.updateSkillDrag(e.clientX, e.clientY);
       });
 
-      const finishSkillDrag = (e: PointerEvent): void => {
-        const drag = this.skillDrag;
-        if (!drag || drag.idx !== Number(btn.dataset.touchSkill) || e.pointerId !== drag.pointerId) return;
+      const onSkillEnd = (e: PointerEvent): void => {
+        if (!this.skillDrag || e.pointerId !== this.skillDrag.pointerId) return;
         e.preventDefault();
-        btn.classList.remove('pressed');
-        this.cancelZone?.classList.add('ui-hidden');
-        this.cancelZone?.classList.remove('armed');
-        this.aimBubble?.classList.add('ui-hidden');
-        this.skillDrag = null;
-        this.lastSkillPointerUpTs = performance.now();
-
-        if (e.type === 'pointerup' && !drag.cancelled) {
-          this.handlers.onSkillTrigger(drag.idx, drag.aimFacing);
-        } else if (drag.cancelled) {
-          this.handlers.onHaptic?.(10);
-        }
+        this.finishSkillDrag(e.type === 'pointerup');
       };
 
-      btn.addEventListener('pointerup', finishSkillDrag);
-      btn.addEventListener('pointercancel', finishSkillDrag);
-      btn.addEventListener('lostpointercapture', finishSkillDrag);
+      btn.addEventListener('pointerup', onSkillEnd);
+      btn.addEventListener('pointercancel', onSkillEnd);
+      btn.addEventListener('lostpointercapture', onSkillEnd);
 
       btn.addEventListener('click', () => {
         if (performance.now() - this.lastSkillPointerUpTs < 350) return;
@@ -457,33 +423,141 @@ export class TouchControlsView {
       });
     });
 
-    this.root.querySelector('#touch-pot-hp')?.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      this.handlers.onUsePotion('hp');
-      this.handlers.onHaptic?.(10);
-    });
-    this.root.querySelector('#touch-pot-mp')?.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      this.handlers.onUsePotion('mp');
-      this.handlers.onHaptic?.(10);
-    });
+    const bindTapAction = (
+      el: Element | null,
+      key: 'potHp' | 'potMp' | 'swap' | 'bomb',
+      fn: () => void,
+      hapticMs: number,
+    ): void => {
+      if (!el) return;
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.lastTapBtnTs[key] = performance.now();
+        fn();
+        this.handlers.onHaptic?.(hapticMs);
+      });
+      el.addEventListener('click', () => {
+        if (performance.now() - this.lastTapBtnTs[key] < 350) return;
+        fn();
+      });
+    };
+
+    bindTapAction(this.root.querySelector('#touch-pot-hp'), 'potHp', () => this.handlers.onUsePotion('hp'), 10);
+    bindTapAction(this.root.querySelector('#touch-pot-mp'), 'potMp', () => this.handlers.onUsePotion('mp'), 10);
     this.root.querySelector('#touch-fullscreen-btn')?.addEventListener('click', () => {
       this.handlers.onToggleFullscreen();
     });
-    this.elSwapBtn?.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      this.handlers.onSwapWeapon?.();
-      this.handlers.onHaptic?.(12);
-    });
-    this.elBombBtn?.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      this.handlers.onNovaBomb?.();
-      this.handlers.onHaptic?.(18);
-    });
+    bindTapAction(this.elSwapBtn, 'swap', () => this.handlers.onSwapWeapon?.(), 12);
+    bindTapAction(this.elBombBtn, 'bomb', () => this.handlers.onNovaBomb?.(), 18);
 
+    window.addEventListener('pointermove', this.onWindowPointerMove);
+    window.addEventListener('pointerup', this.onWindowPointerEnd);
+    window.addEventListener('pointercancel', this.onWindowPointerEnd);
     window.addEventListener('blur', this.onWindowBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
+
+  private updateSkillDrag(clientX: number, clientY: number): void {
+    const drag = this.skillDrag;
+    if (!drag) return;
+    const dx = clientX - drag.originX;
+    const dy = clientY - drag.originY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 10) {
+      this.cancelZone?.classList.remove('ui-hidden');
+    }
+
+    let insideCancel = false;
+    if (this.cancelZone && dist > 10) {
+      const r = this.cancelZone.getBoundingClientRect();
+      const pad = 16;
+      insideCancel =
+        clientX >= r.left - pad &&
+        clientX <= r.right + pad &&
+        clientY >= r.top - pad &&
+        clientY <= r.bottom + pad;
+      this.cancelZone.classList.toggle('armed', insideCancel);
+    }
+    drag.cancelled = insideCancel;
+
+    if (!insideCancel && dist > 18 && Math.abs(dx) > 10) {
+      const facing: 1 | -1 = dx < 0 ? -1 : 1;
+      drag.aimFacing = facing;
+      if (this.aimBubble && this.aimArrow && this.aimLabel) {
+        this.aimBubble.classList.remove('ui-hidden');
+        this.aimArrow.textContent = facing < 0 ? '←' : '→';
+        this.aimLabel.textContent = facing < 0 ? '朝左施放' : '朝右施放';
+      }
+    } else {
+      drag.aimFacing = undefined;
+      this.aimBubble?.classList.add('ui-hidden');
+    }
+  }
+
+  private finishSkillDrag(trigger: boolean): void {
+    const drag = this.skillDrag;
+    if (!drag) return;
+    drag.btn.classList.remove('pressed');
+    this.cancelZone?.classList.add('ui-hidden');
+    this.cancelZone?.classList.remove('armed');
+    this.aimBubble?.classList.add('ui-hidden');
+    this.skillDrag = null;
+    this.lastSkillPointerUpTs = performance.now();
+
+    if (trigger && !drag.cancelled) {
+      this.handlers.onSkillTrigger(drag.idx, drag.aimFacing);
+    } else if (drag.cancelled) {
+      this.handlers.onHaptic?.(10);
+    }
+  }
+
+  private releaseHoldPointer(pointerId: number, fallbackField?: 'attack' | 'jump' | 'dash', fallbackBtn?: HTMLButtonElement): void {
+    const entry = this.buttonPointers.get(pointerId);
+    const activeField = entry?.field ?? fallbackField;
+    const defaultField = entry?.defaultField ?? fallbackField;
+    const btn = entry?.btn ?? fallbackBtn;
+    if (!entry && (!activeField || !this.touchInput[activeField])) return;
+    this.buttonPointers.delete(pointerId);
+    if (activeField) {
+      let stillHeld = false;
+      for (const v of this.buttonPointers.values()) {
+        if (v.field === activeField) {
+          stillHeld = true;
+          break;
+        }
+      }
+      this.touchInput[activeField] = stillHeld;
+      if (!stillHeld) btn?.classList.remove('pressed');
+    }
+    if (defaultField === 'jump') {
+      this.touchInput.jump = false;
+      this.touchInput.airSlam = false;
+      btn?.classList.remove('pressed');
+    }
+    this.emitInput();
+  }
+
+  private onWindowPointerMove = (e: PointerEvent): void => {
+    if (this.joyPointerId === e.pointerId) {
+      this.updateJoyVector(e.clientX, e.clientY);
+    }
+    if (this.skillDrag && this.skillDrag.pointerId === e.pointerId) {
+      this.updateSkillDrag(e.clientX, e.clientY);
+    }
+  };
+
+  private onWindowPointerEnd = (e: PointerEvent): void => {
+    if (this.joyPointerId === e.pointerId) {
+      this.resetJoystickVisual();
+    }
+    if (this.skillDrag && this.skillDrag.pointerId === e.pointerId) {
+      this.finishSkillDrag(e.type === 'pointerup');
+    }
+    if (this.buttonPointers.has(e.pointerId)) {
+      this.releaseHoldPointer(e.pointerId);
+    }
+  };
 
   private bindHoldButton(selector: string, defaultField: 'attack' | 'jump' | 'dash'): void {
     const btn = this.root.querySelector<HTMLButtonElement>(selector);
@@ -498,7 +572,7 @@ export class TouchControlsView {
       }
       const field: 'attack' | 'jump' | 'dash' | 'airSlam' =
         defaultField === 'jump' && this.isAirborne ? 'airSlam' : defaultField;
-      this.buttonPointers.set(e.pointerId, field);
+      this.buttonPointers.set(e.pointerId, { field, defaultField, btn });
       this.touchInput[field] = true;
       btn.classList.add('pressed');
       this.handlers.onHaptic?.(field === 'attack' ? 8 : 10);
@@ -509,24 +583,7 @@ export class TouchControlsView {
     });
 
     const release = (e: PointerEvent): void => {
-      const bound = this.buttonPointers.get(e.pointerId);
-      const activeField = bound ?? defaultField;
-      if (!bound && !this.touchInput[activeField]) return;
-      this.buttonPointers.delete(e.pointerId);
-      let stillHeld = false;
-      for (const v of this.buttonPointers.values()) {
-        if (v === activeField) {
-          stillHeld = true;
-          break;
-        }
-      }
-      this.touchInput[activeField] = stillHeld;
-      if (defaultField === 'jump') {
-        this.touchInput.jump = false;
-        this.touchInput.airSlam = false;
-      }
-      if (!stillHeld) btn.classList.remove('pressed');
-      this.emitInput();
+      this.releaseHoldPointer(e.pointerId, defaultField, btn);
     };
 
     btn.addEventListener('pointerup', release);
@@ -808,7 +865,7 @@ export class TouchControlsView {
       }
     }
 
-    const awkPctStr = `${Math.max(0, Math.min(100, p.awakeningCharge)).toFixed(1)}%`;
+    const awkPctStr = `${Math.max(0, Math.min(100, Math.floor(p.awakeningCharge)))}%`;
     const inComboChain = p.comboStep >= 1;
     if (inComboChain !== this.lastInComboChain) {
       this.lastInComboChain = inComboChain;
@@ -827,9 +884,13 @@ export class TouchControlsView {
       if (sk.btn) {
         if (this.prevOnCd[idx] && !onCd) {
           const btnRef = sk.btn;
+          if (sk.justReadyTimer !== null) window.clearTimeout(sk.justReadyTimer);
           btnRef.classList.remove('just-ready');
           requestAnimationFrame(() => btnRef.classList.add('just-ready'));
-          window.setTimeout(() => btnRef.classList.remove('just-ready'), 480);
+          sk.justReadyTimer = window.setTimeout(() => {
+            btnRef.classList.remove('just-ready');
+            sk.justReadyTimer = null;
+          }, 480);
         }
         this.prevOnCd[idx] = onCd;
         if (onCd !== sk.lastOnCd) {
@@ -881,8 +942,25 @@ export class TouchControlsView {
   }
 
   destroy(): void {
+    window.removeEventListener('pointermove', this.onWindowPointerMove);
+    window.removeEventListener('pointerup', this.onWindowPointerEnd);
+    window.removeEventListener('pointercancel', this.onWindowPointerEnd);
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    for (const sk of this.touchSkills) {
+      if (sk.castTimer !== null) {
+        window.clearTimeout(sk.castTimer);
+        sk.castTimer = null;
+      }
+      if (sk.rejectTimer !== null) {
+        window.clearTimeout(sk.rejectTimer);
+        sk.rejectTimer = null;
+      }
+      if (sk.justReadyTimer !== null) {
+        window.clearTimeout(sk.justReadyTimer);
+        sk.justReadyTimer = null;
+      }
+    }
     this.resetInput();
     this.root.innerHTML = '';
   }

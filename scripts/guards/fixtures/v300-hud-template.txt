@@ -1,0 +1,17 @@
+// frozen from git 906f6ae src/ui/hud.ts:620-624 and :649-657 (v3.0.0)
+        <div class="hud-tutorial ui-hidden" id="hud-tutorial">
+          <div class="hud-tutorial-step" id="hud-tutorial-step"></div>
+          <div class="hud-tutorial-text" id="hud-tutorial-text"></div>
+          <button class="iron-btn" id="hud-tutorial-skip" type="button">跳过引导</button>
+        </div>
+
+        <div class="awakening-cutin ui-hidden" id="hud-cutin">
+          <div class="awakening-cutin-strip">
+            <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:160px;height:160px;border-radius:12px;border:3px solid #ffe49e;object-fit:cover;box-shadow:0 0 30px rgba(255,215,100,0.6)" />
+            <div>
+              <div style="font-size:14px;letter-spacing:0.28em;color:#fff2c6;font-weight:800">深渊觉醒奥义</div>
+              <div id="hud-cutin-title" style="font-size:40px;font-weight:900;color:#ffffff;font-family:var(--font-display);text-shadow:0 4px 16px rgba(0,0,0,0.85)">${esc(this.classDef.skills[4]?.name ?? '觉醒奥义')}</div>
+            </div>
+          </div>
+        </div>
+      </div>

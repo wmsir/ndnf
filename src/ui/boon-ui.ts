@@ -7,6 +7,7 @@ import {
   type BoonDraftOption,
 } from '../systems/boon-engine.ts';
 import { ICON_GOLD, ICON_HP_POT, ICON_VOID } from './icons.ts';
+import { enhanceModalA11y } from './a11y-modal.ts';
 
 const RARITY_BADGE: Record<string, { label: string; color: string }> = {
   common: { label: '普通祝福', color: '#c8cdd6' },
@@ -197,6 +198,7 @@ export function mountBoonDraftModal(
     if (performance.now() < unlockAt) return;
     if (props.rerollsLeft > 0) props.onReroll();
   });
+  enhanceModalA11y(container);
 }
 
 export interface AspectDraftViewProps {
@@ -271,4 +273,5 @@ export function mountAspectDraftModal(
       if (picked) props.onPick(picked);
     });
   });
+  enhanceModalA11y(container);
 }

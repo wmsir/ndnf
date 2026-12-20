@@ -1,0 +1,2 @@
+// frozen from git 906f6ae src/ui/hud.ts:1630
+  const isFinalAct = opts.act >= 3 || opts.endlessDepth > 0;

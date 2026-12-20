@@ -150,13 +150,15 @@ import {
 import {
   ACT_COUNT,
   CONTRA_STAGE_W,
+  FINAL_ACT,
+  isFinalAct,
   FIXED_DT,
   FORGE_CONFIG,
   SAVE_STORAGE_KEY,
   createDefaultBoonMods,
 } from '../src/data/constants.ts';
 
-function runTests() {
+async function runTests() {
   // 1. Boons (40 total, 10 per element), Bonds & 8 Duo Synergies (6 Core + 2 Apex)
   assert.equal(BOONS.length, 40, `Expected 40 boons, got ${BOONS.length}`);
   assert.equal(new Set(BOONS.map((b) => b.id)).size, 40, 'All 40 boon IDs are unique');
@@ -1399,9 +1401,37 @@ function runTests() {
     }
   }
 
+  // 20. v3.1.0 regression: "last act" has ONE owner (hud.ts used `opts.act >= 3` in a 5-act game)
+  {
+    assert.equal(FINAL_ACT, ACT_COUNT, 'FINAL_ACT tracks ACT_COUNT');
+    for (let act = 1; act < ACT_COUNT; act++) assert.equal(isFinalAct(act), false, `Act ${act} is not the final act`);
+    assert.equal(isFinalAct(ACT_COUNT), true);
+    assert.equal(isFinalAct(ACT_COUNT + 1), true, 'beyond the campaign still counts as final');
+    assert.equal(isFinalAct(1, 1), true, 'any Endless depth is "final"');
+    assert.equal(isFinalAct(3, 0), false, 'Act 3 of 5 is NOT final (the v3.0.0 extract modal said it was)');
+
+    // The extract-decision modal must narrate Acts 3 and 4 as "continue to the next act", only Act 5 / Endless as final.
+    const { mountExtractDecisionModal } = await import('../src/ui/hud.ts');
+    const render = (act, endlessDepth) => {
+      const box = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {} };
+      mountExtractDecisionModal(box, {
+        act, endlessDepth, currentMult: 1, nextMult: 1.5, goldEarned: 1, crystalsEarned: 1, soulsEarned: 1, itemsCount: 1, onExtract() {}, onDescend() {},
+      });
+      return box.innerHTML;
+    };
+    const finalCopy = '\u9b54\u541b\u9668\u843d';
+    for (const act of [1, 2, 3, 4]) {
+      const html = render(act, 0);
+      assert.ok(!html.includes(finalCopy), `Act ${act} clear must not claim the Abyss Lord fell`);
+      assert.ok(html.includes(`\u7b2c ${act + 1} \u5e55`), `Act ${act} clear offers to advance to Act ${act + 1}`);
+    }
+    assert.ok(render(ACT_COUNT, 0).includes(finalCopy), 'Act 5 clear is the final decision');
+    assert.ok(render(2, 3).includes(finalCopy), 'Endless clears use the final-act copy');
+  }
+
   console.log(
     `[test-systems] ALL PASS: ${BOONS.length} boons, ${DUO_SYNERGIES.length} duos, ${MAP_EVENT_IDS.length} events (+3 chains), ${Object.keys(CLASSES).length} heroes, 30 aspects, ${EQUIPMENT_TEMPLATES.length} templates / 7 sets, ${RELICS.length} relics, affix reforge, ${TALENT_NODES.length} talents, ${ACT_COUNT}-act map w/ 5 unique bosses, ${CONTRA_STAGES.length} Iron Assault stages / ${CONTRA_SECTORS.length} sectors, ${HERO_TRIAL_TOTAL_FLOORS} hero trial floors, ${ENDLESS_MUTATORS.length} endless mutators, ${ACHIEVEMENTS.length} achievements, engagement loops, stage director & combat procs verified.`,
   );
 }
 
-runTests();
+await runTests();
