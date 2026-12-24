@@ -1,11 +1,13 @@
-import type { ClassId, QualitySetting } from '../types.ts';
-import { APP_VERSION } from '../data/constants.ts';
+import type { ClassId, QualitySetting, Rarity } from '../types.ts';
+import { APP_VERSION, RARITY_META } from '../data/constants.ts';
 import type { WindowMode } from '../platform/runtime.ts';
 import type {
   AccessibilityConfig,
   GamepadGlyphPref,
   HudScaleLevel,
   IntensityLevel,
+  TouchButtonScale,
+  TouchOpacityLevel,
   UltBannerStyle,
 } from '../platform/accessibility.ts';
 import { enhanceModalA11y } from './a11y-modal.ts';
@@ -276,13 +278,13 @@ export function mountSettingsModal(
                 </div>
               </div>
               <div>
-                <div class="settings-hint" style="margin-bottom:4px">${esc(loc === 'en-US' ? 'Awakening Cut-In Banner (Never blocks playfield on mobile)' : '奥义播报样式（手机端永不遮挡主战场）')}</div>
+                <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.ultBanner'))}</div>
                 <div class="settings-seg-row">
                   ${(
                     [
-                      ['auto', loc === 'en-US' ? 'Auto (Slim Mobile)' : '自动（手机精简）'],
-                      ['compact', loc === 'en-US' ? 'Top Ribbon' : '顶部精简条'],
-                      ['off', loc === 'en-US' ? 'Off' : '关闭播报'],
+                      ['auto', tr('settings.a11y.ultAuto')],
+                      ['compact', tr('settings.a11y.ultCompact')],
+                      ['off', tr('settings.a11y.ultOff')],
                     ] as Array<[UltBannerStyle, string]>
                   )
                     .map(
@@ -291,6 +293,46 @@ export function mountSettingsModal(
                     )
                     .join('')}
                 </div>
+              </div>
+              <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:8px;display:flex;flex-direction:column;gap:8px;">
+                <div class="settings-label" style="font-size:12.5px">${esc(tr('settings.a11y.touchLabel'))}</div>
+                <div>
+                  <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.touchScale'))}</div>
+                  <div class="settings-seg-row">
+                    ${(
+                      [
+                        [0.9, tr('settings.a11y.touchScaleCompact')],
+                        [1, tr('settings.a11y.touchScaleStandard')],
+                        [1.12, tr('settings.a11y.touchScaleLarge')],
+                      ] as Array<[TouchButtonScale, string]>
+                    )
+                      .map(
+                        ([sc, label]) =>
+                          `<button class="diff-btn ${a11y.touchButtonScale === sc ? 'active' : ''}" data-a11y-touch-scale="${sc}" type="button">${esc(label)}</button>`,
+                      )
+                      .join('')}
+                  </div>
+                </div>
+                <div>
+                  <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.touchOpacity'))}</div>
+                  <div class="settings-seg-row">
+                    ${(
+                      [
+                        [0.55, tr('settings.a11y.touchOpacity55')],
+                        [0.75, tr('settings.a11y.touchOpacity75')],
+                        [1, tr('settings.a11y.touchOpacity100')],
+                      ] as Array<[TouchOpacityLevel, string]>
+                    )
+                      .map(
+                        ([op, label]) =>
+                          `<button class="diff-btn ${a11y.touchOpacity === op ? 'active' : ''}" data-a11y-touch-opacity="${op}" type="button">${esc(label)}</button>`,
+                      )
+                      .join('')}
+                  </div>
+                </div>
+                <button class="audio-toggle-btn ${a11y.leftHandedTouch ? 'is-synth' : ''}" data-a11y-bool="leftHandedTouch" type="button" title="${esc(tr('settings.a11y.leftHandedTip'))}">
+                  ${esc(a11y.leftHandedTouch ? tr('settings.a11y.leftHandedOn') : tr('settings.a11y.leftHandedOff'))}
+                </button>
               </div>
               <div class="settings-toggle-grid">
                 <button class="audio-toggle-btn ${a11y.showDamageNumbers ? '' : 'is-synth'}" data-a11y-bool="showDamageNumbers" type="button">
@@ -305,8 +347,8 @@ export function mountSettingsModal(
                 <button class="audio-toggle-btn ${a11y.assistMode ? 'is-synth' : ''}" data-a11y-bool="assistMode" type="button" title="${esc(tr('settings.a11y.assistTip'))}">
                   ${esc(a11y.assistMode ? tr('settings.a11y.assistOn') : tr('settings.a11y.assistOff'))}
                 </button>
-                <button class="audio-toggle-btn ${a11y.minimalCombatPrompts ? 'is-synth' : ''}" data-a11y-bool="minimalCombatPrompts" type="button" title="${esc(loc === 'en-US' ? 'Start tutorial/coach collapsed and hide low-priority tips' : '默认折叠战斗引导与低优先级战术提示，保持主战场最清透')}">
-                  ${esc(a11y.minimalCombatPrompts ? (loc === 'en-US' ? 'Minimal Prompts: ON' : '战斗提示精简：开启') : (loc === 'en-US' ? 'Minimal Prompts: OFF' : '战斗提示精简：关闭'))}
+                <button class="audio-toggle-btn ${a11y.minimalCombatPrompts ? 'is-synth' : ''}" data-a11y-bool="minimalCombatPrompts" type="button" title="${esc(tr('settings.a11y.minimalPromptsTip'))}">
+                  ${esc(a11y.minimalCombatPrompts ? tr('settings.a11y.minimalPromptsOn') : tr('settings.a11y.minimalPromptsOff'))}
                 </button>
                 <button class="audio-toggle-btn ${a11y.showPerfHud ? 'is-synth' : ''}" data-a11y-bool="showPerfHud" type="button" title="${esc(tr('settings.a11y.perfHudTip'))}">
                   ${esc(a11y.showPerfHud ? tr('settings.a11y.perfHudOn') : tr('settings.a11y.perfHudOff'))}
@@ -589,6 +631,22 @@ export function mountSettingsModal(
           }
         });
       });
+      container.querySelectorAll<HTMLButtonElement>('[data-a11y-touch-scale]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = Number(btn.dataset.a11yTouchScale) as TouchButtonScale;
+          if (val === 0.9 || val === 1 || val === 1.12) {
+            onUpdateA11y({ touchButtonScale: val });
+          }
+        });
+      });
+      container.querySelectorAll<HTMLButtonElement>('[data-a11y-touch-opacity]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = Number(btn.dataset.a11yTouchOpacity) as TouchOpacityLevel;
+          if (val === 0.55 || val === 0.75 || val === 1) {
+            onUpdateA11y({ touchOpacity: val });
+          }
+        });
+      });
       container.querySelectorAll<HTMLButtonElement>('[data-a11y-bool]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const key = btn.dataset.a11yBool as
@@ -597,6 +655,7 @@ export function mountSettingsModal(
             | 'colorblindMode'
             | 'assistMode'
             | 'minimalCombatPrompts'
+            | 'leftHandedTouch'
             | 'showPerfHud';
           if (key === 'showDamageNumbers') onUpdateA11y({ showDamageNumbers: !a11y.showDamageNumbers });
           else if (key === 'reduceFlash') onUpdateA11y({ reduceFlash: !a11y.reduceFlash });
@@ -604,6 +663,8 @@ export function mountSettingsModal(
           else if (key === 'assistMode') onUpdateA11y({ assistMode: !a11y.assistMode });
           else if (key === 'minimalCombatPrompts') {
             onUpdateA11y({ minimalCombatPrompts: !a11y.minimalCombatPrompts });
+          } else if (key === 'leftHandedTouch') {
+            onUpdateA11y({ leftHandedTouch: !a11y.leftHandedTouch });
           } else if (key === 'showPerfHud') onUpdateA11y({ showPerfHud: !a11y.showPerfHud });
         });
       });
@@ -783,43 +844,182 @@ export interface PauseHandlers {
   onAbandon: () => void;
 }
 
+export interface PauseModalInfo {
+  roomLabel: string;
+  goldRetained: number;
+  crystalsRetained: number;
+  itemsCount: number;
+  aspectName?: string | null;
+  boonNames?: string[];
+  controlsHint?: string;
+  isTouchMode?: boolean;
+  isTraining?: boolean;
+  heroStats?: {
+    hp: number;
+    maxHp: number;
+    atk: number;
+    critPct: number;
+    spdPct: number;
+    drPct?: number;
+    className?: string;
+  };
+  duoNames?: string[];
+  relics?: Array<{ name: string; icon: string; desc: string; curseDesc: string; rarity: string }>;
+  equippedItems?: Array<{ name: string; slot: string; rarity: string; enhanceLevel: number; setName?: string }>;
+  activeSets?: Array<{ name: string; count: number; desc: string }>;
+  covenantHeat?: number;
+  covenantNames?: string[];
+  mutators?: Array<{ icon: string; name: string; desc: string; color: string }>;
+}
+
 export function mountPauseModal(
   container: HTMLElement,
-  info: {
-    roomLabel: string;
-    goldRetained: number;
-    crystalsRetained: number;
-    itemsCount: number;
-    aspectName?: string | null;
-    boonNames?: string[];
-    controlsHint?: string;
-  },
+  info: PauseModalInfo,
   handlers: PauseHandlers,
 ): void {
   const loc = getLocale();
   const tr = (key: string, params?: Record<string, string | number>) => t(key, params, loc);
+
+  const duos = info.duoNames ?? [];
+  const boons = info.boonNames ?? [];
+  const relics = info.relics ?? [];
+  const equipped = info.equippedItems ?? [];
+  const sets = info.activeSets ?? [];
+  const mutators = info.mutators ?? [];
+  const covenants = info.covenantNames ?? [];
+
+  const statsHtml = info.heroStats
+    ? `
+      <div class="pause-section">
+        <div class="pause-section-title">${esc(info.heroStats.className ? `${info.heroStats.className} · ${tr('pause.stats')}` : tr('pause.stats'))}</div>
+        <div class="pause-stat-grid">
+          <div class="pause-stat-item"><span class="pause-stat-lbl">${esc(tr('pause.statHp'))}</span><span class="pause-stat-val">${Math.round(info.heroStats.hp)}/${Math.round(info.heroStats.maxHp)}</span></div>
+          <div class="pause-stat-item"><span class="pause-stat-lbl">${esc(tr('pause.statAtk'))}</span><span class="pause-stat-val">${Math.round(info.heroStats.atk)}</span></div>
+          <div class="pause-stat-item"><span class="pause-stat-lbl">${esc(tr('pause.statCrit'))}</span><span class="pause-stat-val">${Math.round(info.heroStats.critPct)}%</span></div>
+          <div class="pause-stat-item"><span class="pause-stat-lbl">${esc(tr('pause.statSpd'))}</span><span class="pause-stat-val">${Math.round(info.heroStats.spdPct)}%</span></div>
+          ${info.heroStats.drPct && info.heroStats.drPct > 0 ? `<div class="pause-stat-item" style="grid-column:1 / -1"><span class="pause-stat-lbl">${esc(tr('pause.statDr'))}</span><span class="pause-stat-val">${Math.round(info.heroStats.drPct)}%</span></div>` : ''}
+        </div>
+      </div>`
+    : '';
+
   const boonsHtml =
-    info.boonNames && info.boonNames.length > 0
-      ? info.boonNames.map((n) => `<span class="badge-pill" style="font-size:11px">${esc(n)}</span>`).join('')
+    duos.length > 0 || boons.length > 0
+      ? [
+          ...duos.map((d) => `<span class="badge-pill pause-pill-duo" style="font-size:11px">✦ ${esc(d)}</span>`),
+          ...boons.map((n) => `<span class="badge-pill" style="font-size:11px">${esc(n)}</span>`),
+        ].join('')
       : `<span style="color:var(--text-secondary);font-size:11px">${esc(tr('pause.noBoons'))}</span>`;
+
+  const relicsSectionHtml =
+    relics.length > 0
+      ? `
+        <div class="pause-section">
+          <div class="pause-section-title">${esc(tr('pause.relics', { count: relics.length }))}</div>
+          <div class="pause-relic-list">
+            ${relics
+              .map(
+                (r) => `
+                  <div class="pause-relic-row">
+                    <div><strong>${esc(r.icon)} ${esc(r.name)}</strong></div>
+                    <div class="pause-relic-buff">+ ${esc(r.desc)}</div>
+                    ${r.curseDesc ? `<div class="pause-relic-curse">− ${esc(r.curseDesc)}</div>` : ''}
+                  </div>`,
+              )
+              .join('')}
+          </div>
+        </div>`
+      : '';
+
+  const formatEquipSlot = (slot: string): string => {
+    const key = slot.toLowerCase();
+    if (loc === 'en-US') {
+      if (key === 'weapon') return 'Weapon';
+      if (key === 'armor') return 'Armor';
+      if (key === 'accessory') return 'Accessory';
+    } else {
+      if (key === 'weapon') return '武器';
+      if (key === 'armor') return '防具';
+      if (key === 'accessory') return '饰品';
+    }
+    return slot;
+  };
+
+  const gearSectionHtml =
+    equipped.length > 0 || sets.length > 0
+      ? `
+        <div class="pause-section">
+          <div class="pause-section-title">${esc(tr('pause.gear'))}${sets.length > 0 ? ` · ${esc(tr('pause.sets'))}` : ''}</div>
+          ${
+            sets.length > 0
+              ? `<div class="pause-pill-row">${sets
+                  .map(
+                    (s) =>
+                      `<span class="badge-pill pause-pill-duo" style="font-size:10.5px" title="${esc(s.desc)}">${esc(s.name)} (${s.count}) · ${esc(s.desc)}</span>`,
+                  )
+                  .join('')}</div>`
+              : ''
+          }
+          <div class="pause-gear-list">
+            ${equipped
+              .map((it) => {
+                const col = RARITY_META[it.rarity as Rarity]?.color ?? '#e5ddf4';
+                return `<div class="pause-gear-row"><span style="color:${col};font-weight:800">+${it.enhanceLevel} ${esc(it.name)}</span><span style="color:var(--text-secondary);font-size:10.5px">${esc(formatEquipSlot(it.slot))}${it.setName ? ` · ${esc(it.setName)}` : ''}</span></div>`;
+              })
+              .join('')}
+          </div>
+        </div>`
+      : '';
+
+  const modifiersSectionHtml =
+    (info.covenantHeat ?? 0) > 0 || mutators.length > 0
+      ? `
+        <div class="pause-section">
+          <div class="pause-section-title">${esc(tr('pause.mutators'))}${(info.covenantHeat ?? 0) > 0 ? ` · ${esc(tr('pause.covenantHeat', { heat: info.covenantHeat ?? 0 }))}` : ''}</div>
+          <div class="pause-pill-row">
+            ${covenants.map((c) => `<span class="badge-pill" style="font-size:10.5px;border-color:#ff7a3d;color:#ffc6a0">🔥 ${esc(c)}</span>`).join('')}
+            ${mutators.map((m) => `<span class="badge-pill" style="font-size:10.5px;border-color:${esc(m.color)};color:#f5ebff" title="${esc(m.desc)}">${esc(m.icon)} ${esc(m.name)}</span>`).join('')}
+          </div>
+        </div>`
+      : '';
+
+  const controlsLine = info.isTouchMode
+    ? tr('pause.controlsTouch')
+    : info.controlsHint || tr('pause.controlsKb');
+
+  const abandonLabel = info.isTraining ? tr('pause.exitTraining') : tr('pause.abandon');
+
   container.innerHTML = `
     <div class="modal-overlay" data-modal="pause">
-      <div class="gothic-panel" style="width:480px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:12px;text-align:center">
-        <div style="font-size:24px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">${esc(tr('pause.title'))}</div>
-        <div style="font-size:12px;color:var(--text-secondary)">${esc(info.roomLabel)}${info.aspectName ? ` · ⚒️ ${esc(info.aspectName)}` : ''}</div>
-        <div style="text-align:left;background:rgba(16,13,25,0.82);border:1px solid #3c344f;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;">
-          <div style="font-size:11px;font-weight:800;color:#ffe6ab">${esc(tr('pause.boonsTitle', { count: info.boonNames?.length ?? 0 }))}</div>
-          <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:76px;overflow-y:auto">${boonsHtml}</div>
-          ${info.controlsHint ? `<div style="font-size:11px;color:#c9c1d9;border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;margin-top:2px">🎮 ${esc(info.controlsHint)}</div>` : ''}
+      <div class="gothic-panel pause-modal-panel">
+        <div class="pause-modal-head">
+          <div class="pause-modal-title">${esc(tr('pause.title'))}</div>
+          <div class="pause-modal-sub">${esc(info.roomLabel)}${info.aspectName ? ` · ⚒️ ${esc(info.aspectName)}` : ''}</div>
         </div>
-        <button class="bronze-btn primary" id="pause-resume" type="button" data-back="1">${esc(tr('pause.resume'))}</button>
-        <button class="iron-btn" id="pause-settings" type="button">${esc(tr('pause.settings'))}</button>
-        <button class="iron-btn" id="pause-abandon" type="button" style="color:#ff8ea0">${esc(tr('pause.abandon'))}</button>
-        <div id="pause-confirm" class="ui-hidden" style="font-size:12px;color:#ffd1d8;background:rgba(60,18,28,0.75);border:1px solid #7a2a3a;border-radius:6px;padding:10px;line-height:1.6">
-          ${esc(tr('pause.abandonWarn', { gold: info.goldRetained, crystals: info.crystalsRetained, items: info.itemsCount }))}
-          <div style="display:flex;gap:8px;justify-content:center;margin-top:8px">
-            <button class="bronze-btn" id="pause-abandon-yes" type="button">${esc(tr('pause.abandonConfirm'))}</button>
-            <button class="iron-btn" id="pause-abandon-no" type="button" data-back="2">${esc(tr('pause.abandonCancel'))}</button>
+        <div class="pause-modal-grid">
+          <div class="pause-left-col">
+            ${statsHtml}
+            <div class="pause-actions-col">
+              <button class="bronze-btn primary" id="pause-resume" type="button" data-back="1">${esc(tr('pause.resume'))}</button>
+              <button class="iron-btn" id="pause-settings" type="button">${esc(tr('pause.settings'))}</button>
+              <button class="iron-btn" id="pause-abandon" type="button" style="color:#ff8ea0">${esc(abandonLabel)}</button>
+            </div>
+            <div id="pause-confirm" class="pause-confirm-box ui-hidden">
+              ${esc(tr('pause.abandonWarn', { gold: info.goldRetained, crystals: info.crystalsRetained, items: info.itemsCount }))}
+              <div style="display:flex;gap:8px;justify-content:center;margin-top:8px">
+                <button class="bronze-btn" id="pause-abandon-yes" type="button">${esc(tr('pause.abandonConfirm'))}</button>
+                <button class="iron-btn" id="pause-abandon-no" type="button" data-back="2">${esc(tr('pause.abandonCancel'))}</button>
+              </div>
+            </div>
+          </div>
+          <div class="pause-inspector-scroll">
+            <div class="pause-section">
+              <div class="pause-section-title">${esc(tr('pause.boonsTitle', { count: boons.length }))}${duos.length > 0 ? ` · ${esc(tr('pause.duosTitle', { count: duos.length }))}` : ''}</div>
+              <div class="pause-pill-row">${boonsHtml}</div>
+            </div>
+            ${relicsSectionHtml}
+            ${gearSectionHtml}
+            ${modifiersSectionHtml}
+            <div class="pause-controls-hint">${esc(controlsLine)}</div>
           </div>
         </div>
       </div>
@@ -829,6 +1029,10 @@ export function mountPauseModal(
   container.querySelector('#pause-settings')?.addEventListener('click', handlers.onSettings);
   const confirmBox = container.querySelector('#pause-confirm');
   container.querySelector('#pause-abandon')?.addEventListener('click', () => {
+    if (info.isTraining) {
+      handlers.onAbandon();
+      return;
+    }
     confirmBox?.classList.remove('ui-hidden');
   });
   container.querySelector('#pause-abandon-no')?.addEventListener('click', () => {

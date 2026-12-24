@@ -30,7 +30,8 @@ function isCustomAiEnemy(e: Actor): boolean {
     Boolean(e.isBoss) ||
     Boolean(e.isTreasure) ||
     e.enemyId === 'turret_bunker' ||
-    e.enemyId === 'assault_trooper'
+    e.enemyId === 'assault_trooper' ||
+    e.enemyId === 'training_dummy'
   );
 }
 

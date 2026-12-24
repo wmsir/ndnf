@@ -24,6 +24,7 @@ export const PACING_TARGETS: Record<RoomMode, number> = {
   endless_abyss: 48,
   contra_assault: 110,
   hero_trial: 45,
+  training: 999,
 };
 
 export const SESSION_PACING_SUMMARY = {
@@ -872,7 +873,9 @@ export function computeCombatNavigation(input: {
   }
 
   const wavePrefix =
-    input.roomMode === 'contra_assault'
+    input.roomMode === 'training'
+      ? '🎯 演武场'
+      : input.roomMode === 'contra_assault'
       ? '🔥 铁壁突袭'
       : input.roomMode === 'hero_trial'
         ? '🏛️ 英雄试炼'
@@ -911,7 +914,7 @@ export function generateRoomHazards(
   seed: number,
   roomMode: RoomMode,
 ): RoomHazardEntity[] {
-  if (roomMode === 'contra_assault' || roomMode === 'boss') {
+  if (roomMode === 'contra_assault' || roomMode === 'boss' || roomMode === 'training') {
     return [];
   }
   const safeAct = Math.max(1, Math.min(ACT_COUNT, Math.round(act)));

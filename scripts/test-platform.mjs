@@ -429,7 +429,7 @@ function testI18n() {
     const en = getI18nDictionary('en-US');
     const zhKeys = getI18nKeys();
     const enKeys = Object.keys(en);
-    assert.ok(zhKeys.length >= 350, `v3.0.0 dictionary covers core + expansion UI surfaces (got ${zhKeys.length})`);
+    assert.ok(zhKeys.length >= 450, `v3.2.0 dictionary covers core + expansion + polish UI surfaces (got ${zhKeys.length})`);
     assert.deepEqual([...enKeys].sort(), [...zhKeys].sort(), 'en-US and zh-CN have identical key sets');
     for (const k of zhKeys) {
       assert.ok(zh[k].trim().length > 0, `zh-CN key ${k} is non-empty`);
@@ -452,11 +452,55 @@ function testI18n() {
     assert.ok(t('online.title', undefined, 'en-US').includes('Leaderboard'));
     assert.equal(t('set.xinghe', undefined, 'zh-CN'), '星火枪骑');
     assert.equal(t('set.ronghe', undefined, 'zh-CN'), '熔核破军');
+
+    // Spot-check v3.2.0 Touch Customizer, Training Arena, Career, Pause Inspector, Boss HUD & Touch keys
+    for (const key of [
+      'settings.a11y.touchScale',
+      'settings.a11y.touchOpacity',
+      'settings.a11y.leftHandedOn',
+      'settings.a11y.leftHandedOff',
+      'settings.a11y.ultBanner',
+      'settings.a11y.minimalPromptsOn',
+      'training.btn',
+      'training.title',
+      'training.dps',
+      'training.fillUlt',
+      'training.resetCd',
+      'training.moveDummyOn',
+      'training.resetStats',
+      'training.exit',
+      'career.title',
+      'career.runs',
+      'career.winRate',
+      'career.fastestClear',
+      'career.assaultPeak',
+      'career.trialClears',
+      'pause.stats',
+      'pause.relics',
+      'pause.sets',
+      'pause.gear',
+      'pause.mutators',
+      'pause.controlsTouch',
+      'hud.bossPhase',
+      'hud.bossIntro',
+      'hud.roomBossRush',
+      'hud.roomTimeTrial',
+      'hud.roomTraining',
+      'touch.joystick',
+      'touch.cancelCast',
+      'hub.assaultUnlocked',
+    ]) {
+      const zhVal = t(key, { count: 2, phase: 2, heat: 3, unlocked: 5, total: 99, cur: 1, floor: 1, step: 1, sec: 1, bars: 5, hp: 100, maxHp: 100, max: 100, level: 1, title: 'T', next: 100 }, 'zh-CN');
+      const enVal = t(key, { count: 2, phase: 2, heat: 3, unlocked: 5, total: 99, cur: 1, floor: 1, step: 1, sec: 1, bars: 5, hp: 100, maxHp: 100, max: 100, level: 1, title: 'T', next: 100 }, 'en-US');
+      assert.notEqual(zhVal, key, `v3.2.0 zh-CN key "${key}" resolves`);
+      assert.notEqual(enVal, key, `v3.2.0 en-US key "${key}" resolves`);
+      assert.ok(zhVal.trim().length > 0 && enVal.trim().length > 0, `v3.2.0 key "${key}" non-empty in both locales`);
+    }
   } finally {
     setLocale('zh-CN');
     setI18nStorage(null);
   }
-  console.log('ok i18n bilingual localization, v3.0.0 keys & parity');
+  console.log('ok i18n bilingual localization, v3.2.0 keys & parity');
 }
 
 function testTelemetry() {
@@ -713,7 +757,57 @@ function testAccessibilityPerfHudPersistence() {
   // Verify bilingual i18n keys for Performance Overlay
   assert.ok(t('settings.a11y.perfHudOn', undefined, 'zh-CN').includes('FPS'));
   assert.ok(t('settings.a11y.perfHudOff', undefined, 'en-US').includes('FPS'));
-  console.log('ok showPerfHud accessibility persistence & i18n');
+
+  // v3.2.0: Touch Customizer (touchButtonScale, touchOpacity, leftHandedTouch) clamping, persistence & document application
+  assert.equal(DEFAULT_ACCESSIBILITY.touchButtonScale, 1, 'touchButtonScale defaults to 1');
+  assert.equal(DEFAULT_ACCESSIBILITY.touchOpacity, 1, 'touchOpacity defaults to 1');
+  assert.equal(DEFAULT_ACCESSIBILITY.leftHandedTouch, false, 'leftHandedTouch defaults to false');
+
+  assert.equal(normalizeAccessibilityConfig({ touchButtonScale: 0.5 }).touchButtonScale, 0.9, 'scales <= 0.95 clamp to 0.9');
+  assert.equal(normalizeAccessibilityConfig({ touchButtonScale: 0.9 }).touchButtonScale, 0.9);
+  assert.equal(normalizeAccessibilityConfig({ touchButtonScale: 1.0 }).touchButtonScale, 1);
+  assert.equal(normalizeAccessibilityConfig({ touchButtonScale: 1.06 }).touchButtonScale, 1.12, 'scales >= 1.06 clamp to 1.12');
+  assert.equal(normalizeAccessibilityConfig({ touchButtonScale: 2.5 }).touchButtonScale, 1.12);
+  assert.equal(normalizeAccessibilityConfig({ touchButtonScale: 'huge' }).touchButtonScale, 1, 'invalid scale falls back to 1');
+
+  assert.equal(normalizeAccessibilityConfig({ touchOpacity: 0.2 }).touchOpacity, 0.55, 'opacity <= 0.65 clamps to 0.55');
+  assert.equal(normalizeAccessibilityConfig({ touchOpacity: 0.75 }).touchOpacity, 0.75);
+  assert.equal(normalizeAccessibilityConfig({ touchOpacity: 0.9 }).touchOpacity, 1, 'opacity >= 0.875 clamps to 1');
+  assert.equal(normalizeAccessibilityConfig({ touchOpacity: 3 }).touchOpacity, 1);
+  assert.equal(normalizeAccessibilityConfig({ touchOpacity: 'low' }).touchOpacity, 1, 'invalid opacity falls back to 1');
+
+  assert.equal(normalizeAccessibilityConfig({ leftHandedTouch: true }).leftHandedTouch, true);
+  assert.equal(normalizeAccessibilityConfig({ leftHandedTouch: 'yes' }).leftHandedTouch, false);
+
+  const cssProps = {};
+  const touchDoc = {
+    documentElement: {
+      style: { setProperty(k, v) { cssProps[k] = v; } },
+      dataset: {},
+    },
+  };
+  const touchStorage = new MemoryStorage();
+  const touchStoreA = new AccessibilityStore();
+  touchStoreA.load(touchStorage);
+  touchStoreA.update({ touchButtonScale: 0.9, touchOpacity: 0.55, leftHandedTouch: true });
+  touchStoreA.applyToDocument(touchDoc);
+  assert.equal(touchDoc.documentElement.dataset.touchScale, '0.9');
+  assert.equal(touchDoc.documentElement.dataset.leftHandedTouch, '1');
+  assert.equal(cssProps['--touch-opacity'], '0.55');
+  assert.equal(cssProps['--touch-scale'], '0.9');
+
+  const touchStoreB = new AccessibilityStore();
+  const touchReloaded = touchStoreB.load(touchStorage);
+  assert.equal(touchReloaded.touchButtonScale, 0.9, 'touchButtonScale round-trips');
+  assert.equal(touchReloaded.touchOpacity, 0.55, 'touchOpacity round-trips');
+  assert.equal(touchReloaded.leftHandedTouch, true, 'leftHandedTouch round-trips');
+
+  touchStoreB.update({ touchButtonScale: 1.12, touchOpacity: 0.75, leftHandedTouch: false });
+  touchStoreB.applyToDocument(touchDoc);
+  assert.equal(touchDoc.documentElement.dataset.touchScale, '1.12');
+  assert.equal(touchDoc.documentElement.dataset.leftHandedTouch, '0');
+  assert.equal(cssProps['--touch-opacity'], '0.75');
+  console.log('ok showPerfHud + v3.2.0 touch customizer accessibility persistence & i18n');
 }
 
 /**

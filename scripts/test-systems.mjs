@@ -1374,7 +1374,10 @@ async function runTests() {
       assert.ok(ENEMIES[b], `${b} exists in ENEMIES`);
       assert.ok(ENEMIES[b].maxHp > 0 || ENEMIES[b].hp > 0 || ENEMIES[b].baseHp > 0, `${b} has HP`);
     }
-    assert.equal(Object.keys(ENEMIES).length, 19, 'v3.0.0 roster has 19 enemy ids');
+    assert.equal(Object.keys(ENEMIES).length, 20, 'v3.2.0 roster has 20 enemy ids (incl. training_dummy)');
+    assert.ok(ENEMIES.training_dummy, 'training_dummy enemy def exists');
+    assert.ok(ENEMIES.training_dummy.maxHp >= 10000, 'training_dummy has large practice HP pool');
+    assert.ok((ENEMIES.training_dummy.toughnessMax ?? 0) > 0, 'training_dummy supports stagger/toughness');
     const actBosses = [1, 2, 3, 4, 5].map((a) => ACT_MAP_META[a].bossId);
     assert.equal(new Set(actBosses).size, 5, 'each Act has an independent boss');
     assert.deepEqual(actBosses, ['boss_tau', 'boss_astral_phantom', 'boss_iron_fortress', 'boss_frost_archon', 'boss_abyss_lord']);
@@ -1396,6 +1399,7 @@ async function runTests() {
     assert.equal(generateRoomHazards(1, 42, 'endless_abyss').length, 2, 'endless rooms carry two hazards');
     assert.deepEqual(generateRoomHazards(3, 42, 'boss'), []);
     assert.deepEqual(generateRoomHazards(3, 42, 'contra_assault'), []);
+    assert.deepEqual(generateRoomHazards(1, 42, 'training'), [], 'training arena has no room hazards');
     for (const hz of [...h1, ...h4]) {
       assert.ok(Number.isFinite(hz.x) && Number.isFinite(hz.y) && hz.radius > 0 && hz.period > 0);
     }

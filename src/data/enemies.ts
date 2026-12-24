@@ -485,6 +485,31 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     goldReward: 720,
     crystalReward: 50,
   },
+
+  training_dummy: {
+    id: 'training_dummy',
+    name: '练功机关傀儡',
+    hpBars: 1,
+    maxHp: 50000,
+    atk: 0,
+    def: 10,
+    moveSpeedX: 165,
+    moveSpeedY: 95,
+    width: 68,
+    depth: 40,
+    height: 146,
+    sprites: {
+      idle: 'training-dummy',
+      walk: 'training-dummy',
+      attack: 'training-dummy',
+    },
+    moves: [],
+    aggroRange: 0,
+    attackRange: 0,
+    toughnessMax: 180,
+    goldReward: 0,
+    crystalReward: 0,
+  },
 };
 
 export const ENEMY_MOVES: Record<string, MoveDef> = {

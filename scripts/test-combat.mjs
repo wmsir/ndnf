@@ -9,6 +9,7 @@ import {
 import { CLASSES, MOVES } from '../src/data/classes.ts';
 import { ENEMIES } from '../src/data/enemies.ts';
 import { CombatWorld } from '../src/engine/world.ts';
+import { AudioEngine } from '../src/engine/audio.ts';
 import { CONTRA_STAGES } from '../src/systems/contra.ts';
 import { getHeroTrialSpec } from '../src/systems/hero-trials.ts';
 import { getEndlessMilestoneTwinBosses, rollEndlessMutators } from '../src/systems/endless.ts';
@@ -1709,6 +1710,209 @@ function testRegressionsV310() {
   testLocalP2DashAndSharedComboState();
 }
 
+function testV320Polish() {
+  // 1. Training Arena: dummy spawns, unkillable HP rebound (<20%), rolling DPS/peak/maxCombo, toggles & 600-tick stability
+  const w = new CombatWorld({
+    classId: 'berserker',
+    difficultyId: 'normal',
+    roomMode: 'training',
+    act: 1,
+    layer: 0,
+    seed: 720,
+    callbacks: noopCallbacks,
+  });
+  const dummy = w.enemies.find((e) => e.enemyId === 'training_dummy');
+  assert.ok(dummy, 'Training Arena spawns training_dummy');
+  assert.equal(w.roomHazards.length, 0, 'Training Arena has no room hazards');
+  const snap0 = w.getSnapshot('combat');
+  assert.equal(snap0.roomMode, 'training', 'snapshot exposes roomMode=training');
+  assert.ok(snap0.training, 'snapshot exposes training stats');
+  assert.equal(snap0.training.rollingDps, 0);
+  assert.equal(snap0.training.totalDamage, 0);
+  assert.equal(snap0.training.dummyMoving, false);
+
+  // Deal hits to dummy and verify live DPS / lastHit / peakHit / maxCombo tracking
+  w.player.x = dummy.x - 55;
+  w.player.y = dummy.y;
+  w.player.facing = 1;
+  const ctx = w['buildCombatContext']();
+  resolveAttackHit(ctx, w.player, dummy, REGRESSION_HIT);
+  w.step(FIXED_DT, neutralInput({ attack: true }));
+  for (let i = 0; i < 20; i++) w.step(FIXED_DT, neutralInput({ attack: true }));
+  const snapHit = w.getSnapshot('combat');
+  assert.ok(snapHit.training.totalDamage > 0, `Training tracks totalDamage (${snapHit.training.totalDamage})`);
+  assert.ok(snapHit.training.rollingDps > 0, `Training tracks rollingDps (${snapHit.training.rollingDps})`);
+  assert.ok(snapHit.training.lastHit > 0, `Training tracks lastHit (${snapHit.training.lastHit})`);
+  assert.ok(snapHit.training.peakHit >= snapHit.training.lastHit, 'peakHit >= lastHit');
+  assert.ok(snapHit.training.maxCombo >= 1, `Training tracks maxCombo (${snapHit.training.maxCombo})`);
+
+  // Unkillable HP rebound (<20% HP restores dummy cleanly and never clears room)
+  dummy.hp = Math.max(1, Math.floor(dummy.maxHp * 0.1));
+  for (let i = 0; i < 15; i++) w.step(FIXED_DT, neutralInput());
+  assert.equal(dummy.state === 'dead', false, 'training_dummy never dies');
+  assert.equal(w.roomCleared, false, 'Training Arena never marks roomCleared');
+  assert.ok(dummy.hp >= dummy.maxHp * 0.9, `training_dummy rebounds HP when <20% (${dummy.hp}/${dummy.maxHp})`);
+
+  // trainingFillUlt & trainingResetCooldowns
+  w.player.awakeningCharge = 0;
+  w.player.mp = 10;
+  w.trainingFillUlt();
+  assert.equal(w.player.awakeningCharge, 100, 'trainingFillUlt fills awakening to 100');
+  assert.equal(w.player.mp, w.player.maxMp, 'trainingFillUlt tops off MP');
+
+  const skillMove = CLASSES.berserker.skills[0].moveId;
+  w.player.skillCooldowns[skillMove] = 15;
+  w.trainingResetCooldowns();
+  assert.equal(w.player.skillCooldowns[skillMove] ?? 0, 0, 'trainingResetCooldowns clears skill CDs');
+
+  // trainingToggleMovingDummy moves the dummy and toggles cleanly back
+  const startX = dummy.x;
+  const startY = dummy.y;
+  assert.equal(w.trainingToggleMovingDummy(), true, 'trainingToggleMovingDummy enables motion');
+  assert.equal(w.getSnapshot('combat').training?.dummyMoving, true);
+  soak(w, 180);
+  const movedDist = Math.hypot(dummy.x - startX, dummy.y - startY);
+  assert.ok(movedDist > 12, `moving training_dummy strafes cleanly (dist=${movedDist.toFixed(1)})`);
+  assert.equal(w.trainingToggleMovingDummy(), false, 'trainingToggleMovingDummy disables motion');
+
+  // trainingResetStats zeroes telemetry
+  w.trainingResetStats();
+  const snapReset = w.getSnapshot('combat');
+  assert.equal(snapReset.training.totalDamage, 0);
+  assert.equal(snapReset.training.rollingDps, 0);
+  assert.equal(snapReset.training.lastHit, 0);
+  assert.equal(snapReset.training.peakHit, 0);
+  assert.equal(snapReset.training.maxCombo, 0);
+
+  // 600-tick zero-NaN stability in Training Arena
+  w.trainingToggleMovingDummy();
+  soak(w, 600, neutralInput({ attack: true }));
+  const snapSoak = w.getSnapshot('combat');
+  assertFiniteSnapshot(snapSoak, 'Training Arena 600-tick soak');
+  assert.equal(w.roomCleared, false, 'Training Arena stays open after 600 ticks');
+  assert.ok(Number.isFinite(snapSoak.training.rollingDps) && Number.isFinite(snapSoak.training.elapsedSec));
+
+  // 2. Boss Phase 2 & Phase 3 enrage transitions (triggers boss_enrage SFX/VFX)
+  const bossSfx = [];
+  const bossWorld = new CombatWorld({
+    classId: 'berserker',
+    difficultyId: 'normal',
+    roomMode: 'boss',
+    act: 5,
+    layer: 5,
+    seed: 721,
+    callbacks: {
+      ...noopCallbacks,
+      onPlaySfx: (name) => bossSfx.push(name),
+    },
+  });
+  const lord = bossWorld.enemies.find((e) => e.isBoss);
+  assert.ok(lord, 'Act 5 Boss room spawns boss');
+  assert.ok(bossSfx.includes('boss_warning'), 'Boss spawn triggers boss_warning SFX');
+  lord.hp = Math.floor(lord.maxHp * 0.45);
+  bossWorld.player.invulnTimer = 5;
+  for (let i = 0; i < 60 && (lord.bossPhase ?? 1) < 2; i++) bossWorld.step(FIXED_DT, neutralInput());
+  assert.ok((lord.bossPhase ?? 1) >= 2, `Boss transitions to Phase 2 below 50% HP (got ${lord.bossPhase})`);
+  assert.ok(bossSfx.includes('boss_enrage'), 'Boss Phase 2 triggers boss_enrage SFX');
+
+  lord.hp = Math.floor(lord.maxHp * 0.2);
+  bossWorld.player.invulnTimer = 5;
+  for (let i = 0; i < 60 && (lord.bossPhase ?? 1) < 3; i++) bossWorld.step(FIXED_DT, neutralInput());
+  assert.ok((lord.bossPhase ?? 1) >= 3, `Final Boss transitions to Phase 3 below 25% HP (got ${lord.bossPhase})`);
+  assertFiniteSnapshot(bossWorld.getSnapshot('combat'), 'Boss Phase 3 enrage snapshot');
+
+  // 3. AudioEngine.playSfx headless safety + pitchMult scaling & all new v3.2.0 cues
+  const audio = new AudioEngine();
+  const newCues = [
+    'chain_cancel',
+    'skill_ready',
+    'awakening_ready',
+    'boss_warning',
+    'boss_enrage',
+    'ui_hover',
+    'ui_click',
+    'ui_tab',
+    'ui_equip',
+    'ui_upgrade_ok',
+    'ui_upgrade_fail',
+  ];
+  for (const cue of newCues) {
+    audio.playSfx(cue);
+    audio.playSfx(cue, { pitchMult: 1.2, volume: 0.9 });
+  }
+  audio.playSfx('hit_light', { pitchMult: 1.28 });
+  audio.playSfx('hit_crit', { pitchMult: 1.18, volume: 1.0 });
+  audio.duck(0.45, 0.45);
+  audio.update(FIXED_DT);
+
+  // Exercise real synth switch branches & verify pitchMult increases oscillator frequencies
+  const freqs = [];
+  let fakeTime = 1.0;
+  const noopParam = () => ({
+    setValueAtTime(v) {
+      freqs.push(v);
+    },
+    exponentialRampToValueAtTime() {},
+    linearRampToValueAtTime() {},
+    setTargetAtTime() {},
+    cancelScheduledValues() {},
+    value: 0,
+  });
+  const fakeCtx = {
+    state: 'running',
+    get currentTime() {
+      return fakeTime;
+    },
+    sampleRate: 44100,
+    destination: {},
+    createOscillator: () => ({
+      type: 'sine',
+      frequency: noopParam(),
+      connect() {},
+      start() {},
+      stop() {},
+      onended: null,
+    }),
+    createGain: () => ({
+      gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime() {}, cancelScheduledValues() {}, value: 1 },
+      connect() {},
+    }),
+    createBiquadFilter: () => ({
+      type: 'bandpass',
+      frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {}, value: 1000 },
+      Q: { value: 1 },
+      connect() {},
+    }),
+    createBuffer: (ch, len) => ({ getChannelData: () => new Float32Array(len) }),
+    createBufferSource: () => ({ buffer: null, connect() {}, start() {}, stop() {}, onended: null }),
+  };
+  const prevWin = globalThis.window;
+  globalThis.window = {};
+  try {
+    audio['ctx'] = fakeCtx;
+    audio['masterGain'] = fakeCtx.createGain();
+    audio['sfxGain'] = fakeCtx.createGain();
+    audio['bgmGain'] = fakeCtx.createGain();
+    freqs.length = 0;
+    audio.playSfx('hit_light', { pitchMult: 1.0 });
+    const baseMaxFreq = Math.max(...freqs);
+    fakeTime += 0.2;
+    freqs.length = 0;
+    audio.playSfx('hit_light', { pitchMult: 1.25 });
+    const scaledMaxFreq = Math.max(...freqs);
+    assert.ok(scaledMaxFreq > baseMaxFreq * 1.15, `pitchMult=1.25 scales hit frequencies (${baseMaxFreq} -> ${scaledMaxFreq})`);
+    for (const cue of newCues) {
+      fakeTime += 0.2;
+      freqs.length = 0;
+      audio.playSfx(cue);
+      assert.ok(freqs.length > 0, `new SFX cue "${cue}" schedules procedural audio`);
+    }
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  }
+}
+
 function runAll() {
   testClassesAndCadence();
   testComboBufferAirSlamAndCancels();
@@ -1727,8 +1931,9 @@ function runAll() {
   testRelicEffectsOnWorld();
   testCoopPartner();
   testRegressionsV310();
+  testV320Polish();
   console.log(
-    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Iron Assault 5400px mode (capsules, S/L/B, 3-lives, platforms, crouch, 8-way aim, reserve swap, Nova Bomb, rescue pods, boss armor break across all 5 mech bosses + Stage 99), 5 biome room hazards, Astral Phantom / Frost Archon campaign bosses, 50F Hero Trial rooms, Endless mutators & milestone twin-bosses, relic curses, 2P Co-op (AI buddy / local 2P / auto-revive), Stagger Execute / Mystery Chest / Magnet Loot, 600-tick zero-NaN stability, and v3.1.0 regressions (hero/P2 deaths are not kills, hazard tick throttle, bespoke enemies (turret / assault trooper) keep firing, local-2P dash & shared combo state) verified.',
+    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Iron Assault 5400px mode (capsules, S/L/B, 3-lives, platforms, crouch, 8-way aim, reserve swap, Nova Bomb, rescue pods, boss armor break across all 5 mech bosses + Stage 99), 5 biome room hazards, Astral Phantom / Frost Archon campaign bosses, 50F Hero Trial rooms, Endless mutators & milestone twin-bosses, relic curses, 2P Co-op (AI buddy / local 2P / auto-revive), Stagger Execute / Mystery Chest / Magnet Loot, 600-tick zero-NaN stability, v3.1.0 regressions, and v3.2.0 polish (Training Arena, Boss Phase 2/3 enrage, Audio pitchMult & new cues) verified.',
   );
 }
 

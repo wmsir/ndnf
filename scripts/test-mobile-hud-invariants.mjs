@@ -7,12 +7,16 @@
 //   - Iron Assault never stacks more than one center banner / one toast
 //   - no horizontal overflow, every touch control >=44x44
 //   - pointercancel / window blur / visibilitychange leave no stuck input or stuck aim/cancel chips
+//   - Boss Rush (844x390): #hud-boss-wrap has 0 overlap w/ player/minimap, #hud-challenge stays inside viewport, badge never says 7/6
+//   - Portrait (390x844): .hud-player-box has 0 overlap w/ .hud-minimap-bar
+//   - Touch Customizer: scale 0.9/1.12 keeps all buttons >=44x44 & 0 overflow; leftHandedTouch reverses .touch-deck w/ 0 overflow
+//   - Training Arena: #hub-training-btn enters training, #hud-training-bar 0% overlap, Fill Ult + Ult <=52px & 0% overlap
 //   - 0 console errors, 0 page errors, 0 HTTP >= 400, DOM mutation budget
 //
 //   npm run build && node scripts/test-mobile-hud-invariants.mjs
 //   BASE_URL=http://127.0.0.1:4174 CHROME_PATH=... node scripts/test-mobile-hud-invariants.mjs [--only=landscape,portrait,desktop]
 //
-// It needs the QA hooks (?qa=1): window.__ABYSS_DEBUG__.qa.castAwakening() and .getInputState().
+// It needs the QA hooks (?qa=1): window.__ABYSS_DEBUG__.qa.{castAwakening,startTraining,startBossRush,setAccessibility} and .getInputState().
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +49,8 @@ const OVERLAYS = {
   challenge: '#hud-challenge',
   goBanner: '#hud-go-banner',
   bossWrap: '#hud-boss-wrap',
+  bossIntro: '#hud-boss-intro',
+  trainingBar: '#hud-training-bar',
   modStrip: '#hud-mod-strip',
   aim: '#touch-skill-aim',
   cancel: '#touch-skill-cancel',
@@ -54,7 +60,7 @@ const OVERLAYS = {
 const TOUCH_TARGETS = [
   '#hud-audio-btn', '#hud-fullscreen-btn', '#hud-pause-btn', '[data-touch-skill]',
   '#touch-btn-jump', '#touch-btn-dash', '#touch-btn-swap', '#touch-btn-bomb',
-  '#hud-tutorial-skip', '#hud-tutorial-toggle', '#hud-cutin-dismiss',
+  '#hud-tutorial-skip', '#hud-tutorial-toggle', '#hud-cutin-dismiss', '#hud-training-bar button',
 ];
 
 const failures = [];
@@ -161,7 +167,18 @@ const PAGE_HELPERS = `
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     };
     const zoneOf = (z, c) => ({ l: c.left + c.width * z.x0, r: c.left + c.width * z.x1, t: c.top + c.height * z.y0, b: c.top + c.height * z.y1 });
-    return { shown, painted, canvasRect, zoneOf };
+    const overlapPx = (selA, selB) => {
+      const a = document.querySelector(selA);
+      const b = document.querySelector(selB);
+      if (!a || !b || !shown(a) || !shown(b)) return null;
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      const dx = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+      const dy = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+      if (dx <= 1 || dy <= 1) return null;
+      return { dx: Math.round(dx), dy: Math.round(dy), area: Math.round(dx * dy) };
+    };
+    return { shown, painted, canvasRect, zoneOf, overlapPx };
   })();
 `;
 
@@ -350,6 +367,23 @@ async function baselineChecks(page, vp, label) {
     if (toasts > 1) fail(where, `${toasts} toasts visible at once on mobile; show only the newest.`);
     const small = await targetReport(page, TOUCH_TARGETS);
     if (small.length) fail(where, `touch targets below 44x44: ${[...new Set(small)].join(', ')}`);
+    if (vp.id === 'portrait') {
+      const topHit = await page.evaluate(() => window.__hudGate.overlapPx('.hud-player-box', '.hud-minimap-bar'));
+      if (topHit) fail(where, `.hud-player-box overlaps .hud-minimap-bar by ${topHit.dx}x${topHit.dy}px on portrait; compact top icons or relocate room badge.`);
+    }
+    const bossHits = await page.evaluate(() => ({
+      player: window.__hudGate.overlapPx('#hud-boss-wrap', '.hud-player-box'),
+      minimap: window.__hudGate.overlapPx('#hud-boss-wrap', '.hud-minimap-bar'),
+    }));
+    if (bossHits.player) fail(where, `#hud-boss-wrap overlaps .hud-player-box by ${bossHits.player.dx}x${bossHits.player.dy}px.`);
+    if (bossHits.minimap) fail(where, `#hud-boss-wrap overlaps .hud-minimap-bar by ${bossHits.minimap.dx}x${bossHits.minimap.dy}px.`);
+    const chalClip = await page.evaluate(() => {
+      const el = document.querySelector('#hud-challenge');
+      if (!el || !window.__hudGate.shown(el)) return null;
+      const r = el.getBoundingClientRect();
+      return r.bottom > innerHeight + 0.5 || r.top < -0.5 ? { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight } : null;
+    });
+    if (chalClip) fail(where, `#hud-challenge clips outside viewport (top=${chalClip.top}, bottom=${chalClip.bottom}, vh=${chalClip.vh}).`);
   }
   for (const msg of await overflowReport(page)) fail(where, `overflow: ${msg}`);
 }
@@ -568,6 +602,215 @@ async function pointerChecks(page, vp) {
   await page.evaluate(() => { delete document.visibilityState; delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
 }
 
+async function touchCustomizerChecks(page, vp) {
+  const where = `${vp.id}/touch-customizer`;
+  if (!(await hasHook(page, 'setAccessibility'))) {
+    fail(where, 'window.__ABYSS_DEBUG__.qa.setAccessibility() is missing (needs ?qa=1; hook lives in src/main.ts).');
+    return;
+  }
+  const apply = (patch) => page.evaluate((p) => (window.__ABYSS_DEBUG__?.qa?.setAccessibility ?? window.__ABYSS_DEBUG__?.setAccessibility)(p), patch);
+  try {
+    // 1. Scale 0.9: every combat touch button MUST stay >= 44x44px with 0 overflow
+    await apply({ touchButtonScale: 0.9, touchOpacity: 1, leftHandedTouch: false });
+    await page.waitForTimeout(140);
+    const ds09 = await page.evaluate(() => document.documentElement.dataset.touchScale);
+    if (ds09 !== '0.9') fail(where, `expected html[data-touch-scale="0.9"], got "${ds09}"`);
+    const small09 = await targetReport(page, TOUCH_TARGETS);
+    if (small09.length) fail(where, `touchButtonScale=0.9 dropped targets below 44x44: ${[...new Set(small09)].join(', ')}`);
+    for (const msg of await overflowReport(page)) fail(where, `touchButtonScale=0.9 overflow: ${msg}`);
+
+    // 2. Scale 1.12: 0 horizontal overflow (especially on 390x844 portrait) & >=44x44px
+    await apply({ touchButtonScale: 1.12, touchOpacity: 1, leftHandedTouch: false });
+    await page.waitForTimeout(140);
+    const ds112 = await page.evaluate(() => document.documentElement.dataset.touchScale);
+    if (ds112 !== '1.12') fail(where, `expected html[data-touch-scale="1.12"], got "${ds112}"`);
+    const small112 = await targetReport(page, TOUCH_TARGETS);
+    if (small112.length) fail(where, `touchButtonScale=1.12 dropped targets below 44x44: ${[...new Set(small112)].join(', ')}`);
+    for (const msg of await overflowReport(page)) fail(where, `touchButtonScale=1.12 overflow: ${msg}`);
+
+    // 3. Left-Handed Mirror + 75% opacity: reverses .touch-deck with 0 overflow and >=44x44 targets
+    await apply({ touchButtonScale: 1, touchOpacity: 0.75, leftHandedTouch: true });
+    await page.waitForTimeout(140);
+    const mirror = await page.evaluate(() => {
+      const deck = document.querySelector('.touch-deck');
+      const joy = document.querySelector('.touch-joy-zone');
+      const cluster = document.querySelector('.touch-action-cluster');
+      const dir = deck ? getComputedStyle(deck).flexDirection : '';
+      const jr = joy ? joy.getBoundingClientRect() : null;
+      const cr = cluster ? cluster.getBoundingClientRect() : null;
+      return {
+        attr: document.documentElement.dataset.leftHandedTouch,
+        dir,
+        joyCenterX: jr ? jr.left + jr.width / 2 : 0,
+        clusterCenterX: cr ? cr.left + cr.width / 2 : 0,
+      };
+    });
+    if (mirror.attr !== '1') fail(where, `expected html[data-left-handed-touch="1"], got "${mirror.attr}"`);
+    if (mirror.dir !== 'row-reverse' && !(mirror.joyCenterX > mirror.clusterCenterX)) {
+      fail(where, `leftHandedTouch=true did not reverse .touch-deck (flexDirection=${mirror.dir}, joyX=${Math.round(mirror.joyCenterX)}, clusterX=${Math.round(mirror.clusterCenterX)})`);
+    }
+    const smallLeft = await targetReport(page, TOUCH_TARGETS);
+    if (smallLeft.length) fail(where, `leftHandedTouch=true dropped targets below 44x44: ${[...new Set(smallLeft)].join(', ')}`);
+    for (const msg of await overflowReport(page)) fail(where, `leftHandedTouch=true overflow: ${msg}`);
+  } finally {
+    await apply({ touchButtonScale: 1, touchOpacity: 1, leftHandedTouch: false }).catch(() => {});
+    await page.waitForTimeout(100);
+  }
+}
+
+async function bossRushChecks(browser, vp) {
+  const where = `${vp.id}/boss-rush`;
+  const { ctx, page } = await boot(browser, vp);
+  try {
+    await enterHub(page);
+    if (!(await hasHook(page, 'startBossRush'))) {
+      fail(where, 'window.__ABYSS_DEBUG__.qa.startBossRush() is missing (needs ?qa=1; hook lives in src/main.ts).');
+      return;
+    }
+    await page.evaluate(() => (window.__ABYSS_DEBUG__?.qa?.startBossRush ?? window.__ABYSS_DEBUG__?.startBossRush)());
+    await page.waitForFunction(() => window.__ABYSS_DEBUG__?.scene === 'combat', null, { timeout: 15000 });
+    await page.waitForTimeout(250);
+    await dismissRotateHint(page);
+    let sawBossWrap = false;
+    let sawTotalTrack = false;
+    for (const t of [0, 350, 800, 1500]) {
+      if (t > 0) await page.waitForTimeout(t === 350 ? 350 : t === 800 ? 450 : 700);
+      await baselineChecks(page, vp, `boss-rush-t+${t}ms`);
+      const probe = await page.evaluate(({ ZONE }) => {
+        const h = window.__hudGate;
+        const wrap = document.querySelector('#hud-boss-wrap');
+        const intro = document.querySelector('#hud-boss-intro');
+        const badge = document.querySelector('#hud-room-badge')?.textContent ?? '';
+        const mini = document.querySelector('.hud-minimap-bar')?.textContent ?? '';
+        let introH = 0;
+        let introPct = 0;
+        if (intro && h.shown(intro)) {
+          const r = intro.getBoundingClientRect();
+          introH = r.height;
+          const c = h.canvasRect();
+          const z = h.zoneOf(ZONE, c);
+          const area = (z.r - z.l) * (z.b - z.t);
+          const l = Math.max(r.left, z.l), rr = Math.min(r.right, z.r), top = Math.max(r.top, z.t), b = Math.min(r.bottom, z.b);
+          if (rr > l && b > top) introPct = ((rr - l) * (b - top) / area) * 100;
+        }
+        return {
+          wrapShown: Boolean(wrap && h.shown(wrap)),
+          totalTrack: Boolean(document.querySelector('.boss-total-hp-track')),
+          badgeText: `${badge} ${mini}`,
+          introH: Math.round(introH),
+          introPct: +introPct.toFixed(2),
+        };
+      }, { ZONE });
+      if (probe.wrapShown) sawBossWrap = true;
+      if (probe.totalTrack) sawTotalTrack = true;
+      if (probe.badgeText.includes('7/6')) {
+        fail(where, `room badge shows nonsensical "7/6" in Boss Rush: "${probe.badgeText.trim().slice(0, 60)}"`);
+      }
+      if (probe.introH > 44.5) fail(where, `#hud-boss-intro is ${probe.introH}px tall (max 44px top ribbon).`);
+      if (probe.introPct > 0.5) fail(where, `#hud-boss-intro covers ${probe.introPct}% of the playfield zone (must be 0%).`);
+    }
+    if (!sawBossWrap) fail(where, '#hud-boss-wrap was never visible during Boss Rush.');
+    if (!sawTotalTrack) fail(where, '.boss-total-hp-track (50%/25% phase marker bar) missing in Boss Rush.');
+    await shot(page, `${vp.id}-boss-rush`);
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function trainingArenaChecks(browser, vp) {
+  const where = `${vp.id}/training`;
+  const { ctx, page } = await boot(browser, vp);
+  try {
+    await enterHub(page);
+    const hasBtn = await page.evaluate(() => {
+      const b = document.querySelector('#hub-training-btn');
+      return Boolean(b && window.__hudGate.shown(b));
+    });
+    if (!hasBtn) {
+      fail(where, '#hub-training-btn is missing or hidden on Hub Hero Preview.');
+      return;
+    }
+    await page.click('#hub-training-btn');
+    await page.waitForFunction(
+      () => window.__ABYSS_DEBUG__?.scene === 'combat' && window.__ABYSS_DEBUG__?.snapshot?.roomMode === 'training',
+      null,
+      { timeout: 15000 },
+    );
+    await page.waitForTimeout(350);
+    await dismissRotateHint(page);
+    await page.waitForTimeout(200);
+
+    const barShown = await page.evaluate(() => {
+      const b = document.querySelector('#hud-training-bar');
+      return Boolean(b && window.__hudGate.shown(b));
+    });
+    if (!barShown) fail(where, '#hud-training-bar is missing or hidden in Training Arena.');
+
+    await baselineChecks(page, vp, 'training-start');
+    // Explicitly check #hud-training-bar playfield overlap on desktop as well as mobile
+    const tm = await measureOverlays(page, { trainingBar: '#hud-training-bar' });
+    const barItems = vp.touch ? tm.items : tm.items.filter((it) => it.name === 'trainingBar' || it.name === '#hud-training-bar');
+    assertZone(where, 'training-bar', barItems);
+
+    // Click Fill Ult inside #hud-training-bar, verify Awakening reaches 100, then cast Ult via real input
+    const fillClicked = await page.evaluate(() => {
+      const btn =
+        document.querySelector('#hud-training-bar [data-training-action="fill_ult"]') ||
+        [...document.querySelectorAll('#hud-training-bar button')].find((b) => /满觉醒|Fill Ult/i.test(b.textContent || ''));
+      if (!btn) return false;
+      btn.click();
+      return true;
+    });
+    if (!fillClicked) {
+      fail(where, 'Fill Ult button not found inside #hud-training-bar.');
+    } else {
+      await page.waitForTimeout(150);
+      const charge = await page.evaluate(() => window.__ABYSS_DEBUG__?.snapshot?.player?.awakeningCharge ?? 0);
+      if (charge < 99) fail(where, `clicking Fill Ult left awakeningCharge at ${charge} (expected 100).`);
+      if (vp.touch) {
+        const pos = await page.evaluate(() => {
+          const b = document.querySelector('[data-touch-skill="4"]');
+          if (!b) return null;
+          const r = b.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        });
+        if (pos) await page.touchscreen.tap(pos.x, pos.y);
+      } else {
+        await page.keyboard.press('Digit5');
+      }
+      const peak = await page.evaluate(({ ZONE }) => new Promise((resolve) => {
+        const h = window.__hudGate;
+        const t0 = performance.now();
+        const out = { sawCutin: false, maxH: 0, maxPct: 0 };
+        const step = () => {
+          const strip = document.querySelector('#hud-cutin .awakening-cutin-strip') || document.querySelector('#hud-cutin > *');
+          if (strip && h.shown(strip)) {
+            out.sawCutin = true;
+            const r = strip.getBoundingClientRect();
+            out.maxH = Math.max(out.maxH, r.height);
+            const c = h.canvasRect();
+            const z = h.zoneOf(ZONE, c);
+            const area = (z.r - z.l) * (z.b - z.t);
+            const l = Math.max(r.left, z.l), rr = Math.min(r.right, z.r), top = Math.max(r.top, z.t), b = Math.min(r.bottom, z.b);
+            const pct = rr > l && b > top ? ((rr - l) * (b - top) / area) * 100 : 0;
+            out.maxPct = Math.max(out.maxPct, pct);
+          }
+          if (performance.now() - t0 < 1200) requestAnimationFrame(step); else resolve(out);
+        };
+        requestAnimationFrame(step);
+      }), { ZONE });
+      if (!peak.sawCutin) fail(where, 'Training Fill Ult + Ult cast did not trigger #hud-cutin.');
+      if (vp.touch) {
+        if (peak.maxH > RIBBON_MAX_PX + 0.5) fail(where, `Training Ult cut-in is ${Math.round(peak.maxH)}px tall (max ${RIBBON_MAX_PX}px).`);
+        if (peak.maxPct > 0.5) fail(where, `Training Ult cut-in covers ${peak.maxPct.toFixed(1)}% of playfield (must be 0%).`);
+      }
+    }
+    await shot(page, `${vp.id}-training`);
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function assaultChecks(browser, vp) {
   const where = `${vp.id}/assault`;
   const { ctx, page } = await boot(browser, vp);
@@ -621,6 +864,7 @@ try {
         await ultChecks(page, vp);
         await tutorialChecks(page, vp);
         await baselineChecks(page, vp, 'after-ult');
+        await touchCustomizerChecks(page, vp);
         await pointerChecks(page, vp);
       } else {
         await ultChecks(page, vp);
@@ -638,6 +882,16 @@ try {
       } catch (err) {
         fail(`${vp.id}/assault`, `scenario crashed: ${err.message}`);
       }
+      try {
+        await bossRushChecks(browser, vp);
+      } catch (err) {
+        fail(`${vp.id}/boss-rush`, `scenario crashed: ${err.message}`);
+      }
+    }
+    try {
+      await trainingArenaChecks(browser, vp);
+    } catch (err) {
+      fail(`${vp.id}/training`, `scenario crashed: ${err.message}`);
     }
   }
 } finally {
@@ -651,4 +905,4 @@ if (failures.length) {
   for (const f of [...new Set(failures)]) console.error(`  - ${f}`);
   process.exit(1);
 }
-console.log('[hud-gate] ALL PASS: playfield stays clear, Ult is a <=52px ribbon, targets >=44px, no stuck input, 0 console/page/HTTP errors');
+console.log('[hud-gate] ALL PASS: playfield stays clear, Boss/Portrait top-HUD zero-collision, Touch Customizer >=44px, Training Arena 0% overlap, Ult <=52px ribbon, no stuck input, 0 console/page/HTTP errors');

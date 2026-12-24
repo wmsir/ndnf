@@ -9,7 +9,7 @@ const PENTATONIC_COIN_NOTES = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 11
 const MAX_ACTIVE_VOICES = 28;
 const PRIORITY_VOICE_HEADROOM = 4;
 
-type SfxFamily = 'hit' | 'slash' | 'proc' | 'step' | 'coin' | 'priority';
+type SfxFamily = 'hit' | 'slash' | 'proc' | 'step' | 'coin' | 'ui' | 'priority';
 
 const SFX_FAMILY_MIN_GAP_SEC: Record<SfxFamily, number> = {
   hit: 0.032,
@@ -17,6 +17,7 @@ const SFX_FAMILY_MIN_GAP_SEC: Record<SfxFamily, number> = {
   proc: 0.045,
   step: 0.05,
   coin: 0.035,
+  ui: 0.025,
   priority: 0.015,
 };
 
@@ -37,6 +38,7 @@ function classifySfxFamily(name: string): SfxFamily {
     case 'magic_cast':
     case 'impact_heavy':
     case 'barrel_explode':
+    case 'chain_cancel':
       return 'proc';
     case 'footstep':
     case 'jump':
@@ -45,6 +47,14 @@ function classifySfxFamily(name: string): SfxFamily {
       return 'step';
     case 'coin_pickup':
       return 'coin';
+    case 'ui_hover':
+    case 'ui_click':
+    case 'ui_tab':
+    case 'ui_equip':
+    case 'ui_upgrade_ok':
+    case 'ui_upgrade_fail':
+    case 'skill_ready':
+      return 'ui';
     default:
       return 'priority';
   }
@@ -90,6 +100,7 @@ export class AudioEngine {
     proc: -1,
     step: -1,
     coin: -1,
+    ui: -1,
     priority: -1,
   };
   private lastPriorityName = '';
@@ -261,7 +272,8 @@ export class AudioEngine {
 
     if (this.duckTimer > 0) {
       this.duckTimer = Math.max(0, this.duckTimer - dt);
-      if (this.duckTimer === 0) this.duckFactor = 1;
+    } else if (this.duckFactor < 1) {
+      this.duckFactor = Math.min(1, this.duckFactor + dt * 3.5);
     }
 
     const crossfadeSpeed = dt * 1.4;
@@ -279,7 +291,8 @@ export class AudioEngine {
 
         const el = this.layers[key];
         if (el) {
-          const vol = Math.max(0, Math.min(1, next * this.bgmVolume * this.duckFactor));
+          const shaped = Math.sin(next * Math.PI * 0.5);
+          const vol = Math.max(0, Math.min(1, shaped * this.bgmVolume * this.duckFactor));
           const node = this.layerNodes[key];
           if (node) node.gain.value = vol;
           else el.volume = vol;
@@ -404,7 +417,7 @@ export class AudioEngine {
     return true;
   }
 
-  playSfx(name: string): void {
+  playSfx(name: string, opts?: { pitchMult?: number; volume?: number }): void {
     if (this.muted || this.sfxVolume <= 0.01) return;
     if (typeof window === 'undefined') return;
     if (!this.ctx) this.unlock();
@@ -415,7 +428,10 @@ export class AudioEngine {
     const family = classifySfxFamily(name);
     if (!this.allowFamilyTrigger(family, now, name)) return;
     const highPriority = family === 'priority';
-    const v = this.sfxVolume;
+    const pm = Math.max(0.75, Math.min(1.5, opts?.pitchMult ?? 1));
+    const bassPm = 1 + (pm - 1) * 0.45;
+    const volScale = Math.max(0.1, Math.min(1.5, opts?.volume ?? 1));
+    const v = this.sfxVolume * volScale;
 
     switch (name) {
       case 'footstep': {
@@ -448,31 +464,31 @@ export class AudioEngine {
         break;
       }
       case 'hit_light': {
-        this.sweepTone(now, 'sine', 160, 62, 0.06, 0.14 * v);
-        this.sweepTone(now, 'triangle', 520, 150, 0.065, 0.14 * v);
-        this.noiseBurst(now, 0.048, 2200, 0.13 * v);
+        this.sweepTone(now, 'sine', 160 * bassPm, 62 * bassPm, 0.06, 0.14 * v);
+        this.sweepTone(now, 'triangle', 520 * pm, 150 * pm, 0.065, 0.14 * v);
+        this.noiseBurst(now, 0.048, 2200 * pm, 0.13 * v);
         break;
       }
       case 'hit_heavy': {
-        this.sweepTone(now, 'sine', 135, 44, 0.11, 0.24 * v);
-        this.sweepTone(now, 'square', 225, 60, 0.11, 0.18 * v);
-        this.sweepTone(now + 0.012, 'triangle', 680, 210, 0.08, 0.11 * v);
-        this.noiseBurst(now, 0.09, 1050, 0.17 * v);
+        this.sweepTone(now, 'sine', 135 * bassPm, 44 * bassPm, 0.11, 0.24 * v);
+        this.sweepTone(now, 'square', 225 * bassPm, 60 * bassPm, 0.11, 0.18 * v);
+        this.sweepTone(now + 0.012, 'triangle', 680 * pm, 210 * pm, 0.08, 0.11 * v);
+        this.noiseBurst(now, 0.09, 1050 * pm, 0.17 * v);
         break;
       }
       case 'hit_crit': {
-        this.sweepTone(now, 'sine', 128, 38, 0.15, 0.28 * v);
-        this.sweepTone(now, 'sawtooth', 1020, 280, 0.12, 0.16 * v);
-        this.sweepTone(now + 0.015, 'triangle', 1560, 620, 0.11, 0.13 * v);
-        this.sweepTone(now, 'square', 250, 62, 0.14, 0.2 * v);
-        this.noiseBurst(now, 0.11, 3100, 0.19 * v);
+        this.sweepTone(now, 'sine', 128 * bassPm, 38 * bassPm, 0.15, 0.28 * v);
+        this.sweepTone(now, 'sawtooth', 1020 * pm, 280 * pm, 0.12, 0.16 * v);
+        this.sweepTone(now + 0.015, 'triangle', 1560 * pm, 620 * pm, 0.11, 0.13 * v);
+        this.sweepTone(now, 'square', 250 * bassPm, 62 * bassPm, 0.14, 0.2 * v);
+        this.noiseBurst(now, 0.11, 3100 * pm, 0.19 * v);
         break;
       }
       case 'combo_finisher': {
-        this.sweepTone(now, 'sine', 115, 34, 0.18, 0.3 * v);
-        this.sweepTone(now, 'sawtooth', 780, 145, 0.16, 0.22 * v);
-        this.sweepTone(now + 0.028, 'triangle', 1320, 440, 0.15, 0.17 * v);
-        this.noiseBurst(now, 0.15, 2600, 0.22 * v);
+        this.sweepTone(now, 'sine', 115 * bassPm, 34 * bassPm, 0.18, 0.3 * v);
+        this.sweepTone(now, 'sawtooth', 780 * pm, 145 * pm, 0.16, 0.22 * v);
+        this.sweepTone(now + 0.028, 'triangle', 1320 * pm, 440 * pm, 0.15, 0.17 * v);
+        this.noiseBurst(now, 0.15, 2600 * pm, 0.22 * v);
         break;
       }
       case 'shield_block': {
@@ -596,6 +612,69 @@ export class AudioEngine {
       case 'coin_pickup':
       case 'potion': {
         this.sweepTone(now, 'sine', 960, 1440, 0.11, 0.12 * v);
+        break;
+      }
+      case 'chain_cancel': {
+        this.sweepTone(now, 'triangle', 880 * pm, 1760 * pm, 0.085, 0.15 * v);
+        this.sweepTone(now + 0.018, 'sine', 1320 * pm, 2240 * pm, 0.1, 0.12 * v);
+        this.noiseBurst(now, 0.038, 3800, 0.07 * v);
+        break;
+      }
+      case 'skill_ready': {
+        this.sweepTone(now, 'sine', 784, 1174.66, 0.075, 0.085 * v);
+        this.sweepTone(now + 0.045, 'triangle', 1174.66, 1567.98, 0.085, 0.07 * v);
+        break;
+      }
+      case 'awakening_ready': {
+        this.sweepTone(now, 'triangle', 440, 659.25, 0.16, 0.14 * v, highPriority);
+        this.sweepTone(now + 0.055, 'sine', 659.25, 987.77, 0.19, 0.15 * v, highPriority);
+        this.sweepTone(now + 0.11, 'sine', 880, 1318.51, 0.24, 0.16 * v, highPriority);
+        break;
+      }
+      case 'boss_warning': {
+        this.duck(0.55, 0.45);
+        this.sweepTone(now, 'sawtooth', 116.54, 82.41, 0.26, 0.22 * v, highPriority);
+        this.sweepTone(now, 'square', 174.61, 123.47, 0.22, 0.13 * v, highPriority);
+        this.sweepTone(now + 0.24, 'sawtooth', 123.47, 73.42, 0.34, 0.24 * v, highPriority);
+        this.sweepTone(now + 0.24, 'triangle', 246.94, 146.83, 0.3, 0.14 * v, highPriority);
+        break;
+      }
+      case 'boss_enrage': {
+        this.duck(0.62, 0.34);
+        this.sweepTone(now, 'sine', 128, 32, 0.36, 0.32 * v, highPriority);
+        this.sweepTone(now, 'sawtooth', 240, 64, 0.32, 0.22 * v, highPriority);
+        this.sweepTone(now + 0.04, 'sawtooth', 440, 1180, 0.28, 0.16 * v, highPriority);
+        this.noiseBurst(now, 0.28, 1200, 0.24 * v, highPriority);
+        break;
+      }
+      case 'ui_hover': {
+        this.sweepTone(now, 'sine', 1140, 1460, 0.034, 0.045 * v);
+        break;
+      }
+      case 'ui_click': {
+        this.sweepTone(now, 'triangle', 640, 310, 0.045, 0.085 * v);
+        this.noiseBurst(now, 0.024, 2800, 0.032 * v);
+        break;
+      }
+      case 'ui_tab': {
+        this.sweepTone(now, 'sine', 480, 740, 0.055, 0.075 * v);
+        this.sweepTone(now + 0.02, 'triangle', 740, 960, 0.045, 0.045 * v);
+        break;
+      }
+      case 'ui_equip': {
+        this.sweepTone(now, 'triangle', 520, 240, 0.075, 0.11 * v);
+        this.sweepTone(now + 0.035, 'sine', 1046.5, 1567.98, 0.09, 0.095 * v);
+        break;
+      }
+      case 'ui_upgrade_ok': {
+        this.sweepTone(now, 'triangle', 587.33, 880, 0.11, 0.13 * v);
+        this.sweepTone(now + 0.055, 'sine', 880, 1174.66, 0.13, 0.14 * v);
+        this.sweepTone(now + 0.11, 'sine', 1174.66, 1760, 0.18, 0.15 * v);
+        break;
+      }
+      case 'ui_upgrade_fail': {
+        this.sweepTone(now, 'sawtooth', 260, 140, 0.14, 0.13 * v);
+        this.sweepTone(now + 0.05, 'triangle', 200, 110, 0.16, 0.12 * v);
         break;
       }
       default: {

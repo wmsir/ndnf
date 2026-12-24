@@ -28,6 +28,13 @@ import { getAnyMoveDef, isExecuteWindow } from '../engine/combat.ts';
 import { getComboFeverBonus } from '../systems/engagement.ts';
 import { getWeaponAuraTier } from '../systems/loot-forge.ts';
 import { assets } from './assets.ts';
+import {
+  clearGlowCache,
+  drawBottomStageFade,
+  drawDangerVignette,
+  drawLinearRampStamp,
+  drawRadialGlowStamp,
+} from './glow-cache.ts';
 import { renderQuality } from './quality.ts';
 import { composeClassSkin, getTintedSprite, hslHex } from './skins.ts';
 import { getClassDef } from '../data/classes.ts';
@@ -387,6 +394,7 @@ export function clearPanoramaCache(): void {
     pair.mirrored.height = 0;
   }
   assaultTileCache.clear();
+  clearGlowCache();
 }
 
 function getAssaultBgTiles(
@@ -527,14 +535,7 @@ function drawSpriteCentered(
     ctx.globalCompositeOperation = 'lighter';
     const pulse = 1 + Math.sin(simTime * 6) * 0.1;
     const rad = (opts.auraTier === 12 ? 84 : opts.auraTier === 10 ? 70 : 58) * pulse;
-    const grad = ctx.createRadialGradient(drawX, screenY - 76, 10, drawX, screenY - 76, rad);
-    grad.addColorStop(0, opts.auraColor);
-    grad.addColorStop(0.55, opts.auraColor + '55');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(drawX, screenY - 76, rad, 0, Math.PI * 2);
-    ctx.fill();
+    drawRadialGlowStamp(ctx, drawX, screenY - 76, rad, rad, opts.auraColor, 0.72, 'soft');
 
     if (opts.auraTier >= 10) {
       ctx.strokeStyle = opts.auraColor;
@@ -647,6 +648,170 @@ function drawGroundShadow(
   ctx.restore();
 }
 
+/**
+ * Zero-asset procedural gothic rune-armored Training Dummy (练功机关傀儡)
+ * with spring hit-tilt wobble, calibrated target ring, and stagger/hit flash cues.
+ */
+function drawTrainingDummy(
+  ctx: CanvasRenderingContext2D,
+  actor: Actor,
+  sx: number,
+  sy: number,
+  groundY: number,
+  simTime: number,
+  isStaggerBroken: boolean,
+  reduceFlash: boolean,
+): void {
+  const flash = actor.flashTimer > 0;
+  const hitWobble = flash
+    ? Math.sin(simTime * 72) * 0.17
+    : actor.hitstunTimer > 0
+      ? Math.sin(simTime * 40) * 0.11
+      : actor.state === 'walk'
+        ? Math.sin(actor.walkPhase) * 0.05
+        : Math.sin(simTime * 2.4) * 0.015;
+  const coreColor = isStaggerBroken ? '#ffd24c' : flash ? '#ffffff' : '#4fd2ff';
+  const pulse = 0.5 + 0.5 * Math.sin(simTime * 5.2);
+
+  // Calibrated floor target ring
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.strokeStyle = isStaggerBroken ? '#ffd24c' : '#58d8ff';
+  ctx.globalAlpha = (reduceFlash ? 0.36 : 0.62) + pulse * 0.16;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.ellipse(sx, groundY - 2, 50, 17, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ffd24c';
+  ctx.lineWidth = 1.6;
+  ctx.setLineDash([8, 8]);
+  ctx.beginPath();
+  ctx.ellipse(sx, groundY - 2, 34, 11.5, 0, simTime * 1.4, simTime * 1.4 + Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // Construct body pivoted from base pedestal for responsive spring wobble
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(hitWobble);
+
+  // Obsidian-iron pedestal & central forged shaft
+  ctx.fillStyle = '#232836';
+  ctx.strokeStyle = '#7c8aa3';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(0, -5, 28, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#333b4d';
+  ctx.fillRect(-7, -56, 14, 52);
+  ctx.strokeStyle = '#62708a';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(-7, -56, 14, 52);
+
+  // Crossbar training arms (wood-banded iron)
+  ctx.fillStyle = '#5c3c28';
+  ctx.strokeStyle = '#c49a56';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-44, -98, 88, 13, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Weighted end caps on arms
+  ctx.fillStyle = '#3c4558';
+  ctx.strokeStyle = '#b4c2d8';
+  ctx.fillRect(-46, -101, 10, 19);
+  ctx.strokeRect(-46, -101, 10, 19);
+  ctx.fillRect(36, -101, 10, 19);
+  ctx.strokeRect(36, -101, 10, 19);
+
+  // Rune-armored torso cuirass
+  ctx.fillStyle = flash && !reduceFlash ? '#fff2d6' : '#2d3446';
+  ctx.strokeStyle = isStaggerBroken ? '#ffd24c' : '#d6a64c';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(-24, -108);
+  ctx.lineTo(24, -108);
+  ctx.lineTo(18, -50);
+  ctx.lineTo(-18, -50);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Layered shoulder pauldrons
+  ctx.fillStyle = '#3a4359';
+  ctx.strokeStyle = '#d6a64c';
+  ctx.lineWidth = 2;
+  for (const dir of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(dir * 26, -102, 13, 10, dir * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Chest bullseye rune core
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  drawRadialGlowStamp(ctx, 0, -80, 26, 26, coreColor, flash ? 0.92 : 0.56, 'core');
+  ctx.restore();
+  ctx.strokeStyle = '#ffd24c';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, -80, 12, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = coreColor;
+  ctx.beginPath();
+  ctx.arc(0, -80, 6.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Iron sentinel helm + crest
+  ctx.fillStyle = flash && !reduceFlash ? '#ffffff' : '#353f54';
+  ctx.strokeStyle = '#d6a64c';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.roundRect(-15, -138, 30, 28, [12, 12, 6, 6]);
+  ctx.fill();
+  ctx.stroke();
+
+  // Glowing visor slit
+  ctx.fillStyle = coreColor;
+  ctx.fillRect(-10, -126, 20, 4);
+
+  // Brass crest fin
+  ctx.fillStyle = '#d6a64c';
+  ctx.beginPath();
+  ctx.moveTo(0, -150);
+  ctx.lineTo(6, -137);
+  ctx.lineTo(-6, -137);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+
+  // Frost ice crystal overlay when frozen
+  if (actor.freezeTimer > 0) {
+    ctx.save();
+    ctx.translate(sx, sy - actor.height * 0.48);
+    ctx.fillStyle = 'rgba(140, 233, 255, 0.32)';
+    ctx.strokeStyle = '#d4f7ff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -actor.height * 0.52);
+    ctx.lineTo(actor.width * 0.52, -actor.height * 0.12);
+    ctx.lineTo(actor.width * 0.36, actor.height * 0.48);
+    ctx.lineTo(-actor.width * 0.36, actor.height * 0.48);
+    ctx.lineTo(-actor.width * 0.52, -actor.height * 0.12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 function drawBackground(
   ctx: CanvasRenderingContext2D,
   bgKey: string,
@@ -697,11 +862,7 @@ function drawBackground(
 
   // Subtle ambient atmosphere motes strictly in upper air (never over ground tiles)
   ctx.save();
-  const bottomFade = ctx.createLinearGradient(0, STAGE_H - 70, 0, STAGE_H);
-  bottomFade.addColorStop(0, 'rgba(5, 4, 9, 0)');
-  bottomFade.addColorStop(1, 'rgba(5, 4, 9, 0.34)');
-  ctx.fillStyle = bottomFade;
-  ctx.fillRect(0, STAGE_H - 70, STAGE_W, 70);
+  drawBottomStageFade(ctx, STAGE_W, STAGE_H);
 
   if (!renderQuality.low) {
     // Upper drifting atmosphere motes (above foliage/floor transition band)
@@ -898,17 +1059,7 @@ function renderActor(
       rimColor = clsAccent;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const cone = ctx.createLinearGradient(sx, sy - 10, sx - actor.facing * 26, sy - 185);
-      cone.addColorStop(0, clsAccent);
-      cone.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = cone;
-      ctx.globalAlpha = 0.45;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - 6);
-      ctx.lineTo(sx - 34, sy - 170);
-      ctx.lineTo(sx + 26, sy - 170);
-      ctx.closePath();
-      ctx.fill();
+      drawLinearRampStamp(ctx, sx - 30, sy - 170, 60, 164, clsAccent, 0.48, 'vertical_up');
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 3;
       ctx.globalAlpha = 0.72;
@@ -1021,22 +1172,74 @@ function renderActor(
     const actStart = move?.activeStart ?? dur * 0.25;
     const actEnd = move?.activeEnd ?? dur * 0.72;
     const vfx = move?.vfxKind ?? '';
+    const moveId = move?.id ?? '';
     const skillAccent = actor.isPlayer ? resolveElementAccent(move?.element, clsAccent) : clsAccent;
     const isLauncher = (move?.launchZ ?? 0) > 220;
-    const isN2 = Boolean(move?.id.endsWith('_n2'));
-    const isN3 = Boolean(move?.id.endsWith('_n3'));
-    const isN4 = Boolean(move?.id.endsWith('_n4'));
-    const isSlamSkill = vfx === 'ground_slam' || vfx === 'glacier_fissure' || vfx === 'air_slam';
-    const isRisingSkill = vfx === 'rising_dragon' || vfx === 'blood_eruption';
-    const isDashSkill = vfx === 'thunder_pierce' || vfx === 'iaido_flash' || vfx === 'cross_slash';
-    const isWhirlSkill = vfx === 'frost_whirlwind' || vfx === 'phantom_flurry' || vfx === 'vortex_slash';
+    const isN2 = Boolean(moveId.endsWith('_n2'));
+    const isN3 = Boolean(moveId.endsWith('_n3'));
+    const isN4 = Boolean(moveId.endsWith('_n4'));
+    const isRangedHero =
+      actor.isPlayer &&
+      (actor.classId === 'gunner' || actor.classId === 'archer' || actor.classId === 'mecha');
+    const isSlamSkill =
+      vfx === 'ground_slam' ||
+      vfx === 'glacier_fissure' ||
+      vfx === 'air_slam' ||
+      moveId === 'pal_dawn_hammer' ||
+      moveId === 'brw_seismic_slam' ||
+      moveId === 'brw_volcano_overdrive';
+    const isRisingSkill =
+      vfx === 'rising_dragon' ||
+      vfx === 'blood_eruption' ||
+      moveId === 'brw_meteor_upper' ||
+      moveId === 'asn_crescent_kick' ||
+      moveId === 'arc_backflip_shot';
+    const isDashSkill =
+      vfx === 'thunder_pierce' ||
+      vfx === 'iaido_flash' ||
+      vfx === 'cross_slash' ||
+      moveId === 'asn_shadow_blink' ||
+      moveId === 'asn_eclipse_execute' ||
+      moveId === 'pal_shield_charge' ||
+      moveId === 'pal_judgment_lance' ||
+      moveId === 'gun_slide_spray';
+    const isWhirlSkill =
+      vfx === 'frost_whirlwind' ||
+      vfx === 'phantom_flurry' ||
+      vfx === 'vortex_slash' ||
+      moveId === 'brw_gatling_fists' ||
+      moveId === 'asn_phantom_clone';
     const isCasterSkill =
       vfx === 'ice_bloom' ||
       vfx === 'sky_thunder' ||
       vfx === 'void_singularity' ||
       vfx === 'arcane_beam' ||
       vfx === 'awakening_meteor' ||
-      vfx === 'awakening_frost';
+      vfx === 'awakening_frost' ||
+      vfx === 'holy_pillar' ||
+      vfx === 'arrow_rain' ||
+      vfx === 'laser_beam' ||
+      moveId === 'pal_sanctuary_nova' ||
+      moveId === 'pal_solar_cataclysm' ||
+      moveId === 'gun_orbital_laser' ||
+      moveId === 'gun_starfall_barrage' ||
+      moveId === 'arc_gale_rain' ||
+      moveId === 'arc_tempest_barrage' ||
+      moveId === 'mec_drone_deploy' ||
+      moveId === 'mec_railgun_beam' ||
+      moveId === 'mec_titan_orbital';
+    const isRangedRecoil =
+      isRangedHero &&
+      !isDashSkill &&
+      !isRisingSkill &&
+      !isCasterSkill &&
+      (actor.state === 'attack' ||
+        moveId === 'gun_twin_volley' ||
+        moveId === 'gun_grenade_arc' ||
+        moveId === 'arc_triple_arrow' ||
+        moveId === 'arc_pierce_snipe' ||
+        moveId === 'mec_plasma_burst' ||
+        moveId === 'mec_homing_missiles');
 
     if (t < actStart) {
       // Windup coil anticipation (smooth ease-out into cast release)
@@ -1163,9 +1366,26 @@ function renderActor(
           ctx.stroke();
           ctx.restore();
         }
+      } else if (isRangedRecoil) {
+        // Crisp ranged recoil snap for Gunner / Archer / Mecha (backward kick + muzzle glint)
+        const snap = Math.max(0, 1 - s * 1.35);
+        const kick = isN4 || actor.state === 'skill' ? 14 : 8.5;
+        offsetX = -actor.facing * kick * snap;
+        tiltRad = -actor.facing * (isN4 ? 0.13 : 0.08) * snap;
+        skewX = actor.facing * 0.09 * snap;
+        scaleX = 0.92 + 0.08 * (1 - snap);
+        scaleY = 1.07 - 0.07 * (1 - snap);
+        smearOffsetX = actor.facing * (isN4 ? 12 : 7);
+        smearAlpha = (isN4 ? 0.28 : 0.16) * snap;
+        smearTint = skillAccent;
+        if (snap > 0.2 && !renderQuality.low) {
+          const mx = sx + actor.facing * 42;
+          const my = sy - 76;
+          drawRadialGlowStamp(ctx, mx, my, (isN4 ? 30 : 20) * snap, (isN4 ? 22 : 15) * snap, skillAccent, 0.78 * snap, 'core');
+        }
       } else {
         // Normal 4-hit combo differentiation (_n1 downward cut / _n2 upward rip / _n3 rising hop / _n4 heavy lunge finisher)
-        const isN1 = Boolean(move?.id.endsWith('_n1'));
+        const isN1 = Boolean(moveId.endsWith('_n1'));
         const comboTilt = isN1
           ? 0.04
           : isN2
@@ -1189,9 +1409,9 @@ function renderActor(
               : isN1
                 ? 3 * s
                 : 0;
-        if (isN2 || isN3 || isN4 || actor.state === 'skill') {
-          smearOffsetX = -actor.facing * (isN4 ? 24 : isN3 ? 16 : 11);
-          smearAlpha = (isN4 ? 0.44 : isN3 ? 0.3 : 0.2) * (1 - s * 0.55);
+        if (isN1 || isN2 || isN3 || isN4 || actor.state === 'skill') {
+          smearOffsetX = -actor.facing * (isN4 ? 24 : isN3 ? 16 : isN2 ? 11 : 8);
+          smearAlpha = (isN4 ? 0.44 : isN3 ? 0.3 : isN2 ? 0.2 : 0.16) * (1 - s * 0.55);
           smearTint = skillAccent;
         }
       }
@@ -1219,13 +1439,9 @@ function renderActor(
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       if (move?.kind === 'awakening') {
-        const g = ctx.createLinearGradient(sx - 68, 0, sx + 68, 0);
-        g.addColorStop(0, 'rgba(0,0,0,0)');
-        g.addColorStop(0.5, skillAccent);
-        g.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.globalAlpha = reduceFlash ? 0.28 : 0.52;
-        ctx.fillStyle = g;
-        ctx.fillRect(sx - 68, Math.max(0, groundY - 480), 136, 480);
+        const beamTop = Math.max(0, groundY - 480);
+        drawLinearRampStamp(ctx, sx - 68, beamTop, 136, 480, skillAccent, reduceFlash ? 0.28 : 0.52, 'vertical_up');
+        drawLinearRampStamp(ctx, sx - 24, beamTop, 48, 480, '#ffffff', reduceFlash ? 0.18 : 0.35, 'vertical_up');
       }
       const pulse = 1 + Math.sin(simTime * 16) * 0.08;
       ctx.strokeStyle = skillAccent;
@@ -1329,14 +1545,7 @@ function renderActor(
     ctx.globalCompositeOperation = 'lighter';
     const pulse = 1 + Math.sin(simTime * 4.5 + actor.id) * 0.1;
     const rad = 64 * pulse;
-    const grad = ctx.createRadialGradient(sx, sy - 74, 8, sx, sy - 74, rad);
-    grad.addColorStop(0, 'rgba(180, 107, 255, 0.42)');
-    grad.addColorStop(0.6, 'rgba(104, 34, 178, 0.2)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(sx, sy - 74, rad, 0, Math.PI * 2);
-    ctx.fill();
+    drawRadialGlowStamp(ctx, sx, sy - 74, rad, rad, '#b46bff', 0.46, 'soft');
     ctx.restore();
   }
 
@@ -1375,14 +1584,7 @@ function renderActor(
 
       // Luminous celestial rift backdrop behind upper torso
       const rad = 118 * pulse;
-      const grad = ctx.createRadialGradient(sx, sy - 122, 12, sx, sy - 122, rad);
-      grad.addColorStop(0, `rgba(110, 236, 255, ${(0.36 * alphaScale).toFixed(3)})`);
-      grad.addColorStop(0.55, `rgba(148, 122, 255, ${(0.2 * alphaScale).toFixed(3)})`);
-      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(sx, sy - 122, rad, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, sy - 122, rad, rad, '#6eecff', 0.4 * alphaScale, 'soft');
     }
 
     // Floating Astral Ring Halo behind boss shoulders/crown (distinct silhouette vs Act 3 Finale!)
@@ -1467,6 +1669,65 @@ function renderActor(
     ctx.restore();
   }
 
+  // Universal Boss Phase 2/3 pulsing zero-blur enrage ring aura (all 9 bosses!)
+  if (!actor.isPlayer && actor.isBoss && (actor.bossPhase ?? 1) >= 2 && actor.hp > 0) {
+    const phase = actor.bossPhase ?? 2;
+    const isP3 = phase >= 3;
+    const enrageColor =
+      actor.enemyId === 'boss_astral_phantom' || isProjectionBoss
+        ? '#5ce6ff'
+        : actor.enemyId === 'boss_frost_archon'
+          ? '#7dd3fc'
+          : isP3
+            ? '#ff2a55'
+            : '#ff7a2e';
+    const pulse = 1 + Math.sin(simTime * (isP3 ? 9 : 6)) * 0.1;
+    const alphaScale = reduceFlash ? 0.42 : 1;
+    const baseRx = Math.max(76, actor.width * 0.72) * pulse;
+    const baseRy = baseRx * 0.3;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    if (!renderQuality.low) {
+      drawRadialGlowStamp(
+        ctx,
+        sx,
+        sy - actor.height * 0.48,
+        Math.max(88, actor.width * 0.85) * pulse,
+        Math.max(88, actor.height * 0.54) * pulse,
+        enrageColor,
+        (isP3 ? 0.4 : 0.25) * alphaScale,
+        'soft',
+      );
+    }
+    ctx.globalAlpha = (isP3 ? 0.88 : 0.68) * alphaScale;
+    ctx.strokeStyle = enrageColor;
+    ctx.lineWidth = isP3 ? 3.2 : 2.4;
+    ctx.beginPath();
+    ctx.ellipse(sx, groundY - 4, baseRx, baseRy, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (isP3) {
+      ctx.strokeStyle = '#ffd24c';
+      ctx.lineWidth = 2.0;
+      ctx.setLineDash([14, 8]);
+      ctx.beginPath();
+      ctx.ellipse(
+        sx,
+        groundY - 4,
+        baseRx * 1.22,
+        baseRy * 1.22,
+        0,
+        -simTime * 2.6,
+        -simTime * 2.6 + Math.PI * 2,
+      );
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+    if (!rimColor) rimColor = enrageColor;
+  }
+
   // Violet-electric summoning rune circle for Abyss Caller
   if (isAbyssCaller) {
     ctx.save();
@@ -1480,12 +1741,8 @@ function renderActor(
     if (isCallerCasting) {
       // Rising crackling lightning focus beams warning the player to interrupt!
       const beamH = 145;
-      const g = ctx.createLinearGradient(sx, groundY, sx, groundY - beamH);
-      g.addColorStop(0, 'rgba(194, 125, 255, 0.52)');
-      g.addColorStop(0.5, 'rgba(102, 240, 255, 0.42)');
-      g.addColorStop(1, 'rgba(102, 240, 255, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(sx - 22, groundY - beamH, 44, beamH);
+      drawLinearRampStamp(ctx, sx - 22, groundY - beamH, 44, beamH, '#c27dff', 0.56, 'vertical_up');
+      drawLinearRampStamp(ctx, sx - 10, groundY - beamH * 0.85, 20, beamH * 0.85, '#66f0ff', 0.48, 'vertical_up');
       rimColor = '#c27dff';
     }
     ctx.restore();
@@ -1497,14 +1754,16 @@ function renderActor(
     ctx.globalCompositeOperation = 'lighter';
     const pulse = 1 + Math.sin(simTime * 14) * 0.12;
     const rad = (actor.isBoss ? 105 : 70) * pulse;
-    const grad = ctx.createRadialGradient(sx, sy - actor.height * 0.5, 10, sx, sy - actor.height * 0.5, rad);
-    grad.addColorStop(0, reduceFlash ? 'rgba(255, 224, 96, 0.24)' : 'rgba(255, 232, 112, 0.48)');
-    grad.addColorStop(0.55, 'rgba(255, 180, 48, 0.22)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(sx, sy - actor.height * 0.5, rad, 0, Math.PI * 2);
-    ctx.fill();
+    drawRadialGlowStamp(
+      ctx,
+      sx,
+      sy - actor.height * 0.5,
+      rad,
+      rad,
+      '#ffe870',
+      reduceFlash ? 0.24 : 0.48,
+      'soft',
+    );
 
     ctx.strokeStyle = '#ffe066';
     ctx.lineWidth = 2.6;
@@ -1541,14 +1800,7 @@ function renderActor(
     ctx.globalCompositeOperation = 'lighter';
     const pulse = 1 + Math.sin(simTime * (8 + feverTier * 2)) * 0.1;
     const rad = (54 + feverTier * 11) * pulse;
-    const fGrad = ctx.createRadialGradient(sx, sy - 68, 8, sx, sy - 68, rad);
-    fGrad.addColorStop(0, reduceFlash ? 'rgba(255, 210, 76, 0.16)' : `${feverColor}44`);
-    fGrad.addColorStop(0.65, `${feverColor}22`);
-    fGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = fGrad;
-    ctx.beginPath();
-    ctx.arc(sx, sy - 68, rad, 0, Math.PI * 2);
-    ctx.fill();
+    drawRadialGlowStamp(ctx, sx, sy - 68, rad, rad, feverColor, reduceFlash ? 0.18 : 0.36, 'soft');
 
     ctx.strokeStyle = feverColor;
     ctx.lineWidth = feverTier >= 4 ? 2.8 : 2.0;
@@ -1603,17 +1855,21 @@ function renderActor(
             ? ABYSS_CALLER_SKIN
             : null;
 
-  drawSpriteCentered(
-    ctx,
-    actor.spriteKey,
-    sx,
-    sy,
-    actor.facing,
-    actor.width,
-    actor.height,
-    actor.isPlayer ? '#4fd2ff' : actor.isBoss ? '#ff3b56' : '#85c46c',
-    actorSpriteOpts,
-  );
+  if (actor.enemyId === 'training_dummy') {
+    drawTrainingDummy(ctx, actor, sx, sy, groundY, simTime, isStaggerBroken, reduceFlash);
+  } else {
+    drawSpriteCentered(
+      ctx,
+      actor.spriteKey,
+      sx,
+      sy,
+      actor.facing,
+      actor.width,
+      actor.height,
+      actor.isPlayer ? '#4fd2ff' : actor.isBoss ? '#ff3b56' : '#85c46c',
+      actorSpriteOpts,
+    );
+  }
 
   // Enemy attack windup danger glint (✦) drawn over strike side so players read Perfect Dodge timing!
   if (windupGlintRatio >= 0 && actor.hp > 0) {
@@ -1698,11 +1954,7 @@ function renderActor(
     ctx.translate(shX, shY);
     ctx.scale(actor.facing, 1);
 
-    const shGrad = ctx.createLinearGradient(-10, -56, 16, 56);
-    shGrad.addColorStop(0, 'rgba(255, 224, 122, 0.72)');
-    shGrad.addColorStop(0.5, 'rgba(92, 218, 255, 0.62)');
-    shGrad.addColorStop(1, 'rgba(42, 132, 224, 0.45)');
-    ctx.fillStyle = shGrad;
+    ctx.fillStyle = 'rgba(92, 218, 255, 0.58)';
     ctx.strokeStyle = '#ffe494';
     ctx.lineWidth = 2.6;
     ctx.beginPath();
@@ -1917,17 +2169,17 @@ function renderProp(
     const by = sy - h;
     ctx.save();
     // Base armored steel plate
-    const steelGrad = ctx.createLinearGradient(bx, by, bx, sy);
-    steelGrad.addColorStop(0, '#5a6475');
-    steelGrad.addColorStop(0.5, '#333b49');
-    steelGrad.addColorStop(1, '#1d222c');
-    ctx.fillStyle = prop.flashTimer > 0 ? '#ffffff' : steelGrad;
+    ctx.fillStyle = prop.flashTimer > 0 ? '#ffffff' : '#353e4d';
     ctx.strokeStyle = '#9aa8bd';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.roundRect(bx, by + 10, w, h - 10, 7);
     ctx.fill();
     ctx.stroke();
+    if (prop.flashTimer <= 0) {
+      ctx.fillStyle = 'rgba(130, 148, 174, 0.28)';
+      ctx.fillRect(bx + 3, by + 12, w - 6, 10);
+    }
 
     // Diagonal amber & dark hazard warning stripe band across chest plate
     ctx.save();
@@ -2006,14 +2258,8 @@ function renderProp(
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const aura = ctx.createRadialGradient(sx, sy - 34, 6, sx, sy - 34, 66 + pulse * 12);
-    aura.addColorStop(0, `rgba(255, 224, 112, ${(0.52 + 0.2 * pulse).toFixed(3)})`);
-    aura.addColorStop(0.55, 'rgba(180, 107, 255, 0.24)');
-    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = aura;
-    ctx.beginPath();
-    ctx.arc(sx, sy - 34, 66 + pulse * 12, 0, Math.PI * 2);
-    ctx.fill();
+    const auraR = 66 + pulse * 12;
+    drawRadialGlowStamp(ctx, sx, sy - 34, auraR, auraR, '#ffe070', 0.56 + 0.18 * pulse, 'soft');
     ctx.restore();
 
     // Render authentic ornate fantasy treasure chest sprite (loot-equip) scaled up with golden rim
@@ -2095,18 +2341,17 @@ function renderProp(
     const h = 64;
     const bx = sx - w * 0.5;
     const by = sy - h;
-    const bodyGrad = ctx.createLinearGradient(bx, by, bx + w, by);
-    bodyGrad.addColorStop(0, '#5a1219');
-    bodyGrad.addColorStop(0.35, '#d62839');
-    bodyGrad.addColorStop(0.68, '#ff5c38');
-    bodyGrad.addColorStop(1, '#4c0d14');
-    ctx.fillStyle = prop.flashTimer > 0 ? '#ffffff' : bodyGrad;
+    ctx.fillStyle = prop.flashTimer > 0 ? '#ffffff' : '#c62436';
     ctx.strokeStyle = '#ffae52';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.roundRect(bx, by, w, h, [12, 12, 8, 8]);
     ctx.fill();
     ctx.stroke();
+    if (prop.flashTimer <= 0) {
+      ctx.fillStyle = 'rgba(255, 112, 68, 0.55)';
+      ctx.fillRect(bx + 12, by + 3, 14, h - 6);
+    }
 
     // Iron hoops
     ctx.fillStyle = '#2b2029';
@@ -2124,13 +2369,8 @@ function renderProp(
 
     // Outer glow & label
     ctx.globalCompositeOperation = 'lighter';
-    const glowGrad = ctx.createRadialGradient(sx, by + 30, 4, sx, by + 30, 48 + pulse * 10);
-    glowGrad.addColorStop(0, `rgba(255, 130, 56, ${(0.42 + 0.2 * pulse).toFixed(3)})`);
-    glowGrad.addColorStop(1, 'rgba(255, 56, 36, 0)');
-    ctx.fillStyle = glowGrad;
-    ctx.beginPath();
-    ctx.arc(sx, by + 30, 48 + pulse * 10, 0, Math.PI * 2);
-    ctx.fill();
+    const glowR = 48 + pulse * 10;
+    drawRadialGlowStamp(ctx, sx, by + 30, glowR, glowR, '#ff7a36', 0.44 + 0.18 * pulse, 'soft');
     ctx.restore();
 
     // Mini label & HP bar
@@ -2166,11 +2406,7 @@ function renderProp(
 
     // Faceted crystal obelisk
     const h = 92;
-    const cryGrad = ctx.createLinearGradient(sx - 24, sy - h, sx + 24, sy);
-    cryGrad.addColorStop(0, '#e8fcff');
-    cryGrad.addColorStop(0.42, '#7ce8ff');
-    cryGrad.addColorStop(1, '#1a6896');
-    ctx.fillStyle = prop.flashTimer > 0 ? '#ffffff' : cryGrad;
+    ctx.fillStyle = prop.flashTimer > 0 ? '#ffffff' : '#58d8f8';
     ctx.strokeStyle = '#d9fbff';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -2210,13 +2446,8 @@ function renderProp(
     ctx.stroke();
 
     ctx.globalCompositeOperation = 'lighter';
-    const g = ctx.createRadialGradient(sx, sy - 48, 4, sx, sy - 48, 54 + pulse * 10);
-    g.addColorStop(0, `rgba(140, 236, 255, ${(0.45 + 0.2 * pulse).toFixed(3)})`);
-    g.addColorStop(1, 'rgba(79, 210, 255, 0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(sx, sy - 48, 54 + pulse * 10, 0, Math.PI * 2);
-    ctx.fill();
+    const cryGlowR = 54 + pulse * 10;
+    drawRadialGlowStamp(ctx, sx, sy - 48, cryGlowR, cryGlowR, '#8cecff', 0.46 + 0.18 * pulse, 'soft');
     ctx.restore();
 
     ctx.save();
@@ -2263,14 +2494,8 @@ function renderProp(
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const auraGrad = ctx.createRadialGradient(sx, sy - 76, 8, sx, sy - 76, 86 + pulse * 14);
-    auraGrad.addColorStop(0, 'rgba(202, 128, 255, 0.58)');
-    auraGrad.addColorStop(0.55, 'rgba(130, 52, 235, 0.25)');
-    auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = auraGrad;
-    ctx.beginPath();
-    ctx.arc(sx, sy - 76, 86 + pulse * 14, 0, Math.PI * 2);
-    ctx.fill();
+    const pAuraR = 86 + pulse * 14;
+    drawRadialGlowStamp(ctx, sx, sy - 76, pAuraR, pAuraR, '#ca80ff', 0.62, 'soft');
     ctx.restore();
 
     // Purple crackling energy tether linking pylon -> Boss
@@ -2346,14 +2571,8 @@ function renderProp(
     // Floating energy crown orb at spire tip
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const orbGrad = ctx.createRadialGradient(tipX, tipY, 3, tipX, tipY, 28 + pulse * 7);
-    orbGrad.addColorStop(0, '#ffffff');
-    orbGrad.addColorStop(0.45, 'rgba(202, 128, 255, 0.85)');
-    orbGrad.addColorStop(1, 'rgba(130, 40, 220, 0)');
-    ctx.fillStyle = orbGrad;
-    ctx.beginPath();
-    ctx.arc(tipX, tipY, 28 + pulse * 7, 0, Math.PI * 2);
-    ctx.fill();
+    const orbR = 28 + pulse * 7;
+    drawRadialGlowStamp(ctx, tipX, tipY, orbR, orbR, '#ca80ff', 0.92, 'core');
     ctx.restore();
 
     // Overhead priority prompt + HP bar
@@ -2382,13 +2601,8 @@ function renderProp(
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const pulse = 1 + Math.sin(simTime * 4) * 0.12;
-    const grad = ctx.createRadialGradient(sx, sy - 95, 10, sx, sy - 95, 120 * pulse);
-    grad.addColorStop(0, prop.activated ? 'rgba(255, 176, 56, 0.55)' : 'rgba(180, 107, 255, 0.55)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(sx, sy - 95, 120 * pulse, 0, Math.PI * 2);
-    ctx.fill();
+    const pilR = 120 * pulse;
+    drawRadialGlowStamp(ctx, sx, sy - 95, pilR, pilR, prop.activated ? '#ffb038' : '#b46bff', 0.56, 'soft');
     ctx.restore();
   }
 
@@ -2440,13 +2654,9 @@ function renderLoot(
     const color = RARITY_META[loot.rarity].color;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const grad = ctx.createLinearGradient(sx - 24, 0, sx + 24, 0);
-    grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(0.5, color);
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.globalAlpha = loot.rarity === 'epic' || loot.rarity === 'mythic' ? 0.58 : 0.35;
-    ctx.fillStyle = grad;
-    ctx.fillRect(sx - 24, groundY - 340, 48, 340);
+    const alpha = loot.rarity === 'epic' || loot.rarity === 'mythic' ? 0.58 : 0.35;
+    drawLinearRampStamp(ctx, sx - 20, groundY - 340, 40, 340, color, alpha, 'vertical_up');
+    drawLinearRampStamp(ctx, sx - 7, groundY - 310, 14, 310, '#ffffff', alpha * 0.65, 'vertical_up');
     ctx.restore();
   }
 
@@ -2833,15 +3043,7 @@ function renderCombatNavigationOverlay(
     const py = (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const grad = ctx.createRadialGradient(px, py - 52, 8, px, py - 52, 86);
-    grad.addColorStop(0, '#e9fff4');
-    grad.addColorStop(0.45, 'rgba(98, 227, 154, 0.72)');
-    grad.addColorStop(0.85, 'rgba(180, 107, 255, 0.35)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(px, py - 52, 54, 92, 0, 0, Math.PI * 2);
-    ctx.fill();
+    drawRadialGlowStamp(ctx, px, py - 52, 58, 96, '#62e39a', 0.85, 'core');
 
     ctx.strokeStyle = '#9effc8';
     ctx.lineWidth = 3;
@@ -2980,11 +3182,7 @@ function renderDangerOverlay(
   const h = ctx.canvas.height;
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32, w / 2, h / 2, Math.max(w, h) * 0.72);
-  g.addColorStop(0, 'rgba(180,0,20,0)');
-  g.addColorStop(1, `rgba(200,10,30,${alpha.toFixed(3)})`);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, w, h);
+  drawDangerVignette(ctx, w, h, alpha);
   ctx.restore();
 }
 
@@ -3011,14 +3209,8 @@ function renderContraCapsules(
     // Additive beacon ring behind pod
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 36 + pulse * 8);
-    glow.addColorStop(0, 'rgba(255, 110, 72, 0.72)');
-    glow.addColorStop(0.6, 'rgba(255, 42, 68, 0.24)');
-    glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(0, 0, 36 + pulse * 8, 0, Math.PI * 2);
-    ctx.fill();
+    const podGlowR = 36 + pulse * 8;
+    drawRadialGlowStamp(ctx, 0, 0, podGlowR, podGlowR, '#ff563e', 0.72, 'soft');
     ctx.restore();
 
     // Swept metallic wings
@@ -3043,11 +3235,7 @@ function renderContraCapsules(
     ctx.stroke();
 
     // Crimson metallic capsule hull
-    const hullGrad = ctx.createLinearGradient(-26, -16, 26, 16);
-    hullGrad.addColorStop(0, '#ff6452');
-    hullGrad.addColorStop(0.5, '#d91c34');
-    hullGrad.addColorStop(1, '#6f0a1c');
-    ctx.fillStyle = hullGrad;
+    ctx.fillStyle = '#cc1d34';
     ctx.strokeStyle = '#ffe08a';
     ctx.lineWidth = 2.2;
     ctx.beginPath();
@@ -3161,14 +3349,7 @@ function renderContraBarrier(
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  const grad = ctx.createRadialGradient(sx, sy, 18, sx, sy, 74);
-  grad.addColorStop(0, `rgba(99, 255, 158, ${(0.08 * alphaMult).toFixed(3)})`);
-  grad.addColorStop(0.75, `rgba(79, 226, 255, ${((0.26 + pulse * 0.14) * alphaMult).toFixed(3)})`);
-  grad.addColorStop(1, 'rgba(99, 255, 158, 0)');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.ellipse(sx, sy, 58, 76, 0, 0, Math.PI * 2);
-  ctx.fill();
+  drawRadialGlowStamp(ctx, sx, sy, 58, 76, '#4fe2ff', (0.3 + pulse * 0.14) * alphaMult, 'soft');
 
   ctx.strokeStyle = remaining <= 2 ? '#ffe066' : '#63ff9e';
   ctx.globalAlpha = (0.58 + pulse * 0.34) * alphaMult;

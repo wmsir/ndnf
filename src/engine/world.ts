@@ -91,6 +91,12 @@ import {
   triggerDodgeLightningArc,
 } from './combat.ts';
 import type { CombatContext } from './combat.ts';
+import {
+  TRAINING_DUMMY_HOME_X,
+  TRAINING_DUMMY_HOME_Y,
+  TrainingTracker,
+  stepTrainingDummy,
+} from './training.ts';
 import type {
   Actor,
   AfterimageGhost,
@@ -146,12 +152,25 @@ export interface PlayerBuildBonuses {
   potionMax?: number;
 }
 
+const BOSS_SUBTITLES: Partial<Record<EnemyId, string>> = {
+  boss_tau: '焚林狂角 · 远古蛮牛督军',
+  boss_astral_phantom: '星陨秘影 · 裂隙投影',
+  boss_iron_fortress: '熔铁重甲 · 攻城霸主',
+  boss_frost_archon: '极寒王座 · 永冬支配者',
+  boss_abyss_lord: '深渊终焉 · 灭世魔君',
+  boss_wall_gate: '外环要塞 · 钢铁防线',
+  boss_sky_gunship: '苍穹突袭 · 重装武装舰',
+  boss_magma_scorpion: '炼狱熔核 · 机械魔蝎',
+  boss_orbital_dreadnought: '终焉轨道 · 灭世炮舰',
+};
+
 export type WorldCombatCallbacks = CombatCallbacks & {
   onSkillCast?: (slotKey: '1' | '2' | '3' | '4' | '5') => void;
   onSkillRejected?: (
     slotKey: '1' | '2' | '3' | '4' | '5',
     reason: 'cd' | 'mp' | 'awakening',
   ) => void;
+  onPlaySfx?: (name: string, opts?: { pitchMult?: number; volume?: number }) => void;
 };
 
 export interface CombatWorldOptions {
@@ -420,6 +439,9 @@ export class CombatWorld {
   private nextId = 1;
   private audio?: AudioEngine;
   private callbacks: WorldCombatCallbacks;
+  private trainingTracker = new TrainingTracker();
+  private trainingDummyMoving = false;
+  private prevAwakeningReady = false;
   private prevInput: InputState = {
     left: false,
     right: false,
@@ -577,9 +599,11 @@ export class CombatWorld {
         ? this.heroTrialSpec.bgKey
         : this.contraStage
           ? this.contraStage.bgKey
-          : this.roomMode === 'endless_abyss'
-            ? 'bg-abyss'
-            : getActDirectorSpec(this.act).bgKey);
+          : this.roomMode === 'training'
+            ? 'bg-ruins'
+            : this.roomMode === 'endless_abyss'
+              ? 'bg-abyss'
+              : getActDirectorSpec(this.act).bgKey);
 
     const seed =
       opts.seed ??
@@ -811,9 +835,27 @@ export class CombatWorld {
     return enemy;
   }
 
+  private playSfxCue(
+    name: string,
+    opts?: { pitchMult?: number; volume?: number },
+  ): void {
+    this.audio?.playSfx(name, opts);
+    this.callbacks.onPlaySfx?.(name, opts);
+  }
+
   private setupRoomEntities(): void {
     if (this.roomMode === 'contra_assault') {
       this.setupContraStage();
+      return;
+    }
+
+    if (this.roomMode === 'training') {
+      this.totalWaves = 1;
+      this.waveIndex = 1;
+      this.roomHazards = [];
+      this.trainingTracker.reset();
+      this.spawnEnemy('training_dummy', TRAINING_DUMMY_HOME_X, TRAINING_DUMMY_HOME_Y);
+      this.announceWave('🎯 演武场 · 自由试炼连招与构筑 DPS!', 2.2);
       return;
     }
 
@@ -939,6 +981,7 @@ export class CombatWorld {
       // Light classes were being pinned between both bosses from the first second.
       this.spawnPairBoss('boss_tau');
       this.pairLordPending = true;
+      this.playSfxCue('boss_warning');
       this.announceWave('终章 · 铁角督军先行降临，深渊魔君随后赶到!', 2.6);
       return;
     }
@@ -955,6 +998,7 @@ export class CombatWorld {
           spawnedBoss.bossVariant = actSpec.bossVariant;
         }
       }
+      this.playSfxCue('boss_warning');
       if (bossId === 'boss_tau') {
         this.spawnEnemy('goblin', 1060, FLOOR_MIN_Y + 42);
         this.spawnEnemy('goblin_thrower', 1480, FLOOR_MAX_Y - 38);
@@ -986,6 +1030,7 @@ export class CombatWorld {
         bossA.hp = bossA.maxHp;
         bossB.maxHp = Math.round(bossB.maxHp * 0.68);
         bossB.hp = bossB.maxHp;
+        this.playSfxCue('boss_warning');
         this.announceWave(
           `无尽深渊 ${this.endlessDepth} 层 · 双王里程碑 [${bossA.name} & ${bossB.name}]!`,
           2.6,
@@ -997,6 +1042,7 @@ export class CombatWorld {
         this.spawnEnemy('boss_abyss_lord', 1320, (FLOOR_MIN_Y + FLOOR_MAX_Y) * 0.5);
         this.spawnEnemy('abyss_demon', 1020, FLOOR_MIN_Y + 45);
         this.spawnEnemy('abyss_demon', 1480, FLOOR_MAX_Y - 45);
+        this.playSfxCue('boss_warning');
         this.announceWave(`无尽深渊 ${this.endlessDepth} 层 · ${lordDef.name} 降临!`, 2.4);
       } else {
         this.totalWaves = 3;
@@ -1219,32 +1265,37 @@ export class CombatWorld {
         ? 1 + this.endlessDepth * EXTRACT_CONFIG.endlessAtkScalePerDepth
         : 1;
 
-    const maxHp = Math.max(
-      40,
-      Math.round(
-        def.maxHp *
-          diff.hpMult *
-          curve.hpScale *
-          endlessHpScale *
-          this.directorState.hpMult *
-          this.timeTrialHpMult *
-          this.mutatorMods.enemyHpMult *
-          (this.modifier?.enemyHpMult ?? 1),
-      ),
-    );
-    const atk = Math.max(
-      5,
-      Math.round(
-        def.atk *
-          diff.atkMult *
-          curve.atkScale *
-          endlessAtkScale *
-          this.directorState.atkMult *
-          this.enemyAtkMultOverride *
-          this.mutatorMods.enemyAtkMult *
-          (this.modifier?.enemyAtkMult ?? 1),
-      ),
-    );
+    const isDummy = enemyId === 'training_dummy';
+    const maxHp = isDummy
+      ? def.maxHp
+      : Math.max(
+          40,
+          Math.round(
+            def.maxHp *
+              diff.hpMult *
+              curve.hpScale *
+              endlessHpScale *
+              this.directorState.hpMult *
+              this.timeTrialHpMult *
+              this.mutatorMods.enemyHpMult *
+              (this.modifier?.enemyHpMult ?? 1),
+          ),
+        );
+    const atk = isDummy
+      ? 0
+      : Math.max(
+          5,
+          Math.round(
+            def.atk *
+              diff.atkMult *
+              curve.atkScale *
+              endlessAtkScale *
+              this.directorState.atkMult *
+              this.enemyAtkMultOverride *
+              this.mutatorMods.enemyAtkMult *
+              (this.modifier?.enemyAtkMult ?? 1),
+          ),
+        );
 
     const bossVariant: Actor['bossVariant'] =
       enemyId === 'boss_abyss_lord'
@@ -1258,17 +1309,20 @@ export class CombatWorld {
           ? getActDirectorSpec(4).bossName
           : BOSS_VARIANT_META[bossVariant ?? 'finale'].name
         : def.name;
-    const initToughness = def.isBoss
-      ? 180 + this.act * 55
-      : def.isElite && !def.isTreasure
-        ? 100
-        : enemyId === 'shield_warden'
-          ? 80
-          : enemyId === 'abyss_caller'
-            ? 65
-            : enemyId === 'treasure_goblin'
-              ? 70
-              : undefined;
+    const initToughness =
+      def.toughnessMax !== undefined
+        ? def.toughnessMax
+        : def.isBoss
+          ? 180 + this.act * 55
+          : def.isElite && !def.isTreasure
+            ? 100
+            : enemyId === 'shield_warden'
+              ? 80
+              : enemyId === 'abyss_caller'
+                ? 65
+                : enemyId === 'treasure_goblin'
+                  ? 70
+                  : undefined;
 
     const enemy: Actor = {
       id: this.allocId(),
@@ -1581,6 +1635,9 @@ export class CombatWorld {
         false,
       );
       this.emitAfterimage(this.player, classDef.accent);
+      this.playSfxCue('chain_cancel', {
+        pitchMult: 1 + Math.min(0.22, this.comboCount * 0.008),
+      });
     } else {
       this.activeChainCancelMult = 1;
     }
@@ -1850,6 +1907,28 @@ export class CombatWorld {
     if (this.roomMode === 'contra_assault') {
       this.updateContraStage(dt, combatCtx);
     }
+    if (this.roomMode === 'training') {
+      if (this.player.hp < this.player.maxHp) {
+        this.player.hp = this.player.maxHp;
+      }
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.enemyId === 'training_dummy') {
+          stepTrainingDummy(
+            e,
+            this.simTime,
+            dt,
+            this.trainingDummyMoving,
+            this.trainingTracker.getLastHitTime(),
+          );
+        }
+      }
+    }
+    const awkReadyNow = this.player.awakeningCharge >= 100 && this.player.state !== 'dead';
+    if (awkReadyNow && !this.prevAwakeningReady) {
+      this.playSfxCue('awakening_ready');
+    }
+    this.prevAwakeningReady = awkReadyNow;
     this.updateRoomTrial();
     if (
       this.roomMode === 'hero_trial' &&
@@ -1947,10 +2026,19 @@ export class CombatWorld {
         p.perfectDodgeBuffTimer = Math.max(0, (p.perfectDodgeBuffTimer ?? 0) - dt);
       }
       const feverCdRate = 1 + getComboFeverBonus(this.comboRank).cdrSpeedPct;
+      let anySkillReady = false;
       for (const key of Object.keys(p.skillCooldowns)) {
-        const next = p.skillCooldowns[key] - dt * feverCdRate;
-        if (next <= 0) delete p.skillCooldowns[key];
-        else p.skillCooldowns[key] = next;
+        const prevCd = p.skillCooldowns[key];
+        const next = prevCd - dt * feverCdRate;
+        if (next <= 0) {
+          delete p.skillCooldowns[key];
+          if (prevCd > 0) anySkillReady = true;
+        } else {
+          p.skillCooldowns[key] = next;
+        }
+      }
+      if (anySkillReady) {
+        this.playSfxCue('skill_ready');
       }
       if (p.comboWindowTimer > 0) {
         p.comboWindowTimer = Math.max(0, p.comboWindowTimer - dt);
@@ -4774,6 +4862,7 @@ export class CombatWorld {
   }
 
   private checkRoomClear(dt: number): void {
+    if (this.roomMode === 'training') return;
     if (this.roomCleared || this.gameOverTriggered) return;
     this.updatePairBossArrival();
 
@@ -5171,6 +5260,21 @@ export class CombatWorld {
               : bannerText;
           this.announceWave(resolvedBanner, 2.3);
           this.shakeTimer = Math.max(this.shakeTimer, 0.35);
+          this.playSfxCue('boss_enrage');
+          this.emitVfx({
+            kind: 'boss_enrage',
+            x: boss.x,
+            y: boss.y,
+            z: 48,
+            radius: phase >= 3 ? 250 : 195,
+            color:
+              boss.bossVariant === 'projection'
+                ? '#5ce6ff'
+                : phase >= 3
+                  ? '#ff2a55'
+                  : '#ff8a2b',
+            duration: 0.62,
+          });
           const leftAnchor = clamp(boss.x - 280, ROOM_LEFT_PAD + 160, this.roomWidth - ROOM_RIGHT_PAD - 360);
           const rightAnchor = clamp(boss.x + 280, ROOM_LEFT_PAD + 360, this.roomWidth - ROOM_RIGHT_PAD - 160);
           if (boss.enemyId === 'boss_tau') {
@@ -5263,8 +5367,11 @@ export class CombatWorld {
           ) {
             if (this.hitSfxCooldown > 0) return;
             this.hitSfxCooldown = 0.045;
+            const pitchMult = 1 + Math.min(0.28, this.comboCount * 0.009);
+            this.playSfxCue(name, { pitchMult });
+            return;
           }
-          this.audio?.playSfx(name);
+          this.playSfxCue(name);
         },
         addShake: (dur) => {
           this.shakeTimer = Math.max(this.shakeTimer, dur);
@@ -5294,6 +5401,11 @@ export class CombatWorld {
           }
         },
         onActorKilled: (victim) => this.handleEnemyKilled(victim),
+        onDamageDealt: (dmg, defender) => {
+          if (this.roomMode === 'training' && !defender.isPlayer) {
+            this.trainingTracker.recordHit(this.simTime, dmg, this.comboCount);
+          }
+        },
         onStaggerBreak: (victim) => {
           this.staggerBreaks += 1;
           cancelSourceTelegraphs(victim);
@@ -5656,6 +5768,7 @@ export class CombatWorld {
             id: bossActor.id,
             enemyId: bossActor.enemyId ?? 'boss_tau',
             name: bossActor.name,
+            subtitle: this.resolveBossSubtitle(bossActor),
             hp: bossActor.hp,
             maxHp: bossActor.maxHp,
             hpBars: bossActor.hpBars ?? 5,
@@ -5800,7 +5913,79 @@ export class CombatWorld {
             controlMode: this.coopConfig?.controlMode ?? 'ai_buddy',
           }
         : null,
+      training:
+        this.roomMode === 'training'
+          ? this.trainingTracker.getSnapshot(this.simTime, this.trainingDummyMoving)
+          : null,
     };
+  }
+
+  private resolveBossSubtitle(boss: Actor): string {
+    const eid = boss.enemyId ?? 'boss_tau';
+    if (eid === 'boss_abyss_lord' && boss.bossVariant === 'projection') {
+      return BOSS_VARIANT_META.projection.title;
+    }
+    return BOSS_SUBTITLES[eid] ?? '深渊领主';
+  }
+
+  // ==========================================================================
+  // Training Arena (演武场) Interactive Controls (v3.2.0)
+  // ==========================================================================
+
+  public trainingFillUlt(): void {
+    this.player.awakeningCharge = 100;
+    this.player.mp = this.player.maxMp;
+    this.prevAwakeningReady = true;
+    this.audio?.playSfx('awakening_ready');
+    this.emitVfx({
+      kind: 'cast_ring',
+      x: this.player.x,
+      y: this.player.y,
+      z: 6,
+      radius: 108,
+      color: '#ffd84c',
+      duration: 0.45,
+    });
+    this.emitText(this.player.x, this.player.y, this.player.height + 28, '⚡ 觉醒满能!', '#ffd84c', true);
+  }
+
+  public trainingResetCooldowns(): void {
+    this.player.skillCooldowns = {};
+    this.player.dodgeCooldown = 0;
+    this.player.mp = this.player.maxMp;
+    this.audio?.playSfx('skill_ready');
+    this.emitText(this.player.x, this.player.y, this.player.height + 24, '✨ 冷却已重置', '#6ef7ff', false);
+  }
+
+  public trainingToggleMovingDummy(): boolean {
+    this.trainingDummyMoving = !this.trainingDummyMoving;
+    this.audio?.playSfx('ui_click');
+    this.emitText(
+      this.player.x,
+      this.player.y,
+      this.player.height + 24,
+      this.trainingDummyMoving ? '🎯 木桩移动：开启' : '🎯 木桩移动：静止',
+      '#e2e8f0',
+      false,
+    );
+    return this.trainingDummyMoving;
+  }
+
+  public trainingResetStats(): void {
+    this.trainingTracker.reset();
+    this.comboCount = 0;
+    this.maxCombo = 0;
+    this.stylePoints = 0;
+    this.comboRank = 'D';
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.enemyId === 'training_dummy') {
+        e.hp = e.maxHp;
+        if ((e.toughnessMax ?? 0) > 0) e.toughness = e.toughnessMax;
+        e.staggerBreakTimer = 0;
+      }
+    }
+    this.audio?.playSfx('ui_click');
   }
 
   // ==========================================================================
@@ -6169,6 +6354,7 @@ export class CombatWorld {
         this.contraBossArmorBroken = false;
       }
       this.audio?.playBgm('boss');
+      this.playSfxCue('boss_warning');
       this.shakeTimer = Math.max(this.shakeTimer, 0.32);
       this.announceWave(`🚨 WARNING · ${stage.boss.name} 出现!`, 2.6);
     }
@@ -6953,6 +7139,16 @@ export class CombatWorld {
           2.3,
         );
         this.shakeTimer = Math.max(this.shakeTimer, 0.34);
+        this.playSfxCue('boss_enrage');
+        this.emitVfx({
+          kind: 'boss_enrage',
+          x: enemy.x,
+          y: enemy.y,
+          z: 56,
+          radius: nextPhase >= 3 ? 255 : 195,
+          color: phaseColor,
+          duration: 0.62,
+        });
         this.emitVfx({
           kind: eid === 'boss_frost_archon' ? 'frost_shatter' : eid === 'boss_astral_phantom' ? 'void_rift' : 'missile_blast',
           x: enemy.x,

@@ -9,6 +9,7 @@ import type {
 } from '../types.ts';
 import { STAGE_H, STAGE_W } from '../data/constants.ts';
 import { assets } from './assets.ts';
+import { drawLinearRampStamp, drawRadialGlowStamp } from './glow-cache.ts';
 import { renderQuality } from './quality.ts';
 
 function clamp01(v: number): number {
@@ -136,14 +137,8 @@ export function renderFloorDecals(
     ctx.scale(1, 0.45);
 
     if (d.kind === 'blood') {
-      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, d.radius);
-      grad.addColorStop(0, d.color);
-      grad.addColorStop(0.7, 'rgba(110, 10, 24, 0.72)');
-      grad.addColorStop(1, 'rgba(80, 5, 16, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(0, 0, d.radius, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, 0, 0, d.radius, d.radius, d.color || '#8c1024', 0.85, 'soft');
+      drawRadialGlowStamp(ctx, 0, 0, d.radius * 0.55, d.radius * 0.55, '#580614', 0.65, 'soft');
     } else if (d.kind === 'frost') {
       ctx.fillStyle = 'rgba(140, 233, 255, 0.34)';
       ctx.strokeStyle = 'rgba(210, 248, 255, 0.65)';
@@ -172,14 +167,8 @@ export function renderFloorDecals(
         ctx.stroke();
       }
     } else {
-      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, d.radius);
-      grad.addColorStop(0, 'rgba(15, 12, 18, 0.8)');
-      grad.addColorStop(0.65, d.color || 'rgba(60, 42, 30, 0.45)');
-      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(0, 0, d.radius, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, 0, 0, d.radius, d.radius, d.color || '#3c2a1e', 0.78, 'soft');
+      drawRadialGlowStamp(ctx, 0, 0, d.radius * 0.45, d.radius * 0.45, '#0f0c12', 0.85, 'soft');
     }
 
     ctx.restore();
@@ -292,14 +281,10 @@ export function renderVoidRifts(
     ctx.globalAlpha = clamp01(fade);
 
     ctx.globalCompositeOperation = 'lighter';
-    const grad = ctx.createRadialGradient(0, 0, 6, 0, 0, r.radius);
-    grad.addColorStop(0, 'rgba(20, 4, 40, 0.95)');
-    grad.addColorStop(0.45, 'rgba(130, 52, 235, 0.65)');
-    grad.addColorStop(0.82, 'rgba(180, 107, 255, 0.32)');
-    grad.addColorStop(1, 'rgba(180, 107, 255, 0)');
-    ctx.fillStyle = grad;
+    drawRadialGlowStamp(ctx, 0, 0, r.radius, r.radius, '#9e47ff', 0.82, 'soft');
+    ctx.fillStyle = 'rgba(20, 4, 40, 0.78)';
     ctx.beginPath();
-    ctx.arc(0, 0, r.radius, 0, Math.PI * 2);
+    ctx.arc(0, 0, r.radius * 0.34, 0, Math.PI * 2);
     ctx.fill();
 
     // Orbiting void rings
@@ -392,20 +377,25 @@ export function renderVfxEvents(
     }
 
     if (ev.kind === 'jump_dust' || ev.kind === 'land_dust') {
-      const r = (ev.radius ?? 46) * (0.38 + p * 0.85);
-      ctx.globalAlpha = fade * 0.58;
-      ctx.strokeStyle = ev.color || 'rgba(220, 205, 180, 0.72)';
-      ctx.lineWidth = (ev.kind === 'land_dust' ? 4 : 2.8) * fade;
+      const isLand = ev.kind === 'land_dust';
+      const r = (ev.radius ?? 48) * (0.38 + p * 0.88);
+      ctx.globalAlpha = fade * 0.62;
+      ctx.strokeStyle = ev.color || 'rgba(224, 210, 186, 0.78)';
+      ctx.lineWidth = (isLand ? 4.2 : 2.8) * fade;
       ctx.beginPath();
       ctx.ellipse(sx, ev.y, r, r * 0.36, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      for (let k = -1; k <= 1; k++) {
-        const px = sx + k * r * (0.55 + p * 0.25);
-        const py = ev.y - p * (ev.kind === 'land_dust' ? 16 : 22) + Math.abs(k) * 4;
-        ctx.fillStyle = 'rgba(215, 200, 175, 0.45)';
+      // 5 velocity-spread arc puffs
+      for (let k = -2; k <= 2; k++) {
+        const spread = k * 0.48;
+        const px = sx + spread * r * (0.62 + p * 0.38);
+        const arcLift = (1 - Math.abs(k) * 0.24) * p * (isLand ? 20 : 28);
+        const py = ev.y - arcLift + Math.abs(k) * 2.5;
+        const pr = (8.2 - Math.abs(k) * 1.45) * (0.62 + fade * 0.55);
+        ctx.fillStyle = k % 2 === 0 ? 'rgba(232, 218, 194, 0.52)' : 'rgba(196, 182, 160, 0.42)';
         ctx.beginPath();
-        ctx.arc(px, py, (7 - Math.abs(k) * 1.5) * (0.7 + fade * 0.5), 0, Math.PI * 2);
+        ctx.ellipse(px, py, pr * 1.25, pr * 0.85, spread * 0.25, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -441,8 +431,9 @@ export function renderVfxEvents(
       }
 
       // Crisp anime slash cross flash + angled cleave streak for heavy/crit hits
-      const crossLen = r * (crit ? 1.32 : heavy ? 1.08 : 0.86);
+      const crossLen = r * (crit ? 1.34 : heavy ? 1.08 : 0.86);
       const rot = (ev.id % 5) * 0.28 + (f < 0 ? 0.4 : 0);
+      ctx.save();
       ctx.rotate(rot);
       for (let arm = 0; arm < (heavy ? 2 : 1); arm++) {
         const len = arm === 0 ? crossLen : crossLen * 0.74;
@@ -457,15 +448,34 @@ export function renderVfxEvents(
         ctx.fill();
         ctx.rotate(Math.PI * 0.48);
       }
+      ctx.restore();
 
-      // Directional ember needles flying along hit direction
+      // 8-ray golden crit starburst
+      if (crit) {
+        drawRadialGlowStamp(ctx, 0, 0, r * 0.55, r * 0.55, '#ffd84c', fade * 0.55, 'core');
+        for (let s = 0; s < 8; s++) {
+          const sa = (s / 8) * Math.PI * 2 + p * 0.22;
+          const inner = r * (s % 2 === 0 ? 0.18 : 0.28);
+          const outer = r * (s % 2 === 0 ? 1.28 : 0.88);
+          ctx.strokeStyle = s % 2 === 0 ? '#fff6cc' : '#ffd84c';
+          ctx.lineWidth = (s % 2 === 0 ? 3.2 : 2) * fade;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(sa) * inner, Math.sin(sa) * inner);
+          ctx.lineTo(Math.cos(sa) * outer, Math.sin(sa) * outer);
+          ctx.stroke();
+        }
+      }
+
+      // Directional ember needles flying cleanly along true strike vector (outside ctx.rotate!)
       const rays = crit ? 7 : heavy ? 6 : 4;
+      const baseDir = f < 0 ? Math.PI : 0;
       for (let k = 0; k < rays; k++) {
-        const ang = (k / rays - 0.5) * 1.65 + (f < 0 ? Math.PI : 0);
-        const r1 = r * (0.35 + p * 0.45);
-        const r2 = r * (0.85 + p * 0.65);
+        const spread = rays > 1 ? k / (rays - 1) - 0.5 : 0;
+        const ang = baseDir + spread * 1.38;
+        const r1 = r * (0.34 + p * 0.48);
+        const r2 = r * (0.88 + p * 0.72);
         ctx.strokeStyle = k % 2 === 0 ? '#ffffff' : col;
-        ctx.lineWidth = (crit ? 2.6 : 2.1) * fade;
+        ctx.lineWidth = (crit ? 2.8 : 2.1) * fade;
         ctx.beginPath();
         ctx.moveTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
         ctx.lineTo(Math.cos(ang) * r2, Math.sin(ang) * r2);
@@ -563,17 +573,15 @@ export function renderVfxEvents(
       ctx.scale(facing, 1);
       ctx.rotate(pitch);
 
-      const g = ctx.createLinearGradient(0, 0, reach, 0);
-      g.addColorStop(0, 'rgba(140, 233, 255, 0.08)');
-      g.addColorStop(0.55, ev.color || '#8ce9ff');
-      g.addColorStop(1, '#ffffff');
-      ctx.fillStyle = g;
+      ctx.fillStyle = ev.color || '#8ce9ff';
+      ctx.globalAlpha = fade * 0.78;
       ctx.beginPath();
       ctx.moveTo(0, -16 * fade);
       ctx.lineTo(reach, 0);
       ctx.lineTo(0, 16 * fade);
       ctx.closePath();
       ctx.fill();
+      ctx.globalAlpha = fade;
 
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
@@ -603,18 +611,8 @@ export function renderVfxEvents(
       ctx.stroke();
 
       const colH = 190 * (0.4 + p * 0.75);
-      const colGrad = ctx.createLinearGradient(0, ev.y, 0, ev.y - colH);
-      colGrad.addColorStop(0, col);
-      colGrad.addColorStop(0.6, 'rgba(255, 168, 92, 0.55)');
-      colGrad.addColorStop(1, 'rgba(255, 60, 86, 0)');
-      ctx.fillStyle = colGrad;
-      ctx.beginPath();
-      ctx.moveTo(sx - r * 0.48, ev.y);
-      ctx.lineTo(sx - r * 0.16, ev.y - colH);
-      ctx.lineTo(sx + r * 0.16, ev.y - colH);
-      ctx.lineTo(sx + r * 0.48, ev.y);
-      ctx.closePath();
-      ctx.fill();
+      drawLinearRampStamp(ctx, sx - r * 0.44, ev.y - colH, r * 0.88, colH, col, 0.82, 'vertical_up');
+      drawLinearRampStamp(ctx, sx - r * 0.18, ev.y - colH * 0.92, r * 0.36, colH * 0.92, '#ffa85c', 0.65, 'vertical_up');
 
       ctx.strokeStyle = '#ffe5b0';
       ctx.lineWidth = 3 * fade;
@@ -652,12 +650,8 @@ export function renderVfxEvents(
       for (let k = -2; k <= 2; k++) {
         const px = sx + k * (maxR * 0.34);
         const h = (150 - Math.abs(k) * 18) * (0.4 + p * 0.7);
-        const g = ctx.createLinearGradient(0, ev.y, 0, ev.y - h);
-        g.addColorStop(0, '#ff2d4c');
-        g.addColorStop(0.5, '#ff7d6b');
-        g.addColorStop(1, 'rgba(255, 45, 76, 0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(px - 10, ev.y - h, 20, h);
+        drawLinearRampStamp(ctx, px - 10, ev.y - h, 20, h, '#ff2d4c', 0.88, 'vertical_up');
+        drawLinearRampStamp(ctx, px - 4, ev.y - h * 0.85, 8, h * 0.85, '#ff9a85', 0.65, 'vertical_up');
       }
       ctx.strokeStyle = '#ff6b81';
       ctx.lineWidth = 4.5 * fade;
@@ -833,13 +827,10 @@ export function renderVfxEvents(
       ctx.stroke();
     } else if (ev.kind === 'void_singularity') {
       const r = (ev.radius ?? 150) * (1.08 - p * 0.38);
-      const grad = ctx.createRadialGradient(sx, sy - 38, 6, sx, sy - 38, r);
-      grad.addColorStop(0, 'rgba(18, 4, 36, 0.95)');
-      grad.addColorStop(0.42, 'rgba(148, 68, 255, 0.75)');
-      grad.addColorStop(1, 'rgba(180, 107, 255, 0)');
-      ctx.fillStyle = grad;
+      drawRadialGlowStamp(ctx, sx, sy - 38, r, r * 0.62, '#9444ff', 0.9, 'soft');
+      ctx.fillStyle = 'rgba(18, 4, 36, 0.88)';
       ctx.beginPath();
-      ctx.ellipse(sx, sy - 38, r, r * 0.62, 0, 0, Math.PI * 2);
+      ctx.ellipse(sx, sy - 38, r * 0.36, r * 0.22, 0, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.strokeStyle = '#e2b8ff';
@@ -857,12 +848,7 @@ export function renderVfxEvents(
       ctx.translate(sx - facing * 80, sy - 68);
       ctx.scale(facing, 1);
 
-      const g = ctx.createLinearGradient(0, 0, len, 0);
-      g.addColorStop(0, '#ffffff');
-      g.addColorStop(0.55, '#c97dff');
-      g.addColorStop(1, 'rgba(180, 107, 255, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, -beamH, len, beamH * 2);
+      drawLinearRampStamp(ctx, 0, -beamH, len, beamH * 2, '#c97dff', 0.9, 'horizontal_lr');
 
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, -beamH * 0.35, len * 0.92, beamH * 0.7);
@@ -909,14 +895,7 @@ export function renderVfxEvents(
     } else if (ev.kind === 'awakening_blood') {
       const r = (ev.radius ?? 260) * (0.4 + p * 0.8);
       // Giant Crimson Blood Moon + sweeping shock rings
-      const moonGrad = ctx.createRadialGradient(sx, 180, 12, sx, 180, 145);
-      moonGrad.addColorStop(0, '#ffe3e8');
-      moonGrad.addColorStop(0.4, 'rgba(255, 48, 76, 0.82)');
-      moonGrad.addColorStop(1, 'rgba(160, 0, 28, 0)');
-      ctx.fillStyle = moonGrad;
-      ctx.beginPath();
-      ctx.arc(sx, 180, 145, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, 180, 145, 145, '#ff304c', 0.92, 'core');
 
       ctx.strokeStyle = '#ff425e';
       ctx.lineWidth = 10 * fade;
@@ -998,16 +977,11 @@ export function renderVfxEvents(
     } else if (ev.kind === 'blood_nova') {
       const maxR = ev.radius ?? 140;
       const r = maxR * (0.25 + p * 0.85);
-      const grad = ctx.createRadialGradient(sx, sy - 40, r * 0.2, sx, sy - 40, r);
-      grad.addColorStop(0, 'rgba(255, 59, 86, 0.05)');
-      grad.addColorStop(0.75, 'rgba(255, 45, 76, 0.7)');
-      grad.addColorStop(1, 'rgba(255, 45, 76, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.ellipse(sx, sy - 20, r, r * 0.62, 0, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, sy - 20, r, r * 0.62, '#ff2d4c', 0.72, 'soft');
       ctx.strokeStyle = '#ff6b81';
       ctx.lineWidth = 4 * fade;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy - 20, r, r * 0.62, 0, 0, Math.PI * 2);
       ctx.stroke();
     } else if (ev.kind === 'chain_lightning') {
       let pts = ev.points;
@@ -1101,20 +1075,13 @@ export function renderVfxEvents(
       // Rising light column
       const colW = r * 0.58;
       const colH = 260 * (1 - p * 0.3);
-      const colGrad = ctx.createLinearGradient(sx - colW, 0, sx + colW, 0);
-      colGrad.addColorStop(0, 'rgba(180, 107, 255, 0)');
-      colGrad.addColorStop(0.5, ev.color || 'rgba(196, 125, 255, 0.78)');
-      colGrad.addColorStop(1, 'rgba(180, 107, 255, 0)');
-      ctx.fillStyle = colGrad;
-      ctx.fillRect(sx - colW, ev.y - colH, colW * 2, colH);
+      drawLinearRampStamp(ctx, sx - colW, ev.y - colH, colW * 2, colH, ev.color || '#c47dff', 0.62, 'vertical_up');
+      drawLinearRampStamp(ctx, sx - colW * 0.35, ev.y - colH * 0.9, colW * 0.7, colH * 0.9, '#ffffff', 0.45, 'vertical_up');
     } else if (ev.kind === 'level_beam') {
       const beamW = (ev.radius ?? 34) * (1 - p * 0.35);
-      const grad = ctx.createLinearGradient(sx - beamW, 0, sx + beamW, 0);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-      grad.addColorStop(0.5, ev.color || '#ffb038');
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(sx - beamW, sy - 460, beamW * 2, 460);
+      const beamCol = ev.color || '#ffb038';
+      drawLinearRampStamp(ctx, sx - beamW, sy - 460, beamW * 2, 460, beamCol, 0.68, 'vertical_up');
+      drawLinearRampStamp(ctx, sx - beamW * 0.35, sy - 440, beamW * 0.7, 440, '#ffffff', 0.52, 'vertical_up');
     } else if (ev.kind === 'cast_ring') {
       // Layered elemental magic sigil ring on the floor (zero shadowBlur, zero per-frame allocs)
       const baseR = ev.radius ?? 76;
@@ -1301,14 +1268,7 @@ export function renderVfxEvents(
     } else if (ev.kind === 'air_slam') {
       const r = (ev.radius ?? 130) * (0.35 + p * 0.82);
       // Ground dome flash
-      const dome = ctx.createRadialGradient(sx, ev.y - 8, 6, sx, ev.y - 8, r * 0.8);
-      dome.addColorStop(0, 'rgba(255, 255, 255, 0.9)');
-      dome.addColorStop(0.45, ev.color || '#ff9d3b');
-      dome.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = dome;
-      ctx.beginPath();
-      ctx.ellipse(sx, ev.y - 4, r * 0.85, r * 0.42, 0, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, ev.y - 4, r * 0.85, r * 0.42, ev.color || '#ff9d3b', 0.9, 'core');
 
       // Double expanding shockwave ellipses
       for (let ring = 0; ring < 2; ring++) {
@@ -1340,15 +1300,8 @@ export function renderVfxEvents(
       const flashScale = reduceFlash ? 0.32 : 1;
 
       // Subtle chrono-golden distortion dome
-      const dome = ctx.createRadialGradient(sx, cy, r * 0.12, sx, cy, r);
-      dome.addColorStop(0, `rgba(255, 246, 200, ${(0.45 * fade * flashScale).toFixed(3)})`);
-      dome.addColorStop(0.5, `rgba(92, 236, 255, ${(0.34 * fade * flashScale).toFixed(3)})`);
-      dome.addColorStop(0.85, `rgba(255, 208, 92, ${(0.22 * fade * flashScale).toFixed(3)})`);
-      dome.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = dome;
-      ctx.beginPath();
-      ctx.arc(sx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, cy, r, r, '#5cecff', 0.44 * flashScale, 'soft');
+      drawRadialGlowStamp(ctx, sx, cy, r * 0.55, r * 0.55, '#ffd86b', 0.4 * flashScale, 'core');
 
       // Outer golden wave ring + inner electric cyan ring
       ctx.strokeStyle = '#ffd86b';
@@ -1388,14 +1341,7 @@ export function renderVfxEvents(
       const flashScale = reduceFlash ? 0.35 : 1;
 
       // Golden core shatter flare
-      const flare = ctx.createRadialGradient(sx, cy, 4, sx, cy, r * 0.88);
-      flare.addColorStop(0, `rgba(255, 255, 255, ${(0.85 * fade * flashScale).toFixed(3)})`);
-      flare.addColorStop(0.45, `rgba(255, 210, 76, ${(0.58 * fade * flashScale).toFixed(3)})`);
-      flare.addColorStop(1, 'rgba(255, 145, 32, 0)');
-      ctx.fillStyle = flare;
-      ctx.beginPath();
-      ctx.arc(sx, cy, r * 0.88, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, cy, r * 0.88, r * 0.88, '#ffd24c', 0.84 * flashScale, 'core');
 
       // Double shock rings
       ctx.strokeStyle = '#ffd24c';
@@ -1439,15 +1385,8 @@ export function renderVfxEvents(
       const flashScale = reduceFlash ? 0.35 : 1;
 
       // Supernova crimson-gold core burst
-      const core = ctx.createRadialGradient(sx, cy, 4, sx, cy, r * 0.95);
-      core.addColorStop(0, `rgba(255, 255, 255, ${(0.95 * fade * flashScale).toFixed(3)})`);
-      core.addColorStop(0.35, `rgba(255, 214, 84, ${(0.76 * fade * flashScale).toFixed(3)})`);
-      core.addColorStop(0.7, `rgba(255, 54, 88, ${(0.45 * fade).toFixed(3)})`);
-      core.addColorStop(1, 'rgba(120, 10, 28, 0)');
-      ctx.fillStyle = core;
-      ctx.beginPath();
-      ctx.arc(sx, cy, r * 0.95, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, cy, r * 0.95, r * 0.95, '#ff3658', 0.72, 'soft');
+      drawRadialGlowStamp(ctx, sx, cy, r * 0.65, r * 0.65, '#ffd654', 0.9 * flashScale, 'core');
 
       // Dramatic anime X-execute cross blades slicing across target
       const bladeLen = r * (1.2 + p * 0.35);
@@ -1507,15 +1446,8 @@ export function renderVfxEvents(
       const flashScale = reduceFlash ? 0.35 : 1;
 
       // Fiery expanding blast dome
-      const blast = ctx.createRadialGradient(sx, cy, 8, sx, cy, r * 0.9);
-      blast.addColorStop(0, `rgba(255, 252, 224, ${(0.92 * fade * flashScale).toFixed(3)})`);
-      blast.addColorStop(0.32, `rgba(255, 178, 56, ${(0.78 * fade * flashScale).toFixed(3)})`);
-      blast.addColorStop(0.68, `rgba(255, 58, 42, ${(0.52 * fade).toFixed(3)})`);
-      blast.addColorStop(1, 'rgba(120, 12, 10, 0)');
-      ctx.fillStyle = blast;
-      ctx.beginPath();
-      ctx.arc(sx, cy, r * 0.9, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, cy, r * 0.92, r * 0.92, '#ff3a2a', 0.68, 'soft');
+      drawRadialGlowStamp(ctx, sx, cy, r * 0.62, r * 0.62, '#ffb238', 0.9 * flashScale, 'core');
 
       // Ground shockwave ellipse
       ctx.strokeStyle = '#ff6b3d';
@@ -1557,13 +1489,12 @@ export function renderVfxEvents(
       const col = ev.color || '#38e8ff';
       const by = sy - 42;
       const fxScale = reduceFlash ? 0.58 : 1;
-      ctx.globalAlpha = fade * 0.92 * fxScale;
-      const outerGrad = ctx.createLinearGradient(sx, by - beamH, sx, by + beamH);
-      outerGrad.addColorStop(0, 'rgba(0,0,0,0)');
-      outerGrad.addColorStop(0.5, col);
-      outerGrad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = outerGrad;
-      ctx.fillRect(f > 0 ? sx : sx - len, by - beamH, len, beamH * 2);
+      const bx = f > 0 ? sx : sx - len;
+      ctx.globalAlpha = fade * 0.34 * fxScale;
+      ctx.fillStyle = col;
+      ctx.fillRect(bx, by - beamH, len, beamH * 2);
+      ctx.globalAlpha = fade * 0.62 * fxScale;
+      ctx.fillRect(bx, by - beamH * 0.58, len, beamH * 1.16);
 
       // Razor-hot white plasma core
       ctx.globalAlpha = fade * fxScale;
@@ -1583,15 +1514,7 @@ export function renderVfxEvents(
       const col = ev.color || '#ff7a2e';
       const cy = sy - 28;
       ctx.globalAlpha = fade * 0.92 * (reduceFlash ? 0.58 : 1);
-      const fireGrad = ctx.createRadialGradient(sx, cy, 4, sx, cy, r);
-      fireGrad.addColorStop(0, '#fff7d6');
-      fireGrad.addColorStop(0.35, col);
-      fireGrad.addColorStop(0.75, 'rgba(220, 42, 32, 0.45)');
-      fireGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = fireGrad;
-      ctx.beginPath();
-      ctx.arc(sx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
+      drawRadialGlowStamp(ctx, sx, cy, r, r, col, 0.95, 'core');
 
       ctx.strokeStyle = '#ffe082';
       ctx.lineWidth = (4.2 - p * 2.5) * fade;
@@ -1617,14 +1540,9 @@ export function renderVfxEvents(
       const col = ev.color || '#ffd966';
       ctx.globalAlpha = fade * 0.9 * (reduceFlash ? 0.58 : 1);
       const colW = r * (0.55 + (1 - p) * 0.35);
-      const beamGrad = ctx.createLinearGradient(sx - colW, 0, sx + colW, 0);
-      beamGrad.addColorStop(0, 'rgba(255, 217, 102, 0)');
-      beamGrad.addColorStop(0.35, col);
-      beamGrad.addColorStop(0.5, '#ffffff');
-      beamGrad.addColorStop(0.65, col);
-      beamGrad.addColorStop(1, 'rgba(255, 217, 102, 0)');
-      ctx.fillStyle = beamGrad;
-      ctx.fillRect(sx - colW, Math.max(0, ev.y - 420), colW * 2, 420);
+      const colTop = Math.max(0, ev.y - 420);
+      drawLinearRampStamp(ctx, sx - colW, colTop, colW * 2, 420, col, 0.66, 'vertical_up');
+      drawLinearRampStamp(ctx, sx - colW * 0.32, colTop, colW * 0.64, 420, '#ffffff', 0.72, 'vertical_up');
 
       // Floor golden sanctuary halo
       ctx.strokeStyle = '#fff3b8';
@@ -1702,14 +1620,8 @@ export function renderVfxEvents(
         ctx.fillRect(0, 0, STAGE_W, STAGE_H);
       }
       ctx.globalAlpha = fade * (reduceFlash ? 0.55 : 0.96);
-      const coreGrad = ctx.createRadialGradient(sx, sy, r * 0.06, sx, sy, Math.max(24, r * 0.72));
-      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
-      coreGrad.addColorStop(0.4, col);
-      coreGrad.addColorStop(1, 'rgba(56, 232, 255, 0)');
-      ctx.fillStyle = coreGrad;
-      ctx.beginPath();
-      ctx.arc(sx, sy, Math.max(24, r * 0.72), 0, Math.PI * 2);
-      ctx.fill();
+      const coreR = Math.max(24, r * 0.72);
+      drawRadialGlowStamp(ctx, sx, sy, coreR, coreR, col, 0.95, 'core');
 
       for (let ring = 0; ring < 3; ring++) {
         const rr = r * (0.55 + ring * 0.24);
@@ -1738,12 +1650,8 @@ export function renderVfxEvents(
       ctx.globalAlpha = fade * (reduceFlash ? 0.55 : 0.92);
       const colW = r * 0.42 * (1 - p * 0.35);
       const colH = 190 * (0.45 + Math.sin(Math.min(1, p * 1.4) * Math.PI * 0.5) * 0.55);
-      const grad = ctx.createLinearGradient(sx, ev.y, sx, ev.y - colH);
-      grad.addColorStop(0, '#ffffff');
-      grad.addColorStop(0.35, col);
-      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(sx - colW, ev.y - colH, colW * 2, colH);
+      drawLinearRampStamp(ctx, sx - colW, ev.y - colH, colW * 2, colH, col, 0.88, 'vertical_up');
+      drawLinearRampStamp(ctx, sx - colW * 0.38, ev.y - colH * 0.72, colW * 0.76, colH * 0.72, '#ffffff', 0.75, 'vertical_up');
 
       ctx.strokeStyle = col;
       ctx.lineWidth = Math.max(1.5, 4.2 * fade);
@@ -1797,12 +1705,9 @@ export function renderVfxEvents(
       const col = ev.color || '#5ef2ff';
       ctx.globalAlpha = fade * (reduceFlash ? 0.55 : 0.92);
       const bw = 34 * (1 - p * 0.35);
-      const beam = ctx.createLinearGradient(sx - bw, 0, sx + bw, 0);
-      beam.addColorStop(0, 'rgba(94, 242, 255, 0)');
-      beam.addColorStop(0.5, '#ffffff');
-      beam.addColorStop(1, 'rgba(94, 242, 255, 0)');
-      ctx.fillStyle = beam;
-      ctx.fillRect(sx - bw, Math.max(0, ev.y - 360), bw * 2, 360);
+      const topY = Math.max(0, ev.y - 360);
+      drawLinearRampStamp(ctx, sx - bw, topY, bw * 2, 360, col, 0.65, 'vertical_up');
+      drawLinearRampStamp(ctx, sx - bw * 0.35, topY, bw * 0.7, 360, '#ffffff', 0.75, 'vertical_up');
 
       for (let k = 0; k < 2; k++) {
         const rr = r * (0.55 + k * 0.35);
@@ -1810,6 +1715,46 @@ export function renderVfxEvents(
         ctx.lineWidth = Math.max(1.2, (3.2 - k) * fade);
         ctx.beginPath();
         ctx.ellipse(sx, ev.y - p * 48 * (k + 1), rr, rr * 0.32, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (ev.kind === 'boss_enrage') {
+      // Universal Boss Phase 2/3 enrage eruption wave (zero per-frame gradient allocation)
+      const r = (ev.radius ?? 210) * (0.24 + p * 0.96);
+      const col = ev.color || '#ff3b56';
+      const cy = sy - 58;
+      const fxScale = reduceFlash ? 0.42 : 1;
+
+      drawRadialGlowStamp(ctx, sx, cy, r * 0.92, r * 0.92, col, fade * 0.85 * fxScale, 'core');
+      drawRadialGlowStamp(ctx, sx, ev.y - 4, r * 1.05, r * 0.42, '#ffd24c', fade * 0.45 * fxScale, 'soft');
+
+      ctx.strokeStyle = col;
+      ctx.lineWidth = (9 - p * 5) * fade + 1;
+      ctx.beginPath();
+      ctx.arc(sx, cy, r * 0.92, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffe596';
+      ctx.lineWidth = (4.5 - p * 2) * fade + 0.8;
+      ctx.beginPath();
+      ctx.arc(sx, cy, r * 0.64, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 5.5 * fade + 1;
+      ctx.beginPath();
+      ctx.ellipse(sx, ev.y - 4, r * 1.15, r * 0.44, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const rays = renderQuality.low ? 8 : 12;
+      for (let k = 0; k < rays; k++) {
+        const a = (k / rays) * Math.PI * 2 + p * 0.35;
+        const r1 = r * (0.25 + p * 0.25);
+        const r2 = r * (0.95 + p * 0.42);
+        ctx.strokeStyle = k % 2 === 0 ? '#ffffff' : col;
+        ctx.lineWidth = (k % 2 === 0 ? 3.4 : 2.2) * fade;
+        ctx.beginPath();
+        ctx.moveTo(sx + Math.cos(a) * r1, cy + Math.sin(a) * r1 * 0.82);
+        ctx.lineTo(sx + Math.cos(a) * r2, cy + Math.sin(a) * r2 * 0.82);
         ctx.stroke();
       }
     }

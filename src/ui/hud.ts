@@ -59,6 +59,8 @@ function getRankColor(rank: ComboRank): string {
   return COMBO_RANK_THRESHOLDS.find((r) => r.rank === rank)?.color ?? '#9eb0c7';
 }
 
+export type TrainingHudAction = 'fill_ult' | 'reset_cd' | 'toggle_move' | 'reset_stats' | 'exit';
+
 export interface CombatHudHandlers {
   onSkillClick: (slotKey: '1' | '2' | '3' | '4' | '5') => void;
   onUsePotion: (kind: 'hp' | 'mp') => void;
@@ -71,6 +73,8 @@ export interface CombatHudHandlers {
   onSwapWeapon?: () => void;
   /** Fires Iron Assault Nova Screen Bomb (key B / HUD click). */
   onNovaBomb?: () => void;
+  /** Training Arena quick actions (fill ult, reset CDs, moving dummy toggle, reset stats, exit). */
+  onTrainingAction?: (action: TrainingHudAction) => void;
 }
 
 interface CachedSkillSlot {
@@ -105,6 +109,9 @@ interface CachedBossDom {
   hpText: HTMLElement;
   hpUnder: HTMLElement;
   hpTop: HTMLElement;
+  totalHpFill: HTMLElement | null;
+  tick50: HTMLElement | null;
+  tick25: HTMLElement | null;
   toughTrack: HTMLElement | null;
   toughFill: HTMLElement | null;
   toughLabel: HTMLElement | null;
@@ -116,6 +123,7 @@ interface CachedBossDom {
   lastTopColor: string;
   lastUnderColor: string;
   lastTopPct: string;
+  lastTotalPctInt: number;
   lastToughPct: string;
   lastToughLabel: string;
   lastToughBroken: boolean;
@@ -186,14 +194,27 @@ export class CombatHudView {
   private elKbHint: HTMLElement | null = null;
   private elMultBadge: HTMLElement | null = null;
   private elAudioBtn: HTMLButtonElement | null = null;
+  private elAudioIco: HTMLElement | null = null;
+  private elAudioLbl: HTMLElement | null = null;
   private elPauseBtn: HTMLButtonElement | null = null;
+  private elPauseLbl: HTMLElement | null = null;
   private elFsBtn: HTMLButtonElement | null = null;
+  private elFsLbl: HTMLElement | null = null;
   private elComboBox: HTMLElement | null = null;
   private elRankLetter: HTMLElement | null = null;
   private elComboCount: HTMLElement | null = null;
   private elFeverPill: HTMLElement | null = null;
   private elMkPill: HTMLElement | null = null;
   private elBossWrap: HTMLElement | null = null;
+  private elBossIntro: HTMLElement | null = null;
+  private elBossIntroName: HTMLElement | null = null;
+  private elBossIntroSub: HTMLElement | null = null;
+  private elTrainingBar: HTMLElement | null = null;
+  private elTrDps: HTMLElement | null = null;
+  private elTrLast: HTMLElement | null = null;
+  private elTrPeak: HTMLElement | null = null;
+  private elTrCombo: HTMLElement | null = null;
+  private elTrMoveBtn: HTMLButtonElement | null = null;
   private elBondWrap: HTMLElement | null = null;
   private elMobileBondWrap: HTMLElement | null = null;
   private elCutin: HTMLElement | null = null;
@@ -266,7 +287,17 @@ export class CombatHudView {
   private lastCutinVisible = false;
   private lastCutinTitle = '';
   private lastChallengeVisible = false;
+  private lastChallengeAllowed = true;
   private lastChallengeText = '';
+  private lastBossIntroVisible = false;
+  private lastBossIntroName = '';
+  private lastBossIntroSub = '';
+  private lastTrainingVisible = false;
+  private lastTrDps = -1;
+  private lastTrLast = -1;
+  private lastTrPeak = -1;
+  private lastTrCombo = -1;
+  private lastTrMoving: boolean | null = null;
   private lastPerfVisible = false;
   private lastPerfText = '';
   private lastInComboChain = false;
@@ -371,7 +402,7 @@ export class CombatHudView {
     this.lastTutorialCollapsed = collapsed;
     this.elTutorialBox?.classList.toggle('is-collapsed', collapsed);
     if (this.elTutorialToggle) {
-      this.elTutorialToggle.textContent = collapsed ? '🧭 引导' : '−';
+      this.elTutorialToggle.textContent = collapsed ? t('hud.tutorialToggle') : '−';
       this.elTutorialToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     }
   }
@@ -539,7 +570,17 @@ export class CombatHudView {
     this.lastCutinVisible = false;
     this.lastCutinTitle = '';
     this.lastChallengeVisible = false;
+    this.lastChallengeAllowed = true;
     this.lastChallengeText = '';
+    this.lastBossIntroVisible = false;
+    this.lastBossIntroName = '';
+    this.lastBossIntroSub = '';
+    this.lastTrainingVisible = false;
+    this.lastTrDps = -1;
+    this.lastTrLast = -1;
+    this.lastTrPeak = -1;
+    this.lastTrCombo = -1;
+    this.lastTrMoving = null;
     this.lastPerfVisible = false;
     this.lastPerfText = '';
     this.lastInComboChain = false;
@@ -635,8 +676,8 @@ export class CombatHudView {
                     <div id="hud-awakening-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#ff9d3b,#ff3658);transition:width 0.1s linear"></div>
                   </div>
                   <div class="hud-dodge-row">
-                    <span class="hud-dodge-chip is-ready" id="hud-dodge-chip">⚡ 闪避就绪</span>
-                    <span class="hud-pdodge-chip ui-hidden" id="hud-pdodge-chip">✦ 极限反击 +45%</span>
+                    <span class="hud-dodge-chip is-ready" id="hud-dodge-chip">${esc(t('hud.dodgeReady'))}</span>
+                    <span class="hud-pdodge-chip ui-hidden" id="hud-pdodge-chip">${esc(t('hud.pdodge'))}</span>
                   </div>
                 </div>
               </div>
@@ -670,9 +711,9 @@ export class CombatHudView {
                 <span id="hud-wave-badge" style="color:#c9a6ff;font-weight:800">${esc(t('hud.wave', { current: 1, total: 1 }))}</span>
                 <span id="hud-enemy-badge" style="color:#ff8699;font-weight:800">${esc(t('hud.enemiesLeft', { count: 0 }))}</span>
                 <span id="hud-mult-badge" style="color:#ff9d3b;font-weight:700">×1.0</span>
-                <button class="audio-toggle-btn" id="hud-audio-btn" type="button" aria-label="${esc(t('title.audioFlow'))}">${esc(t('title.audioFlow'))}</button>
-                <button class="iron-btn mobile-only-btn hud-top-btn" id="hud-fullscreen-btn" type="button" aria-label="${esc(t('hud.fullscreen'))}">⛶ ${esc(t('hud.fullscreen'))}</button>
-                <button class="iron-btn hud-top-btn" id="hud-pause-btn" type="button" aria-label="${esc(t('hud.pause'))}">⏸ ${esc(t('hud.pause'))}</button>
+                <button class="audio-toggle-btn" id="hud-audio-btn" type="button" aria-label="${esc(t('title.audioFlow'))}"><span class="hud-btn-ico" id="hud-audio-ico" aria-hidden="true">🎵</span><span class="hud-btn-label" id="hud-audio-lbl">${esc(t('title.audioFlow').replace(/^[^\s]+\s*/, ''))}</span></button>
+                <button class="iron-btn mobile-only-btn hud-top-btn" id="hud-fullscreen-btn" type="button" aria-label="${esc(t('hud.fullscreen'))}"><span class="hud-btn-ico" aria-hidden="true">⛶</span><span class="hud-btn-label" id="hud-fs-lbl">${esc(t('hud.fullscreen'))}</span></button>
+                <button class="iron-btn hud-top-btn" id="hud-pause-btn" type="button" aria-label="${esc(t('hud.pause'))}"><span class="hud-btn-ico" aria-hidden="true">⏸</span><span class="hud-btn-label" id="hud-pause-lbl">${esc(t('hud.pause'))}</span></button>
               </div>
               <div class="combo-badge-box" id="hud-combo-box" data-fever-tier="0">
                 <div class="combo-rank-letter" id="hud-rank-letter" style="color:#6b7280">F</div>
@@ -700,12 +741,28 @@ export class CombatHudView {
           <div class="hud-go-sub" id="hud-go-sub">向右推进</div>
         </div>
         <div class="hud-tutorial ui-hidden ${minimalInit ? 'is-collapsed' : ''}" id="hud-tutorial" data-hud-slot="dock-bottom" role="status" aria-live="polite">
-          <button class="iron-btn hud-tutorial-toggle" id="hud-tutorial-toggle" type="button" aria-label="收起或展开引导" aria-expanded="${minimalInit ? 'false' : 'true'}">${minimalInit ? '🧭 引导' : '−'}</button>
+          <button class="iron-btn hud-tutorial-toggle" id="hud-tutorial-toggle" type="button" aria-label="${esc(t('hud.tutorialToggle'))}" aria-expanded="${minimalInit ? 'false' : 'true'}">${minimalInit ? esc(t('hud.tutorialToggle')) : '−'}</button>
           <div class="hud-tutorial-body">
             <div class="hud-tutorial-step" id="hud-tutorial-step"></div>
             <div class="hud-tutorial-text" id="hud-tutorial-text"></div>
           </div>
-          <button class="iron-btn hud-tutorial-skip" id="hud-tutorial-skip" type="button" aria-label="跳过引导">跳过</button>
+          <button class="iron-btn hud-tutorial-skip" id="hud-tutorial-skip" type="button" aria-label="${esc(t('hud.tutorialSkip'))}">${esc(t('hud.tutorialSkip'))}</button>
+        </div>
+
+        <div class="hud-training-bar ui-hidden" id="hud-training-bar" data-hud-slot="dock-bottom">
+          <div class="hud-training-stats">
+            <span class="hud-training-dps" id="hud-tr-dps">${esc(t('training.dps'))} 0</span>
+            <span class="hud-training-desktop-only" id="hud-tr-last">${esc(t('training.lastHit'))} 0</span>
+            <span id="hud-tr-peak">${esc(t('training.peakHit'))} 0</span>
+            <span class="hud-training-desktop-only" id="hud-tr-combo">${esc(t('training.maxCombo'))} 0</span>
+          </div>
+          <div class="hud-training-actions">
+            <button class="hud-training-btn" type="button" data-training-action="fill_ult">${esc(t('training.fillUlt'))}</button>
+            <button class="hud-training-btn" type="button" data-training-action="reset_cd">${esc(t('training.resetCd'))}</button>
+            <button class="hud-training-btn" id="hud-tr-move-btn" type="button" data-training-action="toggle_move">${esc(t('training.moveDummyOff'))}</button>
+            <button class="hud-training-btn hud-training-desktop-only" type="button" data-training-action="reset_stats">${esc(t('training.resetStats'))}</button>
+            <button class="hud-training-btn is-exit" type="button" data-training-action="exit">${esc(t('training.exit'))}</button>
+          </div>
         </div>
 
         <div class="combat-hud-bottom">
@@ -714,31 +771,37 @@ export class CombatHudView {
           <div class="skill-dock" id="hud-skill-dock">
             ${skillBtns}
             <div class="skill-dock-divider"></div>
-            <button class="skill-slot-btn pot-slot" id="hud-pot-hp" type="button" aria-label="使用生命药水 [Q]">
+            <button class="skill-slot-btn pot-slot" id="hud-pot-hp" type="button" aria-label="HP [Q]">
               <span class="skill-key-tag" id="hud-pot-hp-key">Q</span>
               <span class="skill-medallion-core pot-core hp">${ICON_HP_POT}</span>
               <span id="hud-pot-hp-cnt" class="skill-slot-cost" style="color:#ff8699">×3</span>
             </button>
-            <button class="skill-slot-btn pot-slot" id="hud-pot-mp" type="button" aria-label="使用魔力药水 [E]">
+            <button class="skill-slot-btn pot-slot" id="hud-pot-mp" type="button" aria-label="MP [E]">
               <span class="skill-key-tag" id="hud-pot-mp-key">E</span>
               <span class="skill-medallion-core pot-core mp">${ICON_MP_POT}</span>
               <span id="hud-pot-mp-cnt" class="skill-slot-cost" style="color:#7ec8ff">×3</span>
             </button>
           </div>
 
-          <div class="badge-pill hud-kb-hint" id="hud-kb-hint" style="font-size:11px;color:#c9c1d9;pointer-events:auto;">
-            WASD移动 · J/左键普攻 · Space/K跳 · Shift/右键闪避 · 1-5技能
+          <div class="badge-pill hud-kb-hint" id="hud-kb-hint" style="color:#c9c1d9;pointer-events:auto;">
+            ${esc(t('hud.kbHint'))}
           </div>
+        </div>
+
+        <div class="hud-boss-intro ui-hidden" id="hud-boss-intro" data-hud-slot="ribbon-top" aria-live="polite">
+          <span class="hud-boss-intro-ico" aria-hidden="true">👑</span>
+          <span class="hud-boss-intro-name" id="hud-boss-intro-name"></span>
+          <span class="hud-boss-intro-sub" id="hud-boss-intro-sub"></span>
         </div>
 
         <div class="awakening-cutin ui-hidden" id="hud-cutin" data-hud-slot="ribbon-top" aria-hidden="true">
           <div class="awakening-cutin-strip">
             <img class="awakening-cutin-portrait" src="${esc(portraitUrl)}" alt=""${this.classDef.portraitFilter ? ` style="filter:${esc(this.classDef.portraitFilter)}"` : ''} />
             <div class="awakening-cutin-copy">
-              <div class="awakening-cutin-eyebrow">深渊觉醒奥义</div>
-              <div id="hud-cutin-title" class="awakening-cutin-title">${esc(this.classDef.skills[4]?.name ?? '觉醒奥义')}</div>
+              <div class="awakening-cutin-eyebrow">${esc(t('hud.cutinEyebrow'))}</div>
+              <div id="hud-cutin-title" class="awakening-cutin-title">${esc(this.classDef.skills[4]?.name ?? t('hud.cutinFallback'))}</div>
             </div>
-            <button class="awakening-cutin-dismiss" id="hud-cutin-dismiss" type="button" aria-label="收起奥义播报">✕</button>
+            <button class="awakening-cutin-dismiss" id="hud-cutin-dismiss" type="button" aria-label="${esc(t('hud.cutinDismiss'))}">✕</button>
           </div>
         </div>
       </div>
@@ -786,14 +849,27 @@ export class CombatHudView {
     this.elKbHint = q('#hud-kb-hint');
     this.elMultBadge = q('#hud-mult-badge');
     this.elAudioBtn = q<HTMLButtonElement>('#hud-audio-btn');
+    this.elAudioIco = q('#hud-audio-ico');
+    this.elAudioLbl = q('#hud-audio-lbl');
     this.elPauseBtn = q<HTMLButtonElement>('#hud-pause-btn');
+    this.elPauseLbl = q('#hud-pause-lbl');
     this.elFsBtn = q<HTMLButtonElement>('#hud-fullscreen-btn');
+    this.elFsLbl = q('#hud-fs-lbl');
     this.elComboBox = q('#hud-combo-box');
     this.elRankLetter = q('#hud-rank-letter');
     this.elComboCount = q('#hud-combo-count');
     this.elFeverPill = q('#hud-fever-pill');
     this.elMkPill = q('#hud-multikill-pill');
     this.elBossWrap = q('#hud-boss-wrap');
+    this.elBossIntro = q('#hud-boss-intro');
+    this.elBossIntroName = q('#hud-boss-intro-name');
+    this.elBossIntroSub = q('#hud-boss-intro-sub');
+    this.elTrainingBar = q('#hud-training-bar');
+    this.elTrDps = q('#hud-tr-dps');
+    this.elTrLast = q('#hud-tr-last');
+    this.elTrPeak = q('#hud-tr-peak');
+    this.elTrCombo = q('#hud-tr-combo');
+    this.elTrMoveBtn = q<HTMLButtonElement>('#hud-tr-move-btn');
     this.elBondWrap = q('#hud-bond-wrap');
     this.elMobileBondWrap = q('#hud-bond-mobile');
     this.elCutin = q('#hud-cutin');
@@ -890,14 +966,24 @@ export class CombatHudView {
     this.elContraBombBtn?.addEventListener('click', () => {
       this.handlers.onNovaBomb?.();
     });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-training-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const action = btn.dataset.trainingAction as TrainingHudAction | undefined;
+        if (action) this.handlers.onTrainingAction?.(action);
+      });
+    });
   }
 
-  /** Challenge-mode stopwatch / stage label; null hides it. */
+  /** Challenge-mode stopwatch / stage label; null hides it (respects HudOverlayManager single-slot gate). */
   setChallengeText(text: string | null): void {
     this.challengeTextRaw = text;
     const el = this.elChallenge;
     if (!el) return;
     if (!text) {
+      if (this.lastChallengeText !== '') {
+        this.lastChallengeText = '';
+        el.textContent = '';
+      }
       if (this.lastChallengeVisible) {
         this.lastChallengeVisible = false;
         el.classList.add('ui-hidden');
@@ -908,9 +994,10 @@ export class CombatHudView {
       this.lastChallengeText = text;
       el.textContent = text;
     }
-    if (!this.lastChallengeVisible) {
-      this.lastChallengeVisible = true;
-      el.classList.remove('ui-hidden');
+    const wantShow = this.lastChallengeAllowed;
+    if (wantShow !== this.lastChallengeVisible) {
+      this.lastChallengeVisible = wantShow;
+      el.classList.toggle('ui-hidden', !wantShow);
     }
   }
 
@@ -928,7 +1015,7 @@ export class CombatHudView {
       typeof document !== 'undefined' && document.documentElement.dataset.minimalPrompts === '1';
     this.overlays.syncMinimalPrompts(minimalPrompts);
     this.applyTutorialCollapse();
-    const label = `引导 ${effective.index + 1}/${effective.total}`;
+    const label = t('hud.tutorialStep', { step: effective.index + 1, total: effective.total });
     if (this.elTutorialStep && this.elTutorialStep.textContent !== label) {
       this.elTutorialStep.textContent = label;
     }
@@ -947,22 +1034,27 @@ export class CombatHudView {
     bossWrap.innerHTML = `
       <div class="boss-bar-card">
         <img class="boss-portrait-mini" src="${esc(portraitUrl)}" alt="" />
-        <div style="flex:1;min-width:0">
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;gap:8px;">
-            <span style="font-weight:900;color:#ffe6b3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span data-boss-name>${esc(name)}</span> <span class="badge-pill ui-hidden" data-boss-phase style="font-size:10px;padding:1px 6px;border-color:#ff425e;color:#ff9dad"></span></span>
-            <span data-boss-hp-text style="font-weight:800;flex-shrink:0"></span>
+        <div class="boss-bar-body">
+          <div class="boss-bar-head">
+            <span class="boss-name-wrap"><span data-boss-name>${esc(name)}</span><span class="badge-pill boss-phase-badge ui-hidden" data-boss-phase></span></span>
+            <span class="boss-hp-text" data-boss-hp-text></span>
           </div>
           <div class="boss-hp-track">
-            <div class="boss-hp-under" style="width:100%;opacity:0.65"></div>
-            <div class="boss-hp-top" style="width:100%"></div>
+            <div class="boss-hp-under" style="opacity:0.65"></div>
+            <div class="boss-hp-top"></div>
           </div>
-          <div class="hud-boss-armor is-hidden" id="hud-boss-armor" aria-label="装甲护盾">
-            <div class="hud-boss-armor-fill" data-boss-armor-fill style="width:0%"></div>
+          <div class="boss-total-hp-track" aria-hidden="true">
+            <div class="boss-total-hp-fill" data-boss-total-fill></div>
+            <span class="boss-phase-tick t50" data-boss-tick-50></span>
+            <span class="boss-phase-tick t25" data-boss-tick-25></span>
+          </div>
+          <div class="hud-boss-armor is-hidden" id="hud-boss-armor" aria-label="${esc(t('assault.hud.armorCore'))}">
+            <div class="hud-boss-armor-fill" data-boss-armor-fill></div>
           </div>
           ${
             hasToughness
               ? `<div class="boss-toughness-track" data-boss-tough-track>
-                  <div class="boss-toughness-fill" data-boss-tough-fill style="width:100%"></div>
+                  <div class="boss-toughness-fill" data-boss-tough-fill></div>
                   <span class="boss-toughness-label" data-boss-tough-label></span>
                 </div>`
               : ''
@@ -977,6 +1069,9 @@ export class CombatHudView {
       hpText: bossWrap.querySelector<HTMLElement>('[data-boss-hp-text]')!,
       hpUnder: bossWrap.querySelector<HTMLElement>('.boss-hp-under')!,
       hpTop: bossWrap.querySelector<HTMLElement>('.boss-hp-top')!,
+      totalHpFill: bossWrap.querySelector<HTMLElement>('[data-boss-total-fill]'),
+      tick50: bossWrap.querySelector<HTMLElement>('[data-boss-tick-50]'),
+      tick25: bossWrap.querySelector<HTMLElement>('[data-boss-tick-25]'),
       toughTrack: bossWrap.querySelector<HTMLElement>('[data-boss-tough-track]'),
       toughFill: bossWrap.querySelector<HTMLElement>('[data-boss-tough-fill]'),
       toughLabel: bossWrap.querySelector<HTMLElement>('[data-boss-tough-label]'),
@@ -988,6 +1083,7 @@ export class CombatHudView {
       lastTopColor: '',
       lastUnderColor: '',
       lastTopPct: '',
+      lastTotalPctInt: -1,
       lastToughPct: '',
       lastToughLabel: '',
       lastToughBroken: false,
@@ -1083,7 +1179,7 @@ export class CombatHudView {
         this.elDodgeChip.classList.toggle('on-cd', onCd);
         this.elDodgeChip.classList.toggle('is-ready', !onCd);
       }
-      const want = onCd ? `闪避 ${dodgeCd.toFixed(1)}s` : '⚡ 闪避就绪';
+      const want = onCd ? t('hud.dodgeCd', { sec: dodgeCd.toFixed(1) }) : t('hud.dodgeReady');
       if (want !== this.lastDodgeText) {
         this.lastDodgeText = want;
         this.elDodgeChip.textContent = want;
@@ -1098,7 +1194,7 @@ export class CombatHudView {
         this.elPdodgeChip.classList.toggle('ui-hidden', !visible);
       }
       if (visible) {
-        const want = `✦ 极限反击 +45% (${pdTimer.toFixed(1)}s)`;
+        const want = `${t('hud.pdodge')} (${pdTimer.toFixed(1)}s)`;
         if (want !== this.lastPdText) {
           this.lastPdText = want;
           this.elPdodgeChip.textContent = want;
@@ -1109,23 +1205,32 @@ export class CombatHudView {
     // Room, wave, enemies & audio toggle
     const loc = getLocale();
     const isEn = loc === 'en-US';
+    const isTraining = Boolean(snap.training) || snap.roomMode === 'training';
     if (this.elRoomBadge) {
-      const base = snap.contra
-        ? isEn
-          ? `Iron Assault S${snap.contra.stageIndex}`
-          : `铁壁突袭 第 ${snap.contra.stageIndex} 关`
-        : snap.roomMode === 'hero_trial'
+      const chal = this.challengeTextRaw ?? '';
+      const isBossRush = chal.includes('👑') || chal.includes('Boss Rush') || chal.includes('首领连战');
+      const isTimeTrial = !isBossRush && (Boolean(chal) || snap.layer >= LAYERS_PER_ACT);
+      const base = isTraining
+        ? t('hud.roomTraining')
+        : snap.contra
           ? isEn
-            ? `Hero Trial`
-            : `英雄试炼塔`
-          : snap.endlessDepth > 0
-            ? isEn
-              ? t('hud.endlessDepth', { depth: snap.endlessDepth })
-              : `无尽深潜 第${snap.endlessDepth}层`
-            : isEn
-              ? t('hud.actRoom', { act: snap.act, layer: snap.layer + 1 })
-              : `第 ${snap.act} 幕 · ${snap.layer + 1}/${LAYERS_PER_ACT}`;
-      const themeSuffix = !snap.contra && snap.roomMode !== 'hero_trial' && snap.roomTheme ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}` : '';
+            ? `Iron Assault S${snap.contra.stageIndex}`
+            : `铁壁突袭 第 ${snap.contra.stageIndex} 关`
+          : snap.roomMode === 'hero_trial'
+            ? t('hud.roomTrialTower', { floor: Math.max(1, snap.layer + 1) })
+            : isBossRush
+              ? t('hud.roomBossRush')
+              : isTimeTrial && Boolean(chal)
+                ? t('hud.roomTimeTrial')
+                : snap.endlessDepth > 0
+                  ? t('hud.endlessDepth', { depth: snap.endlessDepth })
+                  : isEn
+                    ? t('hud.actRoom', { act: snap.act, layer: Math.min(snap.layer + 1, LAYERS_PER_ACT) })
+                    : `第 ${snap.act} 幕 · ${Math.min(snap.layer + 1, LAYERS_PER_ACT)}/${LAYERS_PER_ACT}`;
+      const themeSuffix =
+        !isTraining && !snap.contra && snap.roomMode !== 'hero_trial' && !chal && snap.roomTheme
+          ? ` · ${ROOM_THEME_TAG[snap.roomTheme]}`
+          : '';
       const want = `${base}${themeSuffix}`;
       if (want !== this.lastRoomBadge) {
         this.lastRoomBadge = want;
@@ -1323,11 +1428,13 @@ export class CombatHudView {
       this.applyTutorialCollapse();
     }
     const showCutin = cutinTimerActive && !this.overlays.isCutInDismissed();
+    const bossKey = snap.boss ? `${snap.boss.id}:${snap.boss.name}` : null;
+    const showBossIntro = this.overlays.syncBossIntro(bossKey, showCutin);
 
     const nav = snap.navigation;
     const trial = snap.roomTrial ?? null;
     const objText = nav?.objectiveText ?? '';
-    const waveWant = snap.waveBannerTimer > 0 && Boolean(snap.waveBannerText);
+    const waveWant = snap.waveBannerTimer > 0 && Boolean(snap.waveBannerText) && !(isMobileViewport && showBossIntro);
     const mkWant = Boolean(snap.multiKill && snap.multiKill.timer > 0);
     const rawCoachHint = snap.coachHint ?? null;
     if (rawCoachHint) {
@@ -1344,10 +1451,12 @@ export class CombatHudView {
     const slots = this.overlays.resolveCenterStack({
       isMobile: isMobileViewport,
       cutinVisible: showCutin,
+      bossIntroVisible: showBossIntro,
       tutorialVisible: this.tutorialActive,
       tutorialCollapsed: this.overlays.isTutorialCollapsed(),
       minimalPrompts,
-      suppressObjective: isContra || Boolean(snap.boss),
+      suppressObjective: isContra || Boolean(snap.boss) || isTraining,
+      trainingActive: isTraining,
       want: {
         multikill: mkWant,
         'wave-banner': waveWant,
@@ -1409,9 +1518,70 @@ export class CombatHudView {
 
     if (this.elChallenge) {
       const showChal = slots.challenge;
+      this.lastChallengeAllowed = showChal;
       if (showChal !== this.lastChallengeVisible) {
         this.lastChallengeVisible = showChal;
         this.elChallenge.classList.toggle('ui-hidden', !showChal);
+      }
+    }
+
+    // Non-occluding Boss Intro Top Nameplate (<=40px, ribbon-top slot, yields to Ult cut-in)
+    if (this.elBossIntro) {
+      const showIntro = showBossIntro;
+      if (showIntro !== this.lastBossIntroVisible) {
+        this.lastBossIntroVisible = showIntro;
+        this.elBossIntro.classList.toggle('ui-hidden', !showIntro);
+      }
+      if (showIntro && snap.boss) {
+        const bName = snap.boss.name;
+        const bSub = snap.boss.subtitle || t('hud.bossIntro');
+        if (this.elBossIntroName && bName !== this.lastBossIntroName) {
+          this.lastBossIntroName = bName;
+          this.elBossIntroName.textContent = bName;
+        }
+        if (this.elBossIntroSub && bSub !== this.lastBossIntroSub) {
+          this.lastBossIntroSub = bSub;
+          this.elBossIntroSub.textContent = bSub;
+        }
+      }
+    }
+
+    // Training Arena live DPS & dummy control dock (0% playfield overlap)
+    if (this.elTrainingBar) {
+      const tr = snap.training ?? null;
+      const showTr = Boolean(tr);
+      if (showTr !== this.lastTrainingVisible) {
+        this.lastTrainingVisible = showTr;
+        this.elTrainingBar.classList.toggle('ui-hidden', !showTr);
+      }
+      if (tr) {
+        const dpsInt = Math.round(tr.rollingDps);
+        const lastInt = Math.round(tr.lastHit);
+        const peakInt = Math.round(tr.peakHit);
+        const comboInt = Math.round(tr.maxCombo);
+        if (this.elTrDps && dpsInt !== this.lastTrDps) {
+          this.lastTrDps = dpsInt;
+          this.elTrDps.textContent = `${t('training.dps')} ${dpsInt}`;
+        }
+        if (this.elTrLast && lastInt !== this.lastTrLast) {
+          this.lastTrLast = lastInt;
+          this.elTrLast.textContent = `${t('training.lastHit')} ${lastInt}`;
+        }
+        if (this.elTrPeak && peakInt !== this.lastTrPeak) {
+          this.lastTrPeak = peakInt;
+          this.elTrPeak.textContent = `${t('training.peakHit')} ${peakInt}`;
+        }
+        if (this.elTrCombo && comboInt !== this.lastTrCombo) {
+          this.lastTrCombo = comboInt;
+          this.elTrCombo.textContent = `${t('training.maxCombo')} ${comboInt}`;
+        }
+        if (this.elTrMoveBtn && tr.dummyMoving !== this.lastTrMoving) {
+          this.lastTrMoving = tr.dummyMoving;
+          this.elTrMoveBtn.classList.toggle('is-active', tr.dummyMoving);
+          this.elTrMoveBtn.textContent = tr.dummyMoving
+            ? t('training.moveDummyOn')
+            : t('training.moveDummyOff');
+        }
       }
     }
 
@@ -1473,7 +1643,9 @@ export class CombatHudView {
       const wantAudioText = snap.audioMode === 'flow' ? t('title.audioFlow') : t('title.audioSynth');
       if (wantAudioText !== this.lastAudioText) {
         this.lastAudioText = wantAudioText;
-        this.elAudioBtn.textContent = wantAudioText;
+        this.elAudioBtn.setAttribute('aria-label', wantAudioText);
+        if (this.elAudioIco) this.elAudioIco.textContent = snap.audioMode === 'flow' ? '🎵' : '🎹';
+        if (this.elAudioLbl) this.elAudioLbl.textContent = wantAudioText.replace(/^[^\s]+\s*/, '');
       }
       if (snap.audioMode !== this.lastAudioMode) {
         this.lastAudioMode = snap.audioMode;
@@ -1481,17 +1653,19 @@ export class CombatHudView {
       }
     }
     if (this.elPauseBtn) {
-      const wantPause = `⏸ ${t('hud.pause')}`;
+      const wantPause = t('hud.pause');
       if (wantPause !== this.lastPauseText) {
         this.lastPauseText = wantPause;
-        this.elPauseBtn.textContent = wantPause;
+        this.elPauseBtn.setAttribute('aria-label', wantPause);
+        if (this.elPauseLbl) this.elPauseLbl.textContent = wantPause;
       }
     }
     if (this.elFsBtn) {
-      const wantFs = `⛶ ${t('hud.fullscreen')}`;
+      const wantFs = t('hud.fullscreen');
       if (wantFs !== this.lastFsText) {
         this.lastFsText = wantFs;
-        this.elFsBtn.textContent = wantFs;
+        this.elFsBtn.setAttribute('aria-label', wantFs);
+        if (this.elFsLbl) this.elFsLbl.textContent = wantFs;
       }
     }
 
@@ -1579,14 +1753,19 @@ export class CombatHudView {
         }
         if (b.phase !== dom.lastPhase) {
           dom.lastPhase = b.phase;
+          dom.card.classList.toggle('is-enraged', b.phase > 1);
           if (b.phase > 1) {
-            dom.phaseBadge.textContent = `P${b.phase} 狂暴`;
+            dom.phaseBadge.textContent = t('hud.bossPhase', { phase: b.phase });
             dom.phaseBadge.classList.remove('ui-hidden');
           } else {
             dom.phaseBadge.classList.add('ui-hidden');
           }
         }
-        const hpStr = `×${barsLeft} 条 (${Math.ceil(b.hp)}/${Math.ceil(b.maxHp)})`;
+        const hpStr = t('hud.bossBars', {
+          bars: barsLeft,
+          hp: Math.ceil(b.hp),
+          maxHp: Math.ceil(b.maxHp),
+        });
         if (hpStr !== dom.lastHpText) {
           dom.lastHpText = hpStr;
           dom.hpText.textContent = hpStr;
@@ -1604,6 +1783,13 @@ export class CombatHudView {
           dom.lastTopPct = topPct;
           dom.hpTop.style.width = topPct;
         }
+        const totalPctInt = Math.max(0, Math.min(100, Math.round((b.hp / Math.max(1, b.maxHp)) * 100)));
+        if (totalPctInt !== dom.lastTotalPctInt) {
+          dom.lastTotalPctInt = totalPctInt;
+          if (dom.totalHpFill) dom.totalHpFill.style.width = `${totalPctInt}%`;
+          if (dom.tick50) dom.tick50.classList.toggle('is-crossed', totalPctInt <= 50);
+          if (dom.tick25) dom.tick25.classList.toggle('is-crossed', totalPctInt <= 25);
+        }
         if (tMax > 0 && dom.toughTrack && dom.toughFill && dom.toughLabel) {
           if (isBroken !== dom.lastToughBroken) {
             dom.lastToughBroken = isBroken;
@@ -1620,8 +1806,8 @@ export class CombatHudView {
             dom.toughFill.style.width = tPct;
           }
           const tLabel = isBroken
-            ? `⚡ 破防虚弱 伤害+50%! (${breakTimer.toFixed(1)}s)`
-            : `韧性 ${Math.ceil(tCur)}/${Math.ceil(tMax)}`;
+            ? t('hud.bossBroken', { sec: breakTimer.toFixed(1) })
+            : t('hud.bossToughness', { cur: Math.ceil(tCur), max: Math.ceil(tMax) });
           if (tLabel !== dom.lastToughLabel) {
             dom.lastToughLabel = tLabel;
             dom.toughLabel.textContent = tLabel;
@@ -1670,7 +1856,7 @@ export class CombatHudView {
         this.bossMountKey = '';
         this.bossDom = null;
         this.pillarDom = null;
-        this.elBossWrap.innerHTML = '';
+        this.elBossWrap.textContent = '';
       }
     }
 

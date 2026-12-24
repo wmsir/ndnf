@@ -38,10 +38,10 @@ import {
   STAGE_W,
 } from './data/constants.ts';
 import { CLASSES, getClassDef } from './data/classes.ts';
-import { BOON_MAP } from './data/boons.ts';
+import { BOON_MAP, DUO_MAP } from './data/boons.ts';
 import { CLASS_ASPECTS, getAspectDef } from './data/aspects.ts';
-import { rollRelicDraft } from './data/relics.ts';
-import { computeEquipmentBonuses, generateEquipmentDrop } from './data/equipment.ts';
+import { RELIC_MAP, rollRelicDraft } from './data/relics.ts';
+import { SET_BONUSES, computeEquipmentBonuses, generateEquipmentDrop } from './data/equipment.ts';
 import { computeTalentBonuses } from './data/talents.ts';
 import {
   aggregateBoonMods,
@@ -192,6 +192,7 @@ import {
   type HeroTrialFloorSpec,
 } from './systems/hero-trials.ts';
 import {
+  ENDLESS_MUTATORS,
   getEndlessMilestoneRewards,
   isEndlessMilestoneDepth,
   recordEndlessMutatorDepth,
@@ -242,7 +243,7 @@ import {
   inputBindings,
   type ActionId,
 } from './platform/input-bindings.ts';
-import { accessibilityConfig } from './platform/accessibility.ts';
+import { accessibilityConfig, type AccessibilityConfig } from './platform/accessibility.ts';
 import {
   SlotAwareStorage,
   deleteSaveSlot,
@@ -1047,16 +1048,84 @@ class AbyssApp {
     this.paused = true;
     this.clearCutInOverlay();
     this.resetAllInputs();
-    const retained = this.retainedOnFailure();
+    const isTraining = this.world.roomMode === 'training';
+    const retained = isTraining ? { gold: 0, crystals: 0 } : this.retainedOnFailure();
     const node = this.run.map.currentNodeId ? this.run.map.nodes[this.run.map.currentNodeId] : undefined;
-    const roomLabel =
-      this.run.endlessDepth > 0
-        ? `无尽深渊第 ${this.run.endlessDepth} 层`
-        : node
-          ? `第 ${node.act} 幕 · 第 ${node.layer + 1} 层`
-          : '深渊探索中';
+    const ch = this.run.challenge;
+    const roomLabel = isTraining
+      ? t('training.title')
+      : ch?.kind === 'boss_rush'
+        ? t('hud.roomBossRushProgress', { cur: ch.stage + 1, total: ch.stages })
+        : ch?.kind === 'time_trial'
+          ? t('hud.roomTimeTrial')
+          : this.run.endlessDepth > 0
+            ? t('hud.endlessDepth', { depth: this.run.endlessDepth })
+            : node
+              ? t('hud.actRoom', { act: node.act, layer: node.layer + 1 })
+              : t('app.logo');
     const aspectName = this.run.aspectId ? (getAspectDef(this.run.aspectId)?.name ?? null) : null;
     const boonNames = this.run.boonIds.map((id) => BOON_MAP[id]?.name ?? id);
+    const duoNames = this.run.duoIds.map((id) => DUO_MAP[id]?.name ?? id);
+    const relics = (this.run.relicIds ?? [])
+      .map((id) => RELIC_MAP[id])
+      .filter((r): r is RelicDef => Boolean(r))
+      .map((r) => ({
+        name: r.name,
+        icon: r.icon,
+        desc: r.desc,
+        curseDesc: r.curseDesc,
+        rarity: r.rarity,
+      }));
+    const equipped = this.activeEquipped();
+    const eqBonuses = computeEquipmentBonuses(equipped);
+    const equippedItems = equipped.map((it) => ({
+      name: it.name,
+      slot: it.slot,
+      rarity: it.rarity,
+      enhanceLevel: it.enhanceLevel,
+      setName: it.setId ? SET_META[it.setId]?.name : undefined,
+    }));
+    const activeSets = (Object.entries(eqBonuses.activeSets) as Array<[SetId, number]>)
+      .filter(([, count]) => count >= 2)
+      .map(([sid, count]) => {
+        const def = SET_BONUSES[sid];
+        return {
+          name: def?.name ?? SET_META[sid]?.name ?? sid,
+          count,
+          desc: def
+            ? count >= 3
+              ? `${def.twoPieceDesc} ${def.threePieceDesc}`
+              : def.twoPieceDesc
+            : '',
+        };
+      });
+    const covIds = this.run.covenants ?? [];
+    const covenantHeat = covIds.length > 0 ? this.runCovenantEffect().heat : 0;
+    const covenantNames = covIds.map((id) =>
+      COVENANTS[id] ? `${COVENANTS[id].icon} ${COVENANTS[id].name}` : id,
+    );
+    const mutators = (this.run.endlessMutatorIds ?? [])
+      .map((id) => ENDLESS_MUTATORS.find((m) => m.id === id))
+      .filter((m): m is EndlessMutatorDef => Boolean(m))
+      .map((m) => ({
+        icon: m.icon,
+        name: m.name,
+        desc: m.desc,
+        color: m.color,
+      }));
+    const p = this.world.player;
+    const mods = this.world.mods;
+    const cls = getClassDef(this.run.classId);
+    const heroStats = {
+      hp: Math.max(0, Math.ceil(p.hp)),
+      maxHp: Math.max(1, Math.ceil(p.maxHp)),
+      atk: Math.round(p.atk * (1 + mods.atkPct)),
+      critPct: Math.round(Math.min(1, p.critRate + mods.critRateBonus) * 100),
+      spdPct: Math.round((1 + mods.moveSpeedPct) * 100),
+      drPct: Math.round(Math.min(0.75, Math.max(0, mods.dmgReductionPct)) * 100),
+      className: getLocale() === 'en-US' ? t(`class.${cls.id}`) : cls.name,
+    };
+    const isTouchMode = this.touchLayoutActive();
     const controlsHint = inputBindings.buildCombatHintLine(
       this.gamepad.getActiveDevice(),
       this.gamepad.getGlyphStyle(),
@@ -1067,15 +1136,35 @@ class AbyssApp {
         roomLabel,
         goldRetained: retained.gold,
         crystalsRetained: retained.crystals,
-        itemsCount: this.run.itemsLooted.length,
+        itemsCount: isTraining ? 0 : this.run.itemsLooted.length,
         aspectName,
         boonNames,
         controlsHint,
+        isTouchMode,
+        isTraining,
+        heroStats,
+        duoNames,
+        relics,
+        equippedItems,
+        activeSets,
+        covenantHeat,
+        covenantNames,
+        mutators,
       },
       {
-        onResume: () => this.resumeFromPause(),
-        onSettings: () => this.openSettings(() => this.openPauseMenu()),
-        onAbandon: () => this.abandonRun(),
+        onResume: () => {
+          this.audio.playSfx('ui_click');
+          this.resumeFromPause();
+        },
+        onSettings: () => {
+          this.audio.playSfx('ui_click');
+          this.openSettings(() => this.openPauseMenu());
+        },
+        onAbandon: () => {
+          this.audio.playSfx('ui_click');
+          if (isTraining) this.exitTrainingArena();
+          else this.abandonRun();
+        },
       },
     );
   }
@@ -1098,6 +1187,10 @@ class AbyssApp {
 
   /** Ends the run as a failure (same payout as dying and not reviving). */
   private abandonRun(): void {
+    if (this.world?.roomMode === 'training') {
+      this.exitTrainingArena();
+      return;
+    }
     if (!this.run) {
       this.enterHub();
       return;
@@ -1876,6 +1969,8 @@ class AbyssApp {
       },
       {
         onSelectTab: (tab) => {
+          this.audio.unlock();
+          this.audio.playSfx('ui_tab');
           this.hubTab = tab;
           this.lastForgeOutcome = null;
           if (tab === 'covenant') this.refreshWeeklyBoard();
@@ -1889,7 +1984,9 @@ class AbyssApp {
           this.renderHub();
         },
         onSelectClass: (classId) => {
+          this.audio.unlock();
           if (!isClassAllowedInChannel(this.channel, classId)) {
+            this.audio.playSfx('ui_upgrade_fail');
             this.showToast(
               getLocale() === 'en-US'
                 ? '🔒 Free Demo includes Crimson Blade & Gale Blademaster. Unlock all 10 classes in the Full Version (100% save carry-over)!'
@@ -1898,6 +1995,7 @@ class AbyssApp {
             );
             return;
           }
+          this.audio.playSfx('ui_click');
           this.save = autoEquipUsableWeapon({ ...this.save, selectedClass: classId }, classId);
           this.wardrobeClass = classId;
           const nextDef = getClassDef(classId);
@@ -1906,43 +2004,58 @@ class AbyssApp {
           this.renderHub();
         },
         onSelectDifficulty: (diffId) => {
+          this.audio.unlock();
+          this.audio.playSfx('ui_click');
           this.save = { ...this.save, selectedDifficulty: diffId };
           this.persist();
           this.renderHub();
         },
         onToggleDaily: () => {
+          this.audio.unlock();
+          this.audio.playSfx('ui_click');
           this.isDailySelected = !this.isDailySelected;
           if (this.isDailySelected) this.isWeeklySelected = false;
           this.renderHub();
         },
         onStartRun: () => {
           this.audio.unlock();
+          this.audio.playSfx('ui_click');
           this.confirmDiscardPendingRun(() => this.startNewRun());
+        },
+        onStartTraining: (classId) => {
+          this.audio.unlock();
+          this.audio.playSfx('ui_click');
+          this.startTrainingArena(classId);
         },
         onStartChallenge: (kind, difficulty = 'standard') => {
           this.audio.unlock();
+          this.audio.playSfx('ui_click');
           this.startChallenge(kind, difficulty);
         },
         onStartContraStage: (stageIndex, subMode = 'standard') => {
           this.audio.unlock();
+          this.audio.playSfx('ui_click');
           this.startContraStage(stageIndex, subMode);
         },
         onStartHeroTrial: (classId, floor) => {
           this.audio.unlock();
+          this.audio.playSfx('ui_click');
           this.startHeroTrial(classId, floor);
         },
         onReforgeItem: (uid) => {
+          this.audio.unlock();
           const item = this.save.inventory.find((it) => it.uid === uid);
           if (!item) return;
           const res = reforgeEquipmentAffixes(item, this.save);
           if (!res.ok) {
+            this.audio.playSfx('ui_upgrade_fail');
             this.showToast(res.error ?? res.message, 'warn');
             return;
           }
           this.save = this.evaluateAndSyncAchievements(res.save);
           this.selectedForgeUid = res.item.uid;
           this.persist();
-          this.audio.playSfx('forge_hammer');
+          this.audio.playSfx('ui_upgrade_ok');
           telemetry.track('affix_reforge', {
             classId: this.save.selectedClass,
           });
@@ -1980,11 +2093,14 @@ class AbyssApp {
           this.renderHub();
         },
         onSelectForgeItem: (uid) => {
+          this.audio.unlock();
+          this.audio.playSfx('ui_click');
           this.selectedForgeUid = uid;
           this.lastForgeOutcome = null;
           this.renderHub();
         },
         onAttemptForge: (uid) => {
+          this.audio.unlock();
           const talentBonuses = computeTalentBonuses(this.save.talents);
           const res = attemptForge({
             itemUid: uid,
@@ -1992,6 +2108,7 @@ class AbyssApp {
             talentDiscountPct: talentBonuses.forgeDiscountPct,
           });
           if (!res.ok) {
+            this.audio.playSfx('ui_upgrade_fail');
             this.showToast(res.error ?? '无法强化', 'warn');
             return;
           }
@@ -1999,45 +2116,55 @@ class AbyssApp {
           this.lastForgeOutcome = res.outcome;
           this.selectedForgeUid = res.outcome.item.uid;
           this.persist();
-          this.audio.playSfx(res.outcome.success ? 'epic_fanfare' : 'forge_hammer');
+          this.audio.playSfx(res.outcome.success ? 'ui_upgrade_ok' : 'ui_upgrade_fail');
           this.renderHub();
         },
         onEquipItem: (uid) => {
+          this.audio.unlock();
           const item = this.save.inventory.find((it) => it.uid === uid);
           if (item && !isItemUsableByClass(item, this.save.selectedClass)) {
+            this.audio.playSfx('ui_upgrade_fail');
             this.showToast('这件装备是其他职业专用的', 'warn');
             return;
           }
           this.save = equipItem(this.save, uid);
           this.persist();
+          this.audio.playSfx('ui_equip');
           this.showToast('装备已穿戴', 'info');
           this.renderHub();
         },
         onSalvageItem: (uid) => {
+          this.audio.unlock();
           const res = salvageItem(this.save, uid);
           if (!res.ok) {
+            this.audio.playSfx('ui_upgrade_fail');
             this.showToast(res.error ?? '无法分解', 'warn');
             return;
           }
           this.save = res.save;
           if (this.selectedForgeUid === uid) this.selectedForgeUid = null;
           this.persist();
+          this.audio.playSfx('ui_click');
           this.showToast(`已分解，获得 +${res.soulsGained} 深渊之魂`, 'boon');
           this.renderHub();
         },
         onSelectTalent: (nodeId) => {
+          this.audio.unlock();
+          this.audio.playSfx('ui_click');
           this.selectedTalentId = nodeId;
           this.renderHub();
         },
         onUpgradeTalent: (nodeId) => {
+          this.audio.unlock();
           const res = upgradeTalent(this.save, nodeId);
           if (!res.ok) {
+            this.audio.playSfx('ui_upgrade_fail');
             this.showToast(res.error ?? '升级失败', 'warn');
             return;
           }
           this.save = res.save;
           this.persist();
-          this.audio.playSfx('boon_pick');
+          this.audio.playSfx('ui_upgrade_ok');
           this.showToast('深渊星盘节点已点亮！', 'epic');
           this.renderHub();
         },
@@ -2084,18 +2211,26 @@ class AbyssApp {
           this.renderHub();
         },
         onToggleAudio: this.toggleAudioMode,
-        onBackToTitle: () => this.enterTitle(),
-        onOpenSettings: () => this.openSettings(() => {
-          this.modalLayer.innerHTML = '';
-          this.renderHub();
-        }),
+        onBackToTitle: () => {
+          this.audio.playSfx('ui_click');
+          this.enterTitle();
+        },
+        onOpenSettings: () => {
+          this.audio.playSfx('ui_click');
+          this.openSettings(() => {
+            this.modalLayer.innerHTML = '';
+            this.renderHub();
+          });
+        },
         store: {
           onRedeem: (code) => void this.handleRedeem(code),
           onBuyOnline: (pid, ch) => void this.handleBuyOnline(pid, ch),
           onEquipCosmetic: (kind, id) => {
+            this.audio.unlock();
             this.save = equipCosmetic(this.save, kind, id, this.wardrobeClass);
             this.syncPlayerLook(this.wardrobeClass);
             this.persist();
+            this.audio.playSfx('ui_equip');
             telemetry.track('cosmetic_equip', {
               cosmeticKind: kind,
               cosmeticId: id ?? 'default',
@@ -2104,6 +2239,8 @@ class AbyssApp {
             this.renderHub();
           },
           onWardrobeClass: (cid) => {
+            this.audio.unlock();
+            this.audio.playSfx('ui_click');
             this.wardrobeClass = cid;
             this.renderHub();
           },
@@ -2112,6 +2249,8 @@ class AbyssApp {
           onUnlockCosmeticStarlight: (ent, cost, label) => this.unlockCosmeticWithStarlight(ent, cost, label),
           onRestorePurchases: () => void this.handleRestorePurchases(),
           onOpenBattlePass: () => {
+            this.audio.unlock();
+            this.audio.playSfx('ui_tab');
             this.hubTab = 'battlepass';
             telemetry.track('store_view', {
               tab: 'battlepass',
@@ -2126,6 +2265,8 @@ class AbyssApp {
           onClaimAll: () => this.handleClaimAllBattlePass(),
           onUpgradePremium: () => this.handleUpgradeBattlePassPremium(),
           onOpenWardrobe: () => {
+            this.audio.unlock();
+            this.audio.playSfx('ui_tab');
             this.hubTab = 'store';
             telemetry.track('store_view', {
               tab: 'store',
@@ -2137,6 +2278,8 @@ class AbyssApp {
         },
         abyss: {
           onToggleCovenant: (id) => {
+            this.audio.unlock();
+            this.audio.playSfx('ui_click');
             const sel = this.save.covenant.selected;
             const next = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id];
             this.save = { ...this.save, covenant: { ...this.save.covenant, selected: next } };
@@ -2144,28 +2287,36 @@ class AbyssApp {
             this.renderHub();
           },
           onClearCovenants: () => {
+            this.audio.unlock();
+            this.audio.playSfx('ui_click');
             this.save = { ...this.save, covenant: { ...this.save.covenant, selected: [] } };
             this.persist();
             this.renderHub();
           },
           onToggleWeekly: () => {
+            this.audio.unlock();
+            this.audio.playSfx('ui_click');
             this.isWeeklySelected = !this.isWeeklySelected;
             if (this.isWeeklySelected) this.isDailySelected = false;
             this.renderHub();
           },
           onUpgradeCamp: (id) => {
+            this.audio.unlock();
             const res = upgradeCampFacility(this.save, id);
             if (!res.ok) {
+              this.audio.playSfx('ui_upgrade_fail');
               this.showToast(res.error ?? '无法升级', 'warn');
               return;
             }
             this.save = res.save;
             this.persist();
-            this.audio.playSfx('forge_hammer');
+            this.audio.playSfx('ui_upgrade_ok');
             this.showToast('营地设施升级完成', 'epic');
             this.renderHub();
           },
           onSelectCodexCategory: (cat) => {
+            this.audio.unlock();
+            this.audio.playSfx('ui_tab');
             this.codexCategory = cat;
             this.renderHub();
           },
@@ -2919,7 +3070,8 @@ class AbyssApp {
     const bonuses = this.computeBuildBonuses();
     const elementCounts = countElementTags(this.run.boonIds);
     const activeCosmetics = resolveActiveCosmetics(this.save, this.run.classId);
-    const coopConfig = this.save.coopConfig?.enabled ? this.save.coopConfig : undefined;
+    const isTraining = opts.roomMode === 'training';
+    const coopConfig = !isTraining && this.save.coopConfig?.enabled ? this.save.coopConfig : undefined;
     if (coopConfig?.enabled) {
       telemetry.track('coop_run_start', {
         classId: this.run.classId,
@@ -2957,7 +3109,7 @@ class AbyssApp {
       heroTrialSpec: opts.heroTrialSpec,
       coopConfig,
       cosmeticTrail: activeCosmetics.trail,
-      modifier: this.run.challenge ? undefined : this.currentRoomModifier(),
+      modifier: this.run.challenge || isTraining ? undefined : this.currentRoomModifier(),
       mods,
       playerBonuses: bonuses,
       initialHpRatio: this.run.hpRatio,
@@ -3023,6 +3175,26 @@ class AbyssApp {
         },
         onNovaBomb: () => {
           this.world?.triggerNovaBomb();
+        },
+        onTrainingAction: (action) => {
+          this.audio.unlock();
+          if (!this.world || this.world.roomMode !== 'training') return;
+          if (action === 'fill_ult') {
+            this.world.trainingFillUlt();
+            this.audio.playSfx('awakening_ready');
+          } else if (action === 'reset_cd') {
+            this.world.trainingResetCooldowns();
+            this.audio.playSfx('skill_ready');
+          } else if (action === 'toggle_move') {
+            this.world.trainingToggleMovingDummy();
+            this.audio.playSfx('ui_click');
+          } else if (action === 'reset_stats') {
+            this.world.trainingResetStats();
+            this.audio.playSfx('ui_click');
+          } else if (action === 'exit') {
+            this.audio.playSfx('ui_click');
+            this.exitTrainingArena();
+          }
         },
       },
       { isDemo: this.channel === 'demo' },
@@ -3127,6 +3299,7 @@ class AbyssApp {
 
   private handleRoomCleared(payload: CombatRoomClearPayload, isBoss: boolean): void {
     if (!this.run) return;
+    if (payload.roomMode === 'training') return;
     this.clearCutInOverlay();
     this.syncRunFromWorld(payload);
     if (isBoss) {
@@ -3534,6 +3707,70 @@ class AbyssApp {
       onDone: () => this.enterHub(),
       onRetry: () => this.startChallenge(kind, diff),
     });
+  }
+
+  private startTrainingArena(classId?: ClassId): void {
+    const targetClass = classId ?? this.save.selectedClass;
+    const chosenClass = isClassAllowedInChannel(this.channel, targetClass)
+      ? targetClass
+      : (getChannelPolicy(this.channel).demoAllowedClasses?.[0] ?? 'berserker');
+    if (chosenClass !== this.save.selectedClass) {
+      this.save = autoEquipUsableWeapon({ ...this.save, selectedClass: chosenClass }, chosenClass);
+      this.wardrobeClass = chosenClass;
+      this.persist();
+    }
+    const talents = computeTalentBonuses(this.save.talents);
+    const potionMax = 3 + talents.potionMaxBonus;
+    this.runEquippedOverrides = {};
+    this.pendingAspectOffer = false;
+    this.aspectDraftOptions = [];
+    // Ephemeral practice session: never clears/writes run snapshots or mutates career run stats.
+    this.run = {
+      map: generateRunMap({ seed: 2026 }),
+      classId: chosenClass,
+      difficultyId: 'normal',
+      isDaily: false,
+      hpRatio: 1,
+      mpRatio: 1,
+      awakeningCharge: 100,
+      potions: { hp: potionMax, mp: potionMax },
+      potionMax,
+      rerollsLeft: 0,
+      reviveCoins: 0,
+      adReviveUsed: true,
+      gold: 0,
+      crystalsEarned: 0,
+      soulsEarned: 0,
+      itemsLooted: [],
+      boonIds: [],
+      duoIds: [],
+      campBonusAtkPct: 0,
+      endlessDepth: 0,
+      extractionMult: 1,
+      kills: 0,
+      elitesKilled: 0,
+      bossesKilled: 0,
+      pillarsCleared: 0,
+      treasureGoblinsKilled: 0,
+      maxCombo: 0,
+      duosTriggered: 0,
+      challenge: null,
+    };
+    this.startCombatRoom({
+      roomMode: 'training',
+      act: 1,
+      layer: 0,
+      bgKey: 'forest_1',
+      seed: 2026,
+    });
+    this.showToast(`🥋 ${t('training.title')}`, 'info');
+  }
+
+  private exitTrainingArena(): void {
+    this.paused = false;
+    this.clearCutInOverlay();
+    this.resetAllInputs();
+    this.enterHub();
   }
 
   private startHeroTrial(classId: ClassId, floor: number): void {
@@ -4161,6 +4398,10 @@ class AbyssApp {
 
   private handleGameOver(reason: string): void {
     if (!this.run) return;
+    if (this.world?.roomMode === 'training') {
+      this.world.revivePlayer();
+      return;
+    }
     this.clearCutInOverlay();
     this.scene = 'gameover';
     this.resetAllInputs();
@@ -4720,6 +4961,60 @@ class AbyssApp {
             const awkMove = getClassDef(w.classId).skills[4]?.moveId;
             if (awkMove) delete w.player.skillCooldowns[awkMove];
             return w.triggerSkill(4);
+          },
+          /** Enters Training Arena directly without mutating saved run state. */
+          startTraining(classId?: ClassId): boolean {
+            self.startTrainingArena(classId);
+            return self.scene === 'combat' && self.world?.roomMode === 'training';
+          },
+          /** Enters Boss Rush Stage 1 directly in combat (skips modal drafts for live QA). */
+          startBossRush(difficulty: ChallengeDifficulty = 'standard'): boolean {
+            self.activeChallengeDifficulty = difficulty;
+            self.runEquippedOverrides = {};
+            self.pendingAspectOffer = false;
+            self.aspectDraftOptions = [];
+            const talents = computeTalentBonuses(self.save.talents);
+            const potionMax = 3 + talents.potionMaxBonus;
+            self.run = {
+              map: generateRunMap({ seed: 1 }),
+              classId: self.save.selectedClass,
+              difficultyId: 'normal',
+              isDaily: false,
+              hpRatio: 1,
+              mpRatio: 1,
+              awakeningCharge: 100,
+              potions: { hp: potionMax, mp: potionMax },
+              potionMax,
+              rerollsLeft: 0,
+              reviveCoins: 0,
+              adReviveUsed: true,
+              gold: 0,
+              crystalsEarned: 0,
+              soulsEarned: 0,
+              itemsLooted: [],
+              boonIds: [],
+              duoIds: [],
+              campBonusAtkPct: 0,
+              endlessDepth: 0,
+              extractionMult: 1,
+              kills: 0,
+              elitesKilled: 0,
+              bossesKilled: 0,
+              pillarsCleared: 0,
+              treasureGoblinsKilled: 0,
+              maxCombo: 0,
+              duosTriggered: 0,
+              challenge: createChallengeRun('boss_rush'),
+            };
+            self.startChallengeStage();
+            return self.scene === 'combat' && Boolean(self.world);
+          },
+          /** Updates AccessibilityConfig (incl. touch customizer) live for deterministic QA. */
+          setAccessibility(patch: Partial<AccessibilityConfig>): AccessibilityConfig {
+            const next = accessibilityConfig.update(patch);
+            if (self.world) accessibilityConfig.applyToWorld(self.world);
+            self.syncHudControlHints();
+            return next;
           },
         }),
         }),

@@ -65,6 +65,7 @@ export interface CombatContext {
   addShake: (duration: number) => void;
   addCombo: (hits: number, styleGain: number) => void;
   onActorKilled: (victim: Actor, killer: Actor) => void;
+  onDamageDealt?: (dmg: number, defender: Actor, isCrit: boolean) => void;
   onStaggerBreak?: (victim: Actor) => void;
   onStaggerExecute?: (victim: Actor) => void;
   onChannelInterrupt?: (victim: Actor) => void;
@@ -301,6 +302,7 @@ export function applyToughnessDamage(
       color: '#ffd84c',
       duration: 0.52,
     });
+    ctx.emitDecal('void_crack', target.x, target.y, target.isBoss ? 118 : 86, '#ffd84c');
     ctx.emitParticles(
       target.x,
       target.y,
@@ -736,6 +738,9 @@ export function resolveAttackHit(
   const hpDmg = absorbWithManaBarrier(defender, absorbWithShield(defender, finalDmg));
   defender.hp = Math.max(0, defender.hp - hpDmg);
   defender.flashTimer = 0.11;
+  if (isPlayerAttack && !defender.isPlayer) {
+    ctx.onDamageDealt?.(finalDmg, defender, isCrit);
+  }
 
   // Stagger Execute (破防处决): hitting a low-HP stagger-broken elite/boss finishes them dramatically!
   let executed = false;
@@ -1272,7 +1277,12 @@ export function resolveAttackHit(
   }
 
   let killed = false;
-  if (defender.hp <= 0 && defender.state !== 'dead') {
+  if (defender.hp <= 0 && defender.enemyId === 'training_dummy') {
+    // Training dummy is unkillable: rebound cleanly after Execute/lethal bursts
+    defender.hp = defender.maxHp;
+    defender.state = 'hitstun';
+    defender.hitstunTimer = Math.max(defender.hitstunTimer, 0.22);
+  } else if (defender.hp <= 0 && defender.state !== 'dead') {
     killed = true;
     defender.state = 'dead';
     defender.hp = 0;
@@ -1743,6 +1753,9 @@ export function applyRawElementDamage(
   const safeDmg = Math.max(1, Math.round(sanitizeNumber(dmg * staggerAmp, 1)));
   defender.hp = Math.max(0, defender.hp - absorbWithShield(defender, safeDmg));
   defender.flashTimer = 0.08;
+  if (attacker.isPlayer && !defender.isPlayer) {
+    ctx.onDamageDealt?.(safeDmg, defender, false);
+  }
   ctx.emitText(
     defender.x + (ctx.rng() - 0.5) * 18,
     defender.y,
@@ -1752,6 +1765,10 @@ export function applyRawElementDamage(
     false,
   );
   if (defender.hp <= 0) {
+    if (defender.enemyId === 'training_dummy') {
+      defender.hp = defender.maxHp;
+      return;
+    }
     defender.state = 'dead';
     defender.hp = 0;
     if (attacker.isPlayer && !defender.isPlayer) {

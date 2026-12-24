@@ -51,7 +51,8 @@ export type RoomMode =
   | 'boss'
   | 'endless_abyss'
   | 'contra_assault'
-  | 'hero_trial';
+  | 'hero_trial'
+  | 'training';
 
 export type EnemyId =
   | 'goblin'
@@ -72,7 +73,8 @@ export type EnemyId =
   | 'boss_wall_gate'
   | 'boss_sky_gunship'
   | 'boss_magma_scorpion'
-  | 'boss_orbital_dreadnought';
+  | 'boss_orbital_dreadnought'
+  | 'training_dummy';
 
 export type SceneId =
   | 'title'
@@ -790,6 +792,7 @@ export interface EnemyDef {
   goldReward: number;
   crystalReward: number;
   superArmorAlways?: boolean;
+  toughnessMax?: number;
 }
 
 export interface Actor {
@@ -1212,7 +1215,8 @@ export interface VfxEvent {
     | 'nova_bomb'
     | 'hazard_eruption'
     | 'shield_break'
-    | 'rescue_beam';
+    | 'rescue_beam'
+    | 'boss_enrage';
   x: number;
   y: number;
   z: number;
@@ -1343,6 +1347,16 @@ export interface CombatRoomClearPayload {
   endlessMutators?: string[];
 }
 
+export interface TrainingStatsSnapshot {
+  rollingDps: number;
+  totalDamage: number;
+  lastHit: number;
+  peakHit: number;
+  maxCombo: number;
+  dummyMoving: boolean;
+  elapsedSec: number;
+}
+
 export interface CombatCallbacks {
   onRoomCleared: (payload: CombatRoomClearPayload) => void;
   onBossCleared: (payload: CombatRoomClearPayload) => void;
@@ -1414,6 +1428,7 @@ export interface GameSnapshot {
     id: number;
     enemyId: EnemyId;
     name: string;
+    subtitle?: string;
     hp: number;
     maxHp: number;
     hpBars: number;
@@ -1482,6 +1497,7 @@ export interface GameSnapshot {
   activeMutators?: EndlessMutatorDef[];
   activeRelicIds?: string[];
   coopPartner?: CoopPartnerSnapshot | null;
+  training?: TrainingStatsSnapshot | null;
 }
 
 export interface CombatNavigationState {

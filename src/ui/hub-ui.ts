@@ -258,6 +258,7 @@ export interface HubHandlers {
   onStartChallenge: (kind: ChallengeKind, difficulty?: ChallengeDifficulty) => void;
   onStartContraStage?: (stageIndex: number, subMode?: ContraSubMode) => void;
   onStartHeroTrial?: (classId: ClassId, floor: number) => void;
+  onStartTraining?: (classId: ClassId) => void;
   onSelectForgeItem: (uid: string) => void;
   onAttemptForge: (uid: string) => void;
   onReforgeItem?: (uid: string) => void;
@@ -383,6 +384,50 @@ function renderAssaultStageButtons(
       `;
     })
     .join('');
+}
+
+function renderCareerRecordsCard(save: SaveData): string {
+  const runs = save.stats.runsStarted;
+  const clears = save.stats.runsCleared;
+  const winRate = runs > 0 ? `${Math.round((clears / runs) * 100)}%` : t('career.none');
+  const times: number[] = [];
+  for (const v of Object.values(save.records.trialBest ?? {})) {
+    if (typeof v === 'number' && v > 0) times.push(v);
+  }
+  for (const v of Object.values(save.records.bossRushBest ?? {})) {
+    if (typeof v === 'number' && v > 0) times.push(v);
+  }
+  for (const entries of Object.values(save.weekly.records ?? {})) {
+    for (const e of entries) {
+      if (typeof e.seconds === 'number' && e.seconds > 0) times.push(e.seconds);
+    }
+  }
+  const fastest = times.length > 0 ? formatSeconds(Math.min(...times)) : t('career.none');
+  const assaultPeak = Math.max(1, Math.min(CONTRA_STAGE_COUNT, save.records.contraUnlockedStage ?? 1));
+  const trialClears = getTotalHeroTrialClears(save);
+  const tiles: Array<[string, string]> = [
+    [t('career.runs'), String(runs)],
+    [t('career.clears'), String(clears)],
+    [t('career.winRate'), winRate],
+    [t('career.fastestClear'), fastest],
+    [t('career.maxCombo'), String(save.stats.highestCombo)],
+    [t('career.bossesSlain'), String(save.stats.bossesKilled)],
+    [t('career.assaultPeak'), `S${assaultPeak}/${CONTRA_STAGE_COUNT}`],
+    [t('career.trialClears'), `${trialClears}/${HERO_TRIAL_TOTAL_FLOORS}`],
+  ];
+  return `
+    <section class="career-card" id="hub-career-card">
+      <div class="career-card-title">${esc(t('career.title'))}</div>
+      <div class="career-grid">
+        ${tiles
+          .map(
+            ([lbl, val]) =>
+              `<div class="career-tile"><span class="career-tile-lbl">${esc(lbl)}</span><strong class="career-tile-val">${esc(val)}</strong></div>`,
+          )
+          .join('')}
+      </div>
+    </section>
+  `;
 }
 
 export function mountHubScreen(
@@ -548,7 +593,7 @@ export function mountHubScreen(
         const archLabel =
           arch === 'ranged' ? (isEn ? 'Ranged' : '远程') : isEn ? 'Melee' : '近战';
         return `
-          <div class="class-card hok-hero-tile ${isSel ? 'selected' : ''} ${allowed ? '' : 'is-demo-locked'}" data-class-id="${cid}" data-archetype="${arch}" ${allowed ? '' : 'data-demo-locked="1"'} style="--hero-accent:${c.accent};${hidden ? 'display:none;' : ''}">
+          <div class="class-card hok-hero-tile ${isSel ? 'selected' : ''} ${allowed ? '' : 'is-demo-locked'}" role="button" tabindex="0" aria-pressed="${isSel ? 'true' : 'false'}" data-class-id="${cid}" data-archetype="${arch}" ${allowed ? '' : 'data-demo-locked="1"'} style="--hero-accent:${c.accent};${hidden ? 'display:none;' : ''}">
             <div class="class-portrait-wrap hok-tile-portrait">
               <img src="${esc(portraitUrl)}" alt="${esc(displayName)}"${c.portraitFilter ? ` style="filter:${esc(c.portraitFilter)}"` : ''} />
               <span class="hok-tile-mastery" title="职业精通等级">Lv.${heroMastery.level}</span>
@@ -936,7 +981,7 @@ export function mountHubScreen(
       <div class="contra-mode-card" id="hub-contra-card">
         <div class="contra-mode-head">
           <span class="contra-mode-title">⚡ ${isEn ? 'Iron Assault · 99-Stage Blitz' : '铁壁突袭 · 99 关横版推进'}</span>
-          <span class="contra-mode-badge">已解锁 ${assaultUnlocked}/${CONTRA_STAGE_COUNT} · S/L/M/F/B</span>
+          <span class="contra-mode-badge">${esc(t('hub.assaultUnlocked', { unlocked: assaultUnlocked, total: CONTRA_STAGE_COUNT }))}</span>
         </div>
         <div class="assault-submode-bar" id="hub-assault-submodes">${subModePillsHtml}</div>
         <div class="assault-sector-tabs" id="hub-assault-sectors">${sectorTabsHtml}</div>
@@ -984,23 +1029,24 @@ export function mountHubScreen(
                 <span class="hok-showcase-name">${esc(isEn ? t(`class.${activeCls.id}`) : activeCls.name)}</span>
                 <span class="badge-pill" style="border-color:${activeCls.accent};color:${activeCls.accent};font-size:10px;padding:1px 7px">${esc(activeCls.title)}</span>
                 <span class="badge-pill" style="border-color:${activeCls.archetype === 'ranged' ? '#56d8ff' : '#ff9d5c'};color:${activeCls.archetype === 'ranged' ? '#9beeff' : '#ffd2a8'};font-size:10px;padding:1px 6px">${esc(activeArchLabel)}</span>
+                <button class="hub-training-btn" id="hub-training-btn" type="button">${esc(t('training.btn'))}</button>
               </div>
               <div class="hok-passive-line">
                 <strong style="color:${activeCls.accent}">${esc(activeCls.passiveName)}：</strong>${esc(activeCls.passiveDesc)}
               </div>
               <div class="hub-mastery-strip" id="hub-mastery-strip" title="${esc(masteryBonusText)}">
                 <div class="hub-mastery-top">
-                  <span class="hub-mastery-badge">🎖️ 精通 Lv.${mastery.level} · ${esc(mastery.title)}</span>
-                  <span class="hub-mastery-xp">${mastery.isMax ? '已达巅峰' : `${mastery.xpIntoLevel}/${mastery.xpForNextLevel} 经验`}</span>
+                  <span class="hub-mastery-badge">${esc(t('hub.masteryBadge', { level: mastery.level, title: mastery.title }))}</span>
+                  <span class="hub-mastery-xp">${esc(mastery.isMax ? t('hub.masteryMax') : t('hub.masteryXp', { cur: mastery.xpIntoLevel, next: mastery.xpForNextLevel }))}</span>
                 </div>
                 <div class="hub-mastery-track"><div class="hub-mastery-fill" style="width:${mastery.pct}%"></div></div>
                 <div class="hub-mastery-bonus">${esc(masteryBonusText)}</div>
               </div>
               <div class="stat-bars hok-stat-grid">
-                <div class="stat-bar-row"><span>爆发</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.power}%"></div></div></div>
-                <div class="stat-bar-row"><span>机动</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.speed}%"></div></div></div>
-                <div class="stat-bar-row"><span>范围</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.range}%"></div></div></div>
-                <div class="stat-bar-row"><span>生存</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.surv}%"></div></div></div>
+                <div class="stat-bar-row"><span>${esc(t('hub.stat.power'))}</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.power}%"></div></div></div>
+                <div class="stat-bar-row"><span>${esc(t('hub.stat.speed'))}</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.speed}%"></div></div></div>
+                <div class="stat-bar-row"><span>${esc(t('hub.stat.range'))}</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.range}%"></div></div></div>
+                <div class="stat-bar-row"><span>${esc(t('hub.stat.surv'))}</span><div class="stat-bar-track"><div class="stat-bar-fill" style="width:${activeCls.statsGauge.surv}%"></div></div></div>
               </div>
             </div>
           </div>
@@ -1192,12 +1238,15 @@ export function mountHubScreen(
 
     bodyHtml = `
       <div class="hub-group-wrap">
-        ${renderSubNav([
-          { id: 'forge', label: t('hub.sub.forge') },
-          { id: 'armory', label: `${t('hub.sub.armory')} (${save.inventory.length})` },
-        ])}
+        ${renderSubNav(
+          [
+            { id: 'forge', label: t('hub.sub.forge') },
+            { id: 'armory', label: `${t('hub.sub.armory')} (${save.inventory.length})` },
+          ],
+          true,
+        )}
         <div class="split-panel">
-        <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
+        <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;justify-content:flex-start;gap:12px;">
           ${
             forgeTarget && preview
               ? `
@@ -1344,10 +1393,13 @@ export function mountHubScreen(
 
     bodyHtml = `
       <div class="hub-group-wrap">
-        ${renderSubNav([
-          { id: 'forge', label: t('hub.sub.forge') },
-          { id: 'armory', label: `${t('hub.sub.armory')} (${save.inventory.length})` },
-        ])}
+        ${renderSubNav(
+          [
+            { id: 'forge', label: t('hub.sub.forge') },
+            { id: 'armory', label: `${t('hub.sub.armory')} (${save.inventory.length})` },
+          ],
+          true,
+        )}
         <div class="split-panel">
         <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:10px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -1473,6 +1525,7 @@ export function mountHubScreen(
     bodyHtml = `
       <div class="hub-group-wrap">
         ${renderChronicleSubNav(true)}
+        ${renderCareerRecordsCard(save)}
         <div class="split-panel leaderboard-panel">
           <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:10px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1551,8 +1604,9 @@ export function mountHubScreen(
 
     bodyHtml = `
       <div class="hub-group-wrap">
-        ${renderChronicleSubNav()}
+        ${renderChronicleSubNav(true)}
         <div class="gothic-panel panel-scroll" style="flex:1;display:flex;flex-direction:column;gap:12px;">
+          ${renderCareerRecordsCard(save)}
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <div style="font-size:16px;font-weight:900;color:#ffe6aa;font-family:var(--font-display)">🏆 冒险成就图鉴（${save.unlockedAchievements.length}/${achList.length}）</div>
             <button class="bronze-btn primary" id="hub-claim-all-ach" ${claimableCount > 0 ? '' : 'disabled'} type="button">
@@ -1575,11 +1629,13 @@ export function mountHubScreen(
           <span class="res-chip" title="深渊结晶">${ICON_CRYSTAL} ${save.abyssCrystals}</span>
           <span class="res-chip" title="深渊之魂">${ICON_SOUL} ${save.abyssSouls}</span>
           <span class="res-chip" title="深渊残片：升级营地设施">${ICON_SHARD} ${save.abyssShards}</span>
-          <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="hub-audio-btn" type="button">
-            ${esc(save.audioMode === 'flow' ? t('title.audioFlow') : t('title.audioSynth'))}
-          </button>
-          <button class="iron-btn" id="hub-settings-btn" type="button" aria-label="${esc(t('title.settings'))}" title="${esc(t('title.settings'))}">⚙️</button>
-          <button class="iron-btn" id="hub-title-btn" type="button">${esc(isEn ? t('hub.backToTitle') : '标题')}</button>
+          <div class="hub-header-actions">
+            <button class="audio-toggle-btn ${save.audioMode === 'synth' ? 'is-synth' : ''}" id="hub-audio-btn" type="button">
+              ${esc(save.audioMode === 'flow' ? t('title.audioFlow') : t('title.audioSynth'))}
+            </button>
+            <button class="iron-btn" id="hub-settings-btn" type="button" aria-label="${esc(t('title.settings'))}" title="${esc(t('title.settings'))}">⚙️</button>
+            <button class="iron-btn" id="hub-title-btn" type="button">${esc(isEn ? t('hub.backToTitle') : '标题')}</button>
+          </div>
         </div>
       </div>
       <div class="hub-body">${bodyHtml}</div>
@@ -1603,12 +1659,22 @@ export function mountHubScreen(
   }
   wireAbyssTabs(container, handlers.abyss);
   container.querySelector('#hub-covenant-link')?.addEventListener('click', () => handlers.onSelectTab('covenant'));
+  container.querySelector('#hub-training-btn')?.addEventListener('click', () => {
+    handlers.onStartTraining?.(save.selectedClass);
+  });
 
-  // Hero Roster selection & filters
+  // Hero Roster selection & filters (mouse + keyboard Enter/Space)
   container.querySelectorAll<HTMLElement>('[data-class-id]').forEach((el) => {
-    el.addEventListener('click', () => {
+    const pick = () => {
       const cid = el.dataset.classId as ClassId;
       if (cid) handlers.onSelectClass(cid);
+    };
+    el.addEventListener('click', pick);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        pick();
+      }
     });
   });
 

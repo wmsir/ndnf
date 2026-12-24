@@ -17,8 +17,10 @@ export type HudCenterBannerId =
 
 export type HudOverlayId =
   | 'cutin'
+  | 'boss-intro'
   | HudCenterBannerId
   | 'tutorial'
+  | 'training-bar'
   | 'go-banner';
 
 export interface HudOverlaySpec {
@@ -31,10 +33,12 @@ export interface HudOverlaySpec {
 /** Canonical overlay registry inspected by both runtime HUD and static/live guards. */
 export const HUD_OVERLAY_IDS: Readonly<Record<HudOverlayId, HudOverlaySpec>> = Object.freeze({
   cutin: { id: 'cutin', domId: 'hud-cutin', slot: 'ribbon-top', priority: 100 },
+  'boss-intro': { id: 'boss-intro', domId: 'hud-boss-intro', slot: 'ribbon-top', priority: 90 },
   multikill: { id: 'multikill', domId: 'hud-multikill-pill', slot: 'dock-bottom', priority: 80 },
   'wave-banner': { id: 'wave-banner', domId: 'hud-wave-banner', slot: 'dock-bottom', priority: 70 },
   tutorial: { id: 'tutorial', domId: 'hud-tutorial', slot: 'dock-bottom', priority: 65 },
   coach: { id: 'coach', domId: 'hud-coach-pill', slot: 'dock-bottom', priority: 60 },
+  'training-bar': { id: 'training-bar', domId: 'hud-training-bar', slot: 'dock-bottom', priority: 55 },
   challenge: { id: 'challenge', domId: 'hud-challenge', slot: 'dock-bottom', priority: 50 },
   'go-banner': { id: 'go-banner', domId: 'hud-go-banner', slot: 'rail-r', priority: 45 },
   objective: { id: 'objective', domId: 'hud-objective-pill', slot: 'dock-bottom', priority: 40 },
@@ -53,10 +57,12 @@ export type CenterBannerVisibility = Record<HudCenterBannerId, boolean>;
 export interface CenterSlotResolveInput {
   isMobile: boolean;
   cutinVisible: boolean;
+  bossIntroVisible?: boolean;
   tutorialVisible: boolean;
   tutorialCollapsed: boolean;
   minimalPrompts: boolean;
   suppressObjective?: boolean;
+  trainingActive?: boolean;
   want: CenterBannerVisibility;
 }
 
@@ -76,8 +82,9 @@ export function resolveCenterStackSlots(input: CenterSlotResolveInput): CenterBa
   };
 
   if (input.isMobile) {
-    // Ult ribbon or expanded bottom tutorial owns the prompt lane — zero stacking.
-    if (input.cutinVisible) return out;
+    // Ult ribbon, Boss intro nameplate, training dock, or expanded bottom tutorial owns the prompt lane — zero stacking.
+    if (input.cutinVisible || input.bossIntroVisible) return out;
+    if (input.trainingActive) return out;
     if (input.tutorialVisible && !input.tutorialCollapsed) return out;
 
     for (const id of CENTER_PRIORITY_ORDER) {
@@ -113,6 +120,8 @@ export class HudOverlayManager {
   private tutorialCollapsed = false;
   private tutorialAutoCollapsedByMinimal = false;
   private dismissedCoachText = '';
+  private seenBossIntroId = '';
+  private bossIntroUntilMs = 0;
 
   reset(minimalPrompts = false): void {
     this.cutinActive = false;
@@ -120,6 +129,31 @@ export class HudOverlayManager {
     this.tutorialCollapsed = minimalPrompts;
     this.tutorialAutoCollapsedByMinimal = minimalPrompts;
     this.dismissedCoachText = '';
+    this.seenBossIntroId = '';
+    this.bossIntroUntilMs = 0;
+  }
+
+  /**
+   * Triggers a 2.2s non-occluding top-ribbon nameplate the first time a Boss id appears,
+   * and returns whether the ribbon should currently be shown (yields immediately to Ult cut-in).
+   */
+  syncBossIntro(
+    bossId: string | null,
+    cutinVisible: boolean,
+    nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    durationMs = 2200,
+  ): boolean {
+    if (!bossId) {
+      this.seenBossIntroId = '';
+      this.bossIntroUntilMs = 0;
+      return false;
+    }
+    if (bossId !== this.seenBossIntroId) {
+      this.seenBossIntroId = bossId;
+      this.bossIntroUntilMs = nowMs + durationMs;
+    }
+    if (cutinVisible) return false;
+    return nowMs < this.bossIntroUntilMs;
   }
 
   syncMinimalPrompts(minimalPrompts: boolean): void {

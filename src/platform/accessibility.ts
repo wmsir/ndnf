@@ -12,6 +12,10 @@ export type HudScaleLevel = 1 | 1.15 | 1.25 | 1.4 | 1.5;
 export type GamepadGlyphPref = 'auto' | 'xbox' | 'playstation' | 'steamdeck';
 /** Awakening cut-in banner: `auto` = full on desktop / slim ribbon on mobile, `compact` = slim everywhere, `off` = hidden. */
 export type UltBannerStyle = 'auto' | 'compact' | 'off';
+/** Mobile touch button scale preset (mapped safely in CSS to preserve >=44x44px hit targets). */
+export type TouchButtonScale = 0.9 | 1 | 1.12;
+/** Mobile touch controls opacity preset. */
+export type TouchOpacityLevel = 0.55 | 0.75 | 1;
 
 export interface AccessibilityConfig {
   /** Camera screen-shake multiplier: 0 = Off, 0.5 = Mild, 1 = Standard. */
@@ -40,6 +44,12 @@ export interface AccessibilityConfig {
   ultBannerStyle: UltBannerStyle;
   /** Start combat tutorial / coach prompts collapsed and hide low-priority combat pills. */
   minimalCombatPrompts: boolean;
+  /** Mobile touch controls button scale preset (`0.9` | `1` | `1.12`). */
+  touchButtonScale: TouchButtonScale;
+  /** Mobile touch controls opacity preset (`0.55` | `0.75` | `1`). */
+  touchOpacity: TouchOpacityLevel;
+  /** Left-handed mobile touch layout (joystick right, skill cluster left). */
+  leftHandedTouch: boolean;
 }
 
 export type AccessibilitySettings = AccessibilityConfig;
@@ -69,6 +79,9 @@ export const DEFAULT_ACCESSIBILITY: Readonly<AccessibilityConfig> = Object.freez
   showPerfHud: false,
   ultBannerStyle: 'auto',
   minimalCombatPrompts: false,
+  touchButtonScale: 1,
+  touchOpacity: 1,
+  leftHandedTouch: false,
 });
 
 function pickIntensity(v: unknown, fallback: IntensityLevel): IntensityLevel {
@@ -81,6 +94,26 @@ function pickHudScale(v: unknown, fallback: HudScaleLevel): HudScaleLevel {
 
 function pickUltBanner(v: unknown, fallback: UltBannerStyle): UltBannerStyle {
   return v === 'auto' || v === 'compact' || v === 'off' ? v : fallback;
+}
+
+function pickTouchScale(v: unknown, fallback: TouchButtonScale): TouchButtonScale {
+  if (v === 0.9 || v === 1 || v === 1.12) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    if (v <= 0.95) return 0.9;
+    if (v >= 1.06) return 1.12;
+    return 1;
+  }
+  return fallback;
+}
+
+function pickTouchOpacity(v: unknown, fallback: TouchOpacityLevel): TouchOpacityLevel {
+  if (v === 0.55 || v === 0.75 || v === 1) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    if (v <= 0.65) return 0.55;
+    if (v >= 0.875) return 1;
+    return 0.75;
+  }
+  return fallback;
 }
 
 function pickGlyphPref(v: unknown, fallback: GamepadGlyphPref): GamepadGlyphPref {
@@ -126,7 +159,48 @@ export function normalizeAccessibilityConfig(
       typeof src.minimalCombatPrompts === 'boolean'
         ? src.minimalCombatPrompts
         : DEFAULT_ACCESSIBILITY.minimalCombatPrompts,
+    touchButtonScale: pickTouchScale(
+      src.touchButtonScale,
+      DEFAULT_ACCESSIBILITY.touchButtonScale,
+    ),
+    touchOpacity: pickTouchOpacity(src.touchOpacity, DEFAULT_ACCESSIBILITY.touchOpacity),
+    leftHandedTouch:
+      typeof src.leftHandedTouch === 'boolean'
+        ? src.leftHandedTouch
+        : DEFAULT_ACCESSIBILITY.leftHandedTouch,
   };
+}
+
+/** Syncs CSS custom properties and data flags onto `document.documentElement` (no-op headless). */
+export function applyAccessibilityToDocument(
+  cfg: Pick<
+    AccessibilityConfig,
+    | 'hudScale'
+    | 'reduceFlash'
+    | 'colorblindMode'
+    | 'showPerfHud'
+    | 'ultBannerStyle'
+    | 'minimalCombatPrompts'
+    | 'touchButtonScale'
+    | 'touchOpacity'
+    | 'leftHandedTouch'
+  >,
+  doc?: Document | null,
+): void {
+  const targetDoc = doc === undefined ? (typeof document !== 'undefined' ? document : null) : doc;
+  const root = targetDoc?.documentElement;
+  if (!root) return;
+  root.style.setProperty('--hud-scale', String(cfg.hudScale));
+  root.style.setProperty('--touch-scale', String(cfg.touchButtonScale));
+  root.style.setProperty('--touch-opacity', String(cfg.touchOpacity));
+  root.dataset.reduceFlash = cfg.reduceFlash ? '1' : '0';
+  root.dataset.colorblind = cfg.colorblindMode ? '1' : '0';
+  root.dataset.hudScale = String(cfg.hudScale);
+  root.dataset.perfHud = cfg.showPerfHud ? '1' : '0';
+  root.dataset.ultBanner = cfg.ultBannerStyle;
+  root.dataset.minimalPrompts = cfg.minimalCombatPrompts ? '1' : '0';
+  root.dataset.touchScale = String(cfg.touchButtonScale);
+  root.dataset.leftHandedTouch = cfg.leftHandedTouch ? '1' : '0';
 }
 
 function resolveDefaultStorage(): StorageLike | null {
@@ -179,16 +253,7 @@ export class AccessibilityStore {
 
   /** Syncs CSS custom properties and data flags onto `document.documentElement` (no-op headless). */
   applyToDocument(doc?: Document | null): void {
-    const targetDoc = doc === undefined ? (typeof document !== 'undefined' ? document : null) : doc;
-    const root = targetDoc?.documentElement;
-    if (!root) return;
-    root.style.setProperty('--hud-scale', String(this.config.hudScale));
-    root.dataset.reduceFlash = this.config.reduceFlash ? '1' : '0';
-    root.dataset.colorblind = this.config.colorblindMode ? '1' : '0';
-    root.dataset.hudScale = String(this.config.hudScale);
-    root.dataset.perfHud = this.config.showPerfHud ? '1' : '0';
-    root.dataset.ultBanner = this.config.ultBannerStyle;
-    root.dataset.minimalPrompts = this.config.minimalCombatPrompts ? '1' : '0';
+    applyAccessibilityToDocument(this.config, doc);
   }
 
   /** Pushes all combat/render accessibility switches onto a live `CombatWorld`. */

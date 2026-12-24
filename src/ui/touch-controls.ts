@@ -1,4 +1,6 @@
 import type { ClassDef, GameSnapshot, InputState } from '../types.ts';
+import { LAYERS_PER_ACT } from '../data/constants.ts';
+import { getLocale, t } from '../platform/i18n.ts';
 import { ICON_HP_POT, ICON_MP_POT } from './icons.ts';
 import {
   ATTACK_ICONS,
@@ -143,8 +145,12 @@ export class TouchControlsView {
   private elSwapBadge: HTMLElement | null = null;
   private elBombBtn: HTMLButtonElement | null = null;
   private elBombCnt: HTMLElement | null = null;
+  private elPortraitStatus: HTMLElement | null = null;
+  private elHudChallenge: HTMLElement | null = null;
   private elComboPips: HTMLElement[] = [];
   private touchSkills: CachedTouchSkill[] = [];
+  private lastPortraitStatus = '';
+  private lastLeftHandedSlot: boolean | null = null;
   private lastPotHp = -1;
   private lastPotMp = -1;
   private lastAssaultVisible: boolean | null = null;
@@ -182,7 +188,7 @@ export class TouchControlsView {
         const posClass = isAwk ? 'touch-skill-awk' : `touch-skill-${idx}`;
         const elClass = sk.elementHint ? `el-${sk.elementHint}` : '';
         const label = isAwk
-          ? '觉醒'
+          ? t('touch.awakening')
           : (sk.shortName ?? sk.name.replace(/[·•\s]/g, '')).slice(0, 3);
         return `
           <button
@@ -203,8 +209,13 @@ export class TouchControlsView {
       })
       .join('');
 
+    const isLeftHanded =
+      typeof document !== 'undefined' && document.documentElement.dataset.leftHandedTouch === '1';
+    const railSlot = isLeftHanded ? 'rail-l' : 'rail-r';
+    this.lastLeftHandedSlot = isLeftHanded;
+
     this.root.innerHTML = `
-      <div class="touch-joy-zone" id="touch-joy-zone" aria-label="虚拟摇杆">
+      <div class="touch-joy-zone" id="touch-joy-zone" aria-label="${esc(t('touch.joystick'))}">
         <div class="touch-joy-base" id="touch-joy-base">
           <div class="touch-joy-sprint-ring" id="touch-joy-sprint-ring"></div>
           <div class="touch-joy-dir" id="touch-joy-dir"></div>
@@ -213,56 +224,57 @@ export class TouchControlsView {
       </div>
 
       <div class="touch-deck-center">
-        <button class="iron-btn touch-fs-btn" id="touch-fullscreen-btn" type="button">⛶ 横屏全屏</button>
+        <span class="touch-portrait-status" id="touch-portrait-status" aria-live="off"></span>
+        <button class="iron-btn touch-fs-btn" id="touch-fullscreen-btn" type="button">${esc(t('touch.fullscreen'))}</button>
       </div>
 
       <div class="touch-action-cluster" id="touch-action-cluster">
-        <div class="touch-skill-cancel ui-hidden" id="touch-skill-cancel" data-hud-slot="rail-r">
+        <div class="touch-skill-cancel ui-hidden" id="touch-skill-cancel" data-hud-slot="${railSlot}">
           <span class="touch-cancel-x" aria-hidden="true">✕</span>
-          <span>取消施法</span>
+          <span>${esc(t('touch.cancelCast'))}</span>
         </div>
-        <div class="touch-skill-aim ui-hidden" id="touch-skill-aim" data-hud-slot="rail-r">
+        <div class="touch-skill-aim ui-hidden" id="touch-skill-aim" data-hud-slot="${railSlot}">
           <span class="touch-aim-arrow" id="touch-aim-arrow"></span>
           <span class="touch-aim-label" id="touch-aim-label"></span>
         </div>
         <div class="touch-assault-btns ui-hidden" id="touch-assault-btns">
-          <button class="touch-assault-btn touch-assault-swap" id="touch-btn-swap" type="button" aria-label="切换备用武器">
+          <button class="touch-assault-btn touch-assault-swap" id="touch-btn-swap" type="button" aria-label="${esc(t('assault.hud.reserveWeapon'))}">
             <span class="touch-assault-ico">⇄</span>
-            <span class="touch-assault-badge" id="touch-swap-badge">换枪</span>
+            <span class="touch-assault-badge" id="touch-swap-badge">${esc(t('touch.swap'))}</span>
           </button>
-          <button class="touch-assault-btn touch-assault-bomb" id="touch-btn-bomb" type="button" aria-label="释放清屏轰炸">
+          <button class="touch-assault-btn touch-assault-bomb" id="touch-btn-bomb" type="button" aria-label="${esc(t('assault.hud.novaBomb'))}">
             <span class="touch-assault-ico">💥</span>
             <span class="touch-assault-badge" id="touch-bomb-cnt">×1</span>
           </button>
         </div>
         ${skillArcButtons}
-        <button class="touch-pot-btn touch-pot-hp" id="touch-pot-hp" type="button" aria-label="生命药水">
+        <button class="touch-pot-btn touch-pot-hp" id="touch-pot-hp" type="button" aria-label="HP">
           <span class="touch-pot-core">${ICON_HP_POT}</span>
           <span class="touch-pot-cnt" id="touch-pot-hp-cnt">×3</span>
         </button>
-        <button class="touch-pot-btn touch-pot-mp" id="touch-pot-mp" type="button" aria-label="魔力药水">
+        <button class="touch-pot-btn touch-pot-mp" id="touch-pot-mp" type="button" aria-label="MP">
           <span class="touch-pot-core">${ICON_MP_POT}</span>
           <span class="touch-pot-cnt" id="touch-pot-mp-cnt">×3</span>
         </button>
-        <button class="touch-btn-round touch-btn-dash" id="touch-btn-dash" type="button" aria-label="闪避">
+        <button class="touch-btn-round touch-btn-dash" id="touch-btn-dash" type="button" aria-label="${esc(t('touch.dash'))}">
           <span class="touch-round-core">
             ${ICON_TOUCH_DASH}
             <span class="touch-dash-sweep" id="touch-dash-sweep"></span>
           </span>
-          <span class="touch-round-label">闪避</span>
+          <span class="touch-round-label">${esc(t('touch.dash'))}</span>
         </button>
-        <button class="touch-btn-round touch-btn-jump" id="touch-btn-jump" type="button" aria-label="跳跃">
+        <button class="touch-btn-round touch-btn-jump" id="touch-btn-jump" type="button" aria-label="${esc(t('touch.jump'))}">
           <span class="touch-round-core" id="touch-jump-icon">${ICON_TOUCH_JUMP}</span>
-          <span class="touch-round-label" id="touch-jump-label">跳跃</span>
+          <span class="touch-round-label" id="touch-jump-label">${esc(t('touch.jump'))}</span>
         </button>
-        <button class="touch-btn-attack class-${this.classDef.id}" id="touch-btn-attack" type="button" aria-label="普通攻击">
+        <button class="touch-btn-attack class-${this.classDef.id}" id="touch-btn-attack" type="button" aria-label="${esc(t('touch.attack'))}">
           <span class="touch-attack-core">
             <span class="touch-attack-pips" aria-hidden="true">
               <i data-combo-pip="0"></i><i data-combo-pip="1"></i><i data-combo-pip="2"></i><i data-combo-pip="3"></i>
             </span>
             <span class="touch-attack-art">${ATTACK_ICONS[this.classDef.id]}</span>
           </span>
-          <span class="touch-attack-badge" id="touch-attack-badge">普攻</span>
+          <span class="touch-attack-badge" id="touch-attack-badge">${esc(t('touch.attack'))}</span>
         </button>
       </div>
     `;
@@ -291,6 +303,7 @@ export class TouchControlsView {
     this.elSwapBadge = this.root.querySelector<HTMLElement>('#touch-swap-badge');
     this.elBombBtn = this.root.querySelector<HTMLButtonElement>('#touch-btn-bomb');
     this.elBombCnt = this.root.querySelector<HTMLElement>('#touch-bomb-cnt');
+    this.elPortraitStatus = this.root.querySelector<HTMLElement>('#touch-portrait-status');
     this.lastAssaultVisible = false;
     this.lastSwapText = '换枪';
     this.lastSwapDisabled = null;
@@ -487,7 +500,7 @@ export class TouchControlsView {
       if (this.aimBubble && this.aimArrow && this.aimLabel) {
         this.aimBubble.classList.remove('ui-hidden');
         this.aimArrow.textContent = facing < 0 ? '←' : '→';
-        this.aimLabel.textContent = facing < 0 ? '朝左施放' : '朝右施放';
+        this.aimLabel.textContent = facing < 0 ? t('touch.aimLeft') : t('touch.aimRight');
       }
     } else {
       drag.aimFacing = undefined;
@@ -774,6 +787,51 @@ export class TouchControlsView {
 
     this.isAirborne = p.z > 14;
 
+    // Sync aim/cancel overlay slot when user toggles Left-Handed Touch Mirror live
+    const isLeftHanded =
+      typeof document !== 'undefined' && document.documentElement.dataset.leftHandedTouch === '1';
+    if (isLeftHanded !== this.lastLeftHandedSlot) {
+      this.lastLeftHandedSlot = isLeftHanded;
+      const railSlot = isLeftHanded ? 'rail-l' : 'rail-r';
+      if (this.cancelZone) this.cancelZone.dataset.hudSlot = railSlot;
+      if (this.aimBubble) this.aimBubble.dataset.hudSlot = railSlot;
+    }
+
+    // Portrait deck status pill (lives below the 218px canvas so top HUD never collides)
+    if (this.elPortraitStatus) {
+      if ((!this.elHudChallenge || !this.elHudChallenge.isConnected) && typeof document !== 'undefined') {
+        this.elHudChallenge = document.getElementById('hud-challenge');
+      }
+      const isEn = getLocale() === 'en-US';
+      const chal = this.elHudChallenge?.textContent ?? '';
+      const isBossRush =
+        chal.includes('👑') ||
+        chal.includes('Boss Rush') ||
+        chal.includes('首领连战') ||
+        (snap.layer >= LAYERS_PER_ACT && Boolean(snap.boss) && !snap.contra && snap.endlessDepth <= 0);
+      const isTimeTrial = !isBossRush && Boolean(chal);
+      const roomLabel = snap.training || snap.roomMode === 'training'
+        ? t('hud.roomTraining')
+        : snap.contra
+          ? (isEn ? `S${snap.contra.stageIndex}` : `铁壁 第${snap.contra.stageIndex}关`)
+          : snap.roomMode === 'hero_trial'
+            ? t('hud.roomTrialTower', { floor: Math.max(1, snap.layer + 1) })
+            : isBossRush
+              ? t('hud.roomBossRush')
+              : isTimeTrial
+                ? t('hud.roomTimeTrial')
+                : snap.endlessDepth > 0
+                  ? t('hud.endlessDepth', { depth: snap.endlessDepth })
+                  : t('hud.actRoom', { act: snap.act, layer: Math.min(snap.layer + 1, LAYERS_PER_ACT) });
+      const statusText = snap.training
+        ? `${roomLabel}`
+        : `${roomLabel} · ${t('hud.enemiesLeft', { count: snap.enemiesAlive })}`;
+      if (statusText !== this.lastPortraitStatus) {
+        this.lastPortraitStatus = statusText;
+        this.elPortraitStatus.textContent = statusText;
+      }
+    }
+
     if (snap.potions.hp !== this.lastPotHp) {
       this.lastPotHp = snap.potions.hp;
       if (this.elPotHpCnt) this.elPotHpCnt.textContent = `×${snap.potions.hp}`;
@@ -793,7 +851,7 @@ export class TouchControlsView {
       const codeMap: Record<string, string> = { spread: 'S', laser: 'L', machine: 'M', fire: 'F' };
       const curCode = assault.weapon ? (codeMap[assault.weapon] ?? 'W') : '-';
       const resCode = assault.reserveWeapon ? (codeMap[assault.reserveWeapon] ?? 'W') : '';
-      const swapText = resCode ? `${curCode}⇄${resCode}` : '换枪 R';
+      const swapText = resCode ? `${curCode}⇄${resCode}` : `${t('touch.swap')} R`;
       if (this.elSwapBadge && swapText !== this.lastSwapText) {
         this.lastSwapText = swapText;
         this.elSwapBadge.textContent = swapText;
@@ -814,12 +872,12 @@ export class TouchControlsView {
     if (this.elJumpBtn && this.isAirborne !== this.lastJumpAirborne) {
       this.lastJumpAirborne = this.isAirborne;
       this.elJumpBtn.classList.toggle('is-air-slam', this.isAirborne);
-      if (this.elJumpLabel) this.elJumpLabel.textContent = this.isAirborne ? '下劈' : '跳跃';
+      if (this.elJumpLabel) this.elJumpLabel.textContent = this.isAirborne ? '下劈' : t('touch.jump');
       if (this.elJumpIcon) this.elJumpIcon.innerHTML = this.isAirborne ? ICON_TOUCH_SLAM : ICON_TOUCH_JUMP;
     }
 
     if (this.elAtkBadge) {
-      let badge = '普攻';
+      let badge = t('touch.attack');
       if (p.z > 14) {
         badge = p.airComboCount >= 2 ? '下劈' : '空连';
       } else if (p.comboStep > 0 && p.state === 'attack') {
@@ -843,7 +901,7 @@ export class TouchControlsView {
         this.lastDashPdBuff = hasPdBuff;
         this.elDashBtn.classList.toggle('perfect-dodge-buff', hasPdBuff);
       }
-      const wantDashText = dashOnCd ? `${dodgeCd.toFixed(1)}s` : hasPdBuff ? '反击!' : '闪避';
+      const wantDashText = dashOnCd ? `${dodgeCd.toFixed(1)}s` : hasPdBuff ? '反击!' : t('touch.dash');
       if (this.elDashLabel && wantDashText !== this.lastDashLabel) {
         this.lastDashLabel = wantDashText;
         this.elDashLabel.textContent = wantDashText;
