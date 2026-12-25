@@ -1,10 +1,13 @@
 /**
  * Shared Modal Accessibility Enhancer (`role="dialog"`, `aria-modal`, focus trap,
- * Escape close, and focus restoration).
+ * Escape close delegated to `findBackTarget`, unified `[data-hotkey]` modal shortcuts,
+ * focus restoration, and `wireTablistKeys` for ARIA tablists).
  *
  * Safe to invoke repeatedly when modal contents re-render inside a shared container:
  * prior listeners are cleaned up automatically and original opener focus is preserved.
  */
+import { findBackTarget } from '../platform/back-nav.ts';
+import { t } from '../platform/i18n.ts';
 
 const activeCleanups = new WeakMap<HTMLElement, () => void>();
 const savedTriggers = new WeakMap<HTMLElement, HTMLElement | null>();
@@ -31,6 +34,81 @@ function isVisible(el: HTMLElement): boolean {
 
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isVisible);
+}
+
+function isEditableTarget(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+function resolveModalHotkey(ev: KeyboardEvent): string | null {
+  if (ev.code === 'Digit1' || ev.code === 'Numpad1' || ev.key === '1') return '1';
+  if (ev.code === 'Digit2' || ev.code === 'Numpad2' || ev.key === '2') return '2';
+  if (ev.code === 'Digit3' || ev.code === 'Numpad3' || ev.key === '3') return '3';
+  if (ev.code === 'Digit4' || ev.code === 'Numpad4' || ev.key === '4') return '4';
+  if (ev.key === 'Enter' || ev.code === 'Enter' || ev.code === 'NumpadEnter') return 'Enter';
+  return null;
+}
+
+/**
+ * Adds ARIA tablist roving keyboard navigation (`ArrowLeft`, `ArrowRight`, `Home`, `End`,
+ * plus `ArrowUp`/`ArrowDown` when vertical). Idempotent per tablist element.
+ */
+export function wireTablistKeys(tablist: HTMLElement | null): void {
+  if (!tablist || typeof tablist.addEventListener !== 'function') return;
+  if (tablist.dataset.tablistKeysWired === '1') return;
+  tablist.dataset.tablistKeysWired = '1';
+
+  tablist.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.isComposing || (ev as KeyboardEvent & { keyCode?: number }).keyCode === 229) return;
+    const vertical = tablist.getAttribute('aria-orientation') === 'vertical';
+    const prevKey = vertical ? 'ArrowUp' : 'ArrowLeft';
+    const nextKey = vertical ? 'ArrowDown' : 'ArrowRight';
+    if (
+      ev.key !== prevKey &&
+      ev.key !== nextKey &&
+      ev.key !== 'Home' &&
+      ev.key !== 'End'
+    ) {
+      return;
+    }
+
+    const tabs = Array.from(
+      tablist.querySelectorAll<HTMLElement>(
+        '[role="tab"]:not([disabled]), button:not([disabled])',
+      ),
+    ).filter(isVisible);
+    if (tabs.length < 2) return;
+
+    const targetEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[role="tab"], button',
+    );
+    let idx = targetEl ? tabs.indexOf(targetEl) : -1;
+    if (idx < 0) {
+      idx = tabs.findIndex(
+        (tEl) => tEl.getAttribute('aria-selected') === 'true' || tEl.classList.contains('active'),
+      );
+      if (idx < 0) idx = 0;
+    }
+
+    let nextIdx = idx;
+    if (ev.key === prevKey) nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (ev.key === nextKey) nextIdx = (idx + 1) % tabs.length;
+    else if (ev.key === 'Home') nextIdx = 0;
+    else if (ev.key === 'End') nextIdx = tabs.length - 1;
+
+    const nextTab = tabs[nextIdx];
+    if (!nextTab) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    try {
+      nextTab.focus({ preventScroll: true });
+    } catch {
+      nextTab.focus();
+    }
+    nextTab.click();
+  });
 }
 
 export function enhanceModalA11y(
@@ -98,7 +176,7 @@ export function enhanceModalA11y(
       }
       dialog.setAttribute('aria-labelledby', titleEl.id);
     } else {
-      dialog.setAttribute('aria-label', overlay.dataset.modal ?? '对话窗口');
+      dialog.setAttribute('aria-label', overlay.dataset.modal ?? t('modal.dialog'));
     }
   }
 
@@ -124,6 +202,8 @@ export function enhanceModalA11y(
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (!dialog.isConnected || !isVisible(overlay)) return;
+    if (ev.isComposing || (ev as KeyboardEvent & { keyCode?: number }).keyCode === 229) return;
+    if (ev.defaultPrevented) return;
     // Only handle top-most modal if nested
     const openOverlays = Array.from(
       document.querySelectorAll<HTMLElement>('.modal-overlay'),
@@ -131,21 +211,29 @@ export function enhanceModalA11y(
     if (openOverlays.length > 0 && openOverlays[openOverlays.length - 1] !== overlay) return;
 
     if (ev.key === 'Escape') {
+      if (ev.repeat) return;
       // Do not close settings while capturing a keybind
       if (dialog.querySelector('.is-listening')) return;
+      // Delegate back-button lookup to shared `findBackTarget`: higher-priority nested targets
+      // (e.g. `data-back="2"` cancel inside Pause Abandon Confirm) ALWAYS take precedence over `onEscape`.
+      const backTarget = findBackTarget(dialog);
+      const backPriority = backTarget ? Number(backTarget.dataset.back) || 0 : -Infinity;
+      if (backTarget && backPriority >= 2 && isVisible(backTarget)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        backTarget.click();
+        return;
+      }
       if (opts?.onEscape) {
         ev.preventDefault();
         ev.stopPropagation();
         opts.onEscape();
         return;
       }
-      const backBtn =
-        dialog.querySelector<HTMLButtonElement>('[data-back="2"]:not([disabled])') ??
-        dialog.querySelector<HTMLButtonElement>('[data-back="1"]:not([disabled])');
-      if (backBtn && isVisible(backBtn)) {
+      if (backTarget && isVisible(backTarget)) {
         ev.preventDefault();
         ev.stopPropagation();
-        backBtn.click();
+        backTarget.click();
       }
       return;
     }
@@ -168,6 +256,33 @@ export function enhanceModalA11y(
       } else if (!current || current === last || !dialog.contains(current)) {
         ev.preventDefault();
         first.focus();
+      }
+      return;
+    }
+
+    // Unified `[data-hotkey="1".."4" | "Enter"]` modal keyboard pick support
+    if (!ev.repeat && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (dialog.querySelector('.is-listening') || dialog.classList.contains('is-locked')) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (isEditableTarget(active)) return;
+      const hk = resolveModalHotkey(ev);
+      if (!hk) return;
+      // Let native Enter activate an already-focused button/link instead of double-firing
+      if (
+        hk === 'Enter' &&
+        active &&
+        dialog.contains(active) &&
+        (active.tagName === 'BUTTON' || active.tagName === 'A' || active.getAttribute('role') === 'button')
+      ) {
+        return;
+      }
+      const btn = dialog.querySelector<HTMLElement>(
+        `[data-hotkey="${hk}"]:not([disabled])`,
+      );
+      if (btn && isVisible(btn)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        btn.click();
       }
     }
   };

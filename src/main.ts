@@ -228,7 +228,7 @@ import {
   TouchControlsView,
   detectTouchLayout,
 } from './ui/touch-controls.ts';
-import { EMPTY_GAMEPAD_INPUT, GamepadManager } from './ui/gamepad.ts';
+import { EMPTY_GAMEPAD_INPUT, GamepadManager, applyRadialDeadzone } from './ui/gamepad.ts';
 import { createPlatform, type Platform, type PlatformHooks } from './platform/platform.ts';
 import { decideBackExtended, findBackTarget } from './platform/back-nav.ts';
 import {
@@ -238,8 +238,8 @@ import {
   setActiveMirroredStorage,
 } from './platform/durable-storage.ts';
 import {
-  ACTION_META,
   formatKeyCode,
+  getActionLabel,
   inputBindings,
   type ActionId,
 } from './platform/input-bindings.ts';
@@ -353,6 +353,7 @@ class AbyssApp {
     attack: false,
     dash: false,
   };
+  private mouseInput = { attack: false, dash: false };
   private touchInput: InputState = {
     left: false,
     right: false,
@@ -440,6 +441,7 @@ class AbyssApp {
     onLocaleChange(() => {
       this.syncDocumentTitle();
       this.rerenderCurrentUi();
+      this.syncHudControlHints();
     });
     this.buildDom();
     this.gamepad = new GamepadManager({
@@ -457,10 +459,25 @@ class AbyssApp {
           this.world?.usePotion(kind);
         }
       },
+      onSwapWeapon: () => {
+        if (this.scene === 'combat' && !this.paused && this.world?.roomMode === 'contra_assault') {
+          this.world.swapContraWeapon();
+        }
+      },
+      onNovaBomb: () => {
+        if (this.scene === 'combat' && !this.paused && this.world?.roomMode === 'contra_assault') {
+          this.world.triggerNovaBomb();
+        }
+      },
       onPause: () => {
         if (this.scene === 'combat' && this.world) {
-          if (this.paused) this.resumeFromPause();
-          else this.openPauseMenu();
+          if (this.paused) {
+            const backTarget = findBackTarget(this.modalLayer);
+            if (backTarget && backTarget.id !== 'pause-resume') backTarget.click();
+            else this.resumeFromPause();
+          } else {
+            this.openPauseMenu();
+          }
         }
       },
       onBack: () => this.handleBack(),
@@ -471,6 +488,7 @@ class AbyssApp {
     inputBindings.onChange(() => this.syncHudControlHints());
     accessibilityConfig.onChange(() => {
       if (this.world) accessibilityConfig.applyToWorld(this.world);
+      this.gamepad.syncDocumentFlags();
       if (!accessibilityConfig.get().showPerfHud) {
         this.hud?.setPerfHud(null);
       } else {
@@ -493,12 +511,12 @@ class AbyssApp {
           <div id="ui-layer"></div>
         </div>
         <div id="touch-deck" class="touch-deck ui-hidden"></div>
-        <div id="portrait-combat-guard" class="portrait-combat-guard" role="dialog" aria-label="横屏提示">
+        <div id="portrait-combat-guard" class="portrait-combat-guard" role="dialog" aria-label="${t('hub.rotateTitle')}">
           <div class="gothic-panel portrait-guard-card">
             <div class="portrait-guard-ico">📱↻</div>
-            <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">请将手机横置游玩</div>
-            <div style="font-size:12px;color:#d6cee6;line-height:1.6">横版动作连招与双轮盘触控针对横屏优化，旋转手机即可获得完整战斗视野。</div>
-            <button class="iron-btn" id="portrait-guard-continue" type="button" style="font-size:12px">仍以竖屏继续</button>
+            <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">${t('hub.rotateTitle')}</div>
+            <div style="font-size:12px;color:#d6cee6;line-height:1.6">${t('hub.rotateSub')}</div>
+            <button class="iron-btn" id="portrait-guard-continue" type="button" style="font-size:12px">${t('pause.resume')}</button>
           </div>
         </div>
         <div id="modal-layer"></div>
@@ -541,8 +559,8 @@ class AbyssApp {
       up: this.keyInput.up || this.touchInput.up || gp.up,
       down: this.keyInput.down || this.touchInput.down || gp.down,
       jump: this.keyInput.jump || this.touchInput.jump || gp.jump,
-      attack: this.keyInput.attack || this.touchInput.attack || gp.attack,
-      dash: this.keyInput.dash || this.touchInput.dash || gp.dash,
+      attack: this.keyInput.attack || this.mouseInput.attack || this.touchInput.attack || gp.attack,
+      dash: this.keyInput.dash || this.mouseInput.dash || this.touchInput.dash || gp.dash,
       moveX: keyMove ? undefined : touchMove ? this.touchInput.moveX : gpMove ? gp.moveX : undefined,
       moveY: keyMove ? undefined : touchMove ? this.touchInput.moveY : gpMove ? gp.moveY : undefined,
       sprint: keyMove ? false : Boolean(this.touchInput.sprint || gp.sprint),
@@ -571,19 +589,21 @@ class AbyssApp {
     let gpJump = false;
     let gpAttack = false;
     let gpDash = false;
+    let gpSkill = false;
     try {
       const pads = navigator.getGamepads?.();
       const pad2 = pads?.[1];
       if (pad2 && pad2.connected) {
-        const ax = pad2.axes[0] ?? 0;
-        const ay = pad2.axes[1] ?? 0;
-        gpLeft = ax < -0.35 || Boolean(pad2.buttons[14]?.pressed);
-        gpRight = ax > 0.35 || Boolean(pad2.buttons[15]?.pressed);
-        gpUp = ay < -0.35 || Boolean(pad2.buttons[12]?.pressed);
-        gpDown = ay > 0.35 || Boolean(pad2.buttons[13]?.pressed);
-        gpAttack = Boolean(pad2.buttons[2]?.pressed || pad2.buttons[0]?.pressed);
-        gpJump = Boolean(pad2.buttons[1]?.pressed);
-        gpDash = Boolean(pad2.buttons[5]?.pressed || pad2.buttons[3]?.pressed);
+        const stick = applyRadialDeadzone(pad2.axes[0] ?? 0, pad2.axes[1] ?? 0, 0.22);
+        gpLeft = stick.x < -0.25 || Boolean(pad2.buttons[14]?.pressed);
+        gpRight = stick.x > 0.25 || Boolean(pad2.buttons[15]?.pressed);
+        gpUp = stick.y < -0.25 || Boolean(pad2.buttons[12]?.pressed);
+        gpDown = stick.y > 0.25 || Boolean(pad2.buttons[13]?.pressed);
+        // Align P2 gamepad layout with P1: X(2)=Attack, A(0)=Jump, B(1)=Dash, Y(3)=Skill
+        gpAttack = Boolean(pad2.buttons[2]?.pressed);
+        gpJump = Boolean(pad2.buttons[0]?.pressed);
+        gpDash = Boolean(pad2.buttons[1]?.pressed);
+        gpSkill = Boolean(pad2.buttons[3]?.pressed);
       }
     } catch {
       /* ignore browser gamepad permission quirks */
@@ -596,6 +616,7 @@ class AbyssApp {
       jump: this.p2KeyInput.jump || gpJump,
       attack: this.p2KeyInput.attack || gpAttack,
       dash: this.p2KeyInput.dash || gpDash,
+      skill: Boolean(this.p2KeyInput.skill || gpSkill),
     };
   }
 
@@ -609,8 +630,10 @@ class AbyssApp {
       attack: false,
       dash: false,
       crouch: false,
+      skill: false,
     };
     this.keyInput = { ...empty };
+    this.mouseInput = { attack: false, dash: false };
     this.p2KeyInput = { ...empty };
     this.touchInput = { ...empty };
     this.gamepadInput = { ...EMPTY_GAMEPAD_INPUT };
@@ -1272,24 +1295,37 @@ class AbyssApp {
           onUpdateAccessibility: (patch) => {
             accessibilityConfig.update(patch);
             if (this.world) accessibilityConfig.applyToWorld(this.world);
+            this.gamepad.syncDocumentFlags();
             if (patch.gamepadRumble !== undefined && patch.gamepadRumble > 0) {
-              this.vibrate(30);
+              if (this.gamepad.isConnected()) this.platform.vibrate(30);
+              else this.vibrate(30);
             }
             render();
           },
           onRebindKey: (action: ActionId, code: string) => {
             const res = inputBindings.rebind(action, code);
+            const loc = getLocale();
             if (!res.ok) {
               this.showToast(
-                res.reason === 'reserved' ? '该按键为系统保留键，无法改绑' : '无法绑定该按键',
+                res.reason === 'reserved'
+                  ? loc === 'en-US'
+                    ? 'That key is system-reserved and cannot be bound'
+                    : '该按键为系统保留键，无法改绑'
+                  : loc === 'en-US'
+                    ? 'Unable to bind that key'
+                    : '无法绑定该按键',
                 'warn',
               );
             } else {
               const swapped = res.swappedWith
-                ? `（已与「${ACTION_META[res.swappedWith].label}」互换）`
+                ? loc === 'en-US'
+                  ? ` (swapped with ${getActionLabel(res.swappedWith, loc)})`
+                  : `（已与「${getActionLabel(res.swappedWith, loc)}」互换）`
                 : '';
               this.showToast(
-                `已将「${ACTION_META[action].label}」设为 [${formatKeyCode(code)}]${swapped}`,
+                loc === 'en-US'
+                  ? `Bound ${getActionLabel(action, loc)} to [${formatKeyCode(code)}]${swapped}`
+                  : `已将「${getActionLabel(action, loc)}」设为 [${formatKeyCode(code)}]${swapped}`,
                 'info',
               );
             }
@@ -2920,21 +2956,28 @@ class AbyssApp {
       return;
     }
     this.scene = 'boon_draft';
+    this.draftOptions = [];
+    this.aspectDraftOptions = [];
     this.resetAllInputs();
     this.syncViewportMode();
     const cardsHtml = options
       .map(
         (r, i) => `
-          <button class="boon-card" data-relic-idx="${i}" type="button" style="border-color:${
+          <button class="boon-card" data-relic-idx="${i}" data-hotkey="${i + 1}" type="button" style="border-color:${
             r.rarity === 'cursed' ? '#ff4d6d' : r.rarity === 'epic' ? '#ffb038' : '#5ce6ff'
           }">
+            <span class="hotkey-badge">[${i + 1}]</span>
             <div style="font-size:28px">${r.icon}</div>
             <div style="font-size:16px;font-weight:900;color:#ffe6aa">${r.name}</div>
             <div class="badge-pill" style="font-size:10px;border-color:${
               r.rarity === 'cursed' ? '#ff4d6d' : '#ffd35c'
-            };color:${r.rarity === 'cursed' ? '#ff9eb0' : '#ffe6aa'}">${
-              r.rarity === 'cursed' ? '高危诅咒遗物' : r.rarity === 'epic' ? '史诗遗物' : '精良遗物'
-            }</div>
+            };color:${r.rarity === 'cursed' ? '#ff9eb0' : '#ffe6aa'}">${t(
+              r.rarity === 'cursed'
+                ? 'modal.relic.rarity.cursed'
+                : r.rarity === 'epic'
+                  ? 'modal.relic.rarity.epic'
+                  : 'modal.relic.rarity.rare',
+            )}</div>
             <div style="font-size:12px;color:#e8dff5;line-height:1.5">${r.desc}</div>
             <div style="font-size:11px;color:#ff8ea0;font-weight:700">${r.curseDesc}</div>
           </button>
@@ -2945,14 +2988,14 @@ class AbyssApp {
       <div class="modal-overlay" data-modal="relic-draft">
         <div class="gothic-panel" style="width:820px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:14px;">
           <div style="text-align:center">
-            <div style="font-size:12px;letter-spacing:0.22em;color:#ff8ea0">深渊祭坛 · 高风险高回报抉择</div>
-            <div style="font-size:24px;font-weight:900;color:#ffe6aa;margin-top:4px">选择一件深渊遗物</div>
+            <div style="font-size:12px;letter-spacing:0.22em;color:#ff8ea0">${t('modal.relic.eyebrow')}</div>
+            <div style="font-size:24px;font-weight:900;color:#ffe6aa;margin-top:4px">${t('modal.relic.title')}</div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
             ${cardsHtml}
           </div>
           <div style="text-align:center">
-            <button class="iron-btn" id="relic-skip-btn" type="button">婉拒诅咒，离开祭坛</button>
+            <button class="iron-btn" id="relic-skip-btn" type="button" data-back="1">${t('modal.relic.skip')}</button>
           </div>
         </div>
       </div>
@@ -3421,11 +3464,17 @@ class AbyssApp {
   // Boon Draft, Extract Decision, Victory Cards & Game Over
   // --------------------------------------------------------------------------
 
-  private openBoonDraft(origin: BoonOrigin, excludeIds: string[] = [], bonusRarity = 0): void {
+  private openBoonDraft(
+    origin: BoonOrigin,
+    excludeIds: string[] = [],
+    bonusRarity = 0,
+    lockMsOverride?: number,
+  ): void {
     if (!this.run) return;
     this.scene = 'boon_draft';
     this.aspectDraftOptions = [];
-    this.boonDraftUnlockAt = performance.now() + 450;
+    const lockMs = lockMsOverride === undefined ? 450 : Math.max(0, lockMsOverride);
+    this.boonDraftUnlockAt = lockMs > 0 ? performance.now() + lockMs : 0;
     this.resetAllInputs();
     this.syncViewportMode();
     this.updatePresence();
@@ -3872,18 +3921,18 @@ class AbyssApp {
     const hasNext = spec.floor < HERO_TRIAL_FLOORS;
     const linesHtml = r.rewardLines.map((l) => `<div style="font-size:13px;color:#ffe6aa">${l}</div>`).join('');
     this.modalLayer.innerHTML = `
-      <div class="contra-clear-modal" id="hero-trial-clear-modal" role="dialog" aria-modal="true">
-        <div class="ornate-panel contra-clear-card">
+      <div class="modal-overlay contra-clear-modal" id="hero-trial-clear-modal" data-modal="hero-trial-clear" role="dialog" aria-modal="true">
+        <div class="gothic-panel contra-clear-card">
           <div class="badge-pill" style="align-self:center;border-color:#5ce6ff;color:#b8f4ff">🏛️ ${spec.towerName} · ${spec.title}</div>
-          <h2 style="margin:0;color:#ffe69b;font-size:24px">${r.isMasterClear ? '👑 职业试炼塔登顶！' : '试炼通关！'}</h2>
-          <div style="font-size:12px;color:#d6c7e6">${spec.heroName} · ${payload.clearTimeSec.toFixed(1)}s · 最高连击 ${payload.maxCombo}</div>
+          <h2 style="margin:0;color:#ffe69b;font-size:24px">${r.isMasterClear ? t('trials.mastered') : t('modal.trial.repeat')}</h2>
+          <div style="font-size:12px;color:#d6c7e6">${spec.heroName} · ${payload.clearTimeSec.toFixed(1)}s · ${t('hud.combo', { count: payload.maxCombo })}</div>
           <div style="display:flex;flex-direction:column;gap:6px;padding:10px;background:rgba(16,12,26,0.75);border-radius:8px;border:1px solid rgba(255,210,76,0.35)">
             ${linesHtml}
           </div>
           <div class="contra-clear-actions">
-            ${hasNext ? `<button class="gold-btn" id="trial-next-btn" type="button">挑战第 ${spec.floor + 1} 层 ▶</button>` : ''}
-            <button class="iron-btn" id="trial-replay-btn" type="button">再战本层</button>
-            <button class="iron-btn" id="trial-hub-btn" type="button">返回破晓营地</button>
+            ${hasNext ? `<button class="bronze-btn primary" id="trial-next-btn" type="button" data-hotkey="Enter">${t('modal.trial.nextFloor', { floor: spec.floor + 1 })} ▶</button>` : ''}
+            <button class="iron-btn" id="trial-replay-btn" type="button">${t('modal.trial.replay')}</button>
+            <button class="iron-btn" id="trial-hub-btn" type="button" data-back="1">${t('modal.trial.returnHub')}</button>
           </div>
         </div>
       </div>
@@ -4127,8 +4176,8 @@ class AbyssApp {
     const coreLine = r.reforgeCores > 0 ? ` · +${r.reforgeCores} 重铸核心` : '';
 
     this.modalLayer.innerHTML = `
-      <div class="contra-clear-modal" id="contra-clear-modal" role="dialog" aria-modal="true">
-        <div class="ornate-panel contra-clear-card">
+      <div class="modal-overlay contra-clear-modal" id="contra-clear-modal" data-modal="contra-clear" role="dialog" aria-modal="true">
+        <div class="gothic-panel contra-clear-card">
           <div class="badge-pill" style="align-self:center;border-color:#ff7b4a;color:#ffd994">${stageTitle} · ${getContraSubModeDef(subMode).name}</div>
           <h2 style="margin:0;color:#ffe69b;font-size:24px">${titleText}</h2>
           <div class="contra-clear-rank" title="Rank ${r.rank}">${r.rank}</div>
@@ -4145,22 +4194,22 @@ class AbyssApp {
               <strong style="font-size:16px;color:#9ef7c8">${bestScore.toLocaleString()}</strong>
             </div>
             <div class="contra-clear-stat">
-              <span style="font-size:11px;color:#b8abc8">通关战利品</span>
-              <strong style="font-size:13px;color:#ffd24c">+${r.gold} 金币 · +${r.crystals} 💎 · +${r.shards} 残片${coreLine}</strong>
+              <span style="font-size:11px;color:#b8abc8">${t('demo.recapLoot')}</span>
+              <strong style="font-size:13px;color:#ffd24c">+${r.gold} 🪙 · +${r.crystals} 💎 · +${r.shards} 🔷${coreLine}</strong>
             </div>
             <div class="contra-clear-stat">
-              <span style="font-size:11px;color:#b8abc8">成长经验</span>
-              <strong style="font-size:13px;color:#8ce9ff">+${r.battlePassXp} 战令XP · +${engRes.settlement.xpGained} 精通XP</strong>
+              <span style="font-size:11px;color:#b8abc8">${t('bp.title')}</span>
+              <strong style="font-size:13px;color:#8ce9ff">+${r.battlePassXp} BP XP · +${engRes.settlement.xpGained} Mastery XP</strong>
             </div>
           </div>
           <div class="contra-clear-actions">
             ${
               hasNext
-                ? `<button class="gold-btn" id="contra-next-btn" type="button">${t('contra.clear.nextStage')} ▶</button>`
+                ? `<button class="bronze-btn primary" id="contra-next-btn" type="button" data-hotkey="Enter">${t('contra.clear.nextStage')} ▶</button>`
                 : ''
             }
             <button class="iron-btn" id="contra-replay-btn" type="button">${t('contra.clear.replay')}</button>
-            <button class="iron-btn" id="contra-hub-btn" type="button">${t('contra.clear.returnHub')}</button>
+            <button class="iron-btn" id="contra-hub-btn" type="button" data-back="1">${t('contra.clear.returnHub')}</button>
           </div>
         </div>
       </div>
@@ -4707,10 +4756,22 @@ class AbyssApp {
     };
     window.addEventListener('pointerdown', unlockOnce, { passive: true });
     window.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       this.audio.unlock();
       if (document.querySelector('.keybind-btn.is-listening')) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        if (e.code === 'Escape') {
+          target.blur();
+        }
+        return;
+      }
 
       if (
         this.platform.canToggleFullscreen &&
@@ -4722,6 +4783,7 @@ class AbyssApp {
         return;
       }
       if (inputBindings.matches('pause', e.code)) {
+        if (e.repeat) return;
         if (this.scene === 'combat' && this.world) {
           if (this.paused) {
             // Esc inside a sub-dialog of the pause menu (settings, abandon confirm) backs out of it first.
@@ -4737,6 +4799,7 @@ class AbyssApp {
       if (this.paused) return;
 
       if (this.scene === 'boon_draft') {
+        if (e.repeat) return;
         if (this.aspectDraftOptions.length > 0) {
           if (performance.now() < this.aspectDraftUnlockAt) {
             if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
@@ -4751,6 +4814,7 @@ class AbyssApp {
           }
           return;
         }
+        if (this.draftOptions.length === 0) return;
         if (performance.now() < this.boonDraftUnlockAt) {
           if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
             e.preventDefault();
@@ -4770,7 +4834,7 @@ class AbyssApp {
       }
       this.setKeyInput(e.code, true);
 
-      if (this.scene === 'combat' && this.world) {
+      if (this.scene === 'combat' && this.world && !e.repeat) {
         if (inputBindings.matches('skill1', e.code)) {
           this.hud?.triggerButtonPress('1');
           this.world.triggerSkill(0);
@@ -4793,9 +4857,17 @@ class AbyssApp {
         } else if (inputBindings.matches('potionMp', e.code)) {
           this.hud?.triggerButtonPress('pot-mp');
           this.world.usePotion('mp');
-        } else if (this.world.roomMode === 'contra_assault' && e.code === 'KeyR' && !e.repeat) {
+        } else if (
+          this.world.roomMode === 'contra_assault' &&
+          e.code === 'KeyR' &&
+          !inputBindings.hasPrimaryBinding('KeyR')
+        ) {
           this.world.swapContraWeapon();
-        } else if (this.world.roomMode === 'contra_assault' && e.code === 'KeyB' && !e.repeat) {
+        } else if (
+          this.world.roomMode === 'contra_assault' &&
+          e.code === 'KeyB' &&
+          !inputBindings.hasPrimaryBinding('KeyB')
+        ) {
           this.world.triggerNovaBomb();
         }
       }
@@ -4810,7 +4882,7 @@ class AbyssApp {
 
   /**
    * Keyboard + mouse play on desktop: left button attacks (hold for combos), right button
-   * dodges. Only in combat with the keyboard layout, never when the click lands on a HUD button.
+   * dodges. Only triggers when clicking directly on the live combat canvas with zero open modals.
    */
   private bindMouseCombat(): void {
     const viewport = this.appRoot.querySelector<HTMLElement>('.stage-viewport');
@@ -4818,25 +4890,39 @@ class AbyssApp {
     const mouseActive = (e: MouseEvent): boolean => {
       if (this.scene !== 'combat' || !this.world || this.paused) return false;
       if (this.touchLayoutActive()) return false;
-      const t = e.target as HTMLElement | null;
-      if (t?.closest('button, a, input, select, textarea, [role="button"], .modal-overlay')) return false;
-      return true;
+      if (this.modalLayer.childElementCount > 0) return false;
+      return e.target === this.canvas;
     };
     // Mouse events (not pointer events) so each button reports its own press and release.
     viewport.addEventListener('mousedown', (e) => {
       if (!mouseActive(e)) return;
       if (e.button === 0) {
-        this.keyInput.attack = true;
+        if (
+          !this.keyInput.left &&
+          !this.keyInput.right &&
+          this.world &&
+          (this.world.player.state === 'idle' || this.world.player.state === 'walk')
+        ) {
+          const rect = this.canvas.getBoundingClientRect();
+          if (rect.width > 0) {
+            const stageX = ((e.clientX - rect.left) / rect.width) * STAGE_W;
+            const heroScreenX = this.world.player.x - this.world.cameraX;
+            if (Math.abs(stageX - heroScreenX) > 28) {
+              this.world.player.facing = stageX >= heroScreenX ? 1 : -1;
+            }
+          }
+        }
+        this.mouseInput.attack = true;
         this.inputLatch.attack = true;
       } else if (e.button === 2) {
-        this.keyInput.dash = true;
+        this.mouseInput.dash = true;
         this.inputLatch.dash = true;
       } else return;
       e.preventDefault();
     });
     window.addEventListener('mouseup', (e) => {
-      if (e.button === 0) this.keyInput.attack = false;
-      else if (e.button === 2) this.keyInput.dash = false;
+      if (e.button === 0) this.mouseInput.attack = false;
+      else if (e.button === 2) this.mouseInput.dash = false;
     });
     viewport.addEventListener('contextmenu', (e) => {
       if (this.scene === 'combat') e.preventDefault();
@@ -4844,7 +4930,7 @@ class AbyssApp {
   }
 
   private setKeyInput(code: string, down: boolean): void {
-    // Local 2P same-screen controls (Arrow keys + Numpad 1/2/3/0) when local_2p Co-op is enabled
+    // Local 2P same-screen controls (Arrow keys + Numpad 1/2/3/4/0, plus TKL Comma/Period/Slash/Semicolon)
     const local2p = Boolean(
       this.save.coopConfig?.enabled && this.save.coopConfig.controlMode === 'local_2p',
     );
@@ -4853,13 +4939,28 @@ class AbyssApp {
       if (code === 'ArrowRight') { this.p2KeyInput.right = down; return; }
       if (code === 'ArrowUp') { this.p2KeyInput.up = down; return; }
       if (code === 'ArrowDown') { this.p2KeyInput.down = down; return; }
-      if (code === 'Numpad1' || code === 'Numpad0') { this.p2KeyInput.attack = down; return; }
-      if (code === 'Numpad2') { this.p2KeyInput.jump = down; return; }
-      if (code === 'Numpad3') { this.p2KeyInput.dash = down; return; }
+      if (code === 'Numpad1' || code === 'Numpad0' || (code === 'Comma' && !inputBindings.hasPrimaryBinding('Comma'))) {
+        this.p2KeyInput.attack = down;
+        return;
+      }
+      if (code === 'Numpad2' || (code === 'Period' && !inputBindings.hasPrimaryBinding('Period'))) {
+        this.p2KeyInput.jump = down;
+        return;
+      }
+      if (code === 'Numpad3' || (code === 'Slash' && !inputBindings.hasPrimaryBinding('Slash'))) {
+        this.p2KeyInput.dash = down;
+        return;
+      }
+      if (code === 'Numpad4' || (code === 'Semicolon' && !inputBindings.hasPrimaryBinding('Semicolon'))) {
+        this.p2KeyInput.skill = down;
+        return;
+      }
     }
-    if (code === 'KeyC') {
-      this.keyInput.crouch = down;
-      return;
+    if (code === 'KeyC' && !inputBindings.hasPrimaryBinding('KeyC')) {
+      if (!down || this.world?.roomMode === 'contra_assault') {
+        this.keyInput.crouch = down;
+      }
+      if (this.world?.roomMode === 'contra_assault') return;
     }
     if (inputBindings.matches('moveLeft', code)) this.keyInput.left = down;
     else if (inputBindings.matches('moveRight', code)) this.keyInput.right = down;
@@ -5013,8 +5114,131 @@ class AbyssApp {
           setAccessibility(patch: Partial<AccessibilityConfig>): AccessibilityConfig {
             const next = accessibilityConfig.update(patch);
             if (self.world) accessibilityConfig.applyToWorld(self.world);
+            self.gamepad.syncDocumentFlags();
             self.syncHudControlHints();
             return next;
+          },
+          /** Opens Star Map directly (creating a clean ephemeral run if needed). */
+          openStarMap(): boolean {
+            if (!self.run) {
+              const talents = computeTalentBonuses(self.save.talents);
+              const potionMax = 3 + talents.potionMaxBonus;
+              self.run = {
+                map: generateRunMap({ seed: 3300 }),
+                classId: self.save.selectedClass,
+                difficultyId: 'normal',
+                isDaily: false,
+                hpRatio: 1,
+                mpRatio: 1,
+                awakeningCharge: 35,
+                potions: { hp: potionMax, mp: potionMax },
+                potionMax,
+                rerollsLeft: 1 + talents.rerolls,
+                reviveCoins: 0,
+                adReviveUsed: true,
+                gold: 120,
+                crystalsEarned: 0,
+                soulsEarned: 0,
+                itemsLooted: [],
+                boonIds: [],
+                duoIds: [],
+                campBonusAtkPct: 0,
+                endlessDepth: 0,
+                extractionMult: 1,
+                kills: 0,
+                elitesKilled: 0,
+                bossesKilled: 0,
+                pillarsCleared: 0,
+                treasureGoblinsKilled: 0,
+                maxCombo: 0,
+                duosTriggered: 0,
+                challenge: null,
+              };
+            }
+            self.enterMap();
+            return self.scene === 'map';
+          },
+          /** Opens Boon Draft modal directly for deterministic keyboard/layout QA. */
+          openBoonDraft(lockMs = 0): boolean {
+            if (!self.run) {
+              const talents = computeTalentBonuses(self.save.talents);
+              const potionMax = 3 + talents.potionMaxBonus;
+              self.run = {
+                map: generateRunMap({ seed: 3301 }),
+                classId: self.save.selectedClass,
+                difficultyId: 'normal',
+                isDaily: false,
+                hpRatio: 1,
+                mpRatio: 1,
+                awakeningCharge: 35,
+                potions: { hp: potionMax, mp: potionMax },
+                potionMax,
+                rerollsLeft: 2,
+                reviveCoins: 0,
+                adReviveUsed: true,
+                gold: 120,
+                crystalsEarned: 0,
+                soulsEarned: 0,
+                itemsLooted: [],
+                boonIds: [],
+                duoIds: [],
+                campBonusAtkPct: 0,
+                endlessDepth: 0,
+                extractionMult: 1,
+                kills: 0,
+                elitesKilled: 0,
+                bossesKilled: 0,
+                pillarsCleared: 0,
+                treasureGoblinsKilled: 0,
+                maxCombo: 0,
+                duosTriggered: 0,
+                challenge: null,
+              };
+            }
+            self.openBoonDraft('combat', [], 0, lockMs);
+            return self.scene === 'boon_draft';
+          },
+          /** Opens Settings modal directly and optionally selects a tab (`av`|`a11y`|`controls`|`saves`). */
+          openSettings(tab?: 'av' | 'a11y' | 'controls' | 'saves'): boolean {
+            const onClose = () => {
+              if (self.scene === 'combat' && self.paused) self.openPauseMenu();
+              else self.modalLayer.innerHTML = '';
+            };
+            self.openSettings(onClose);
+            if (tab) {
+              self.modalLayer.querySelector<HTMLButtonElement>(`[data-settings-tab="${tab}"]`)?.click();
+            }
+            return Boolean(self.modalLayer.querySelector('[data-modal="settings"]'));
+          },
+          /** Rebinds an action key programmatically and refreshes combat HUD labels. */
+          rebindAction(action: ActionId, code: string) {
+            const res = inputBindings.rebind(action, code);
+            self.syncHudControlHints();
+            return res;
+          },
+          /** Resets all key bindings to defaults and refreshes combat HUD labels. */
+          resetBindings(): boolean {
+            inputBindings.reset();
+            self.syncHudControlHints();
+            return true;
+          },
+          /** Returns current player combat state snapshot for live input/click-through/crouch verification. */
+          getPlayerState() {
+            const p = self.world?.player;
+            if (!p) return null;
+            return {
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              state: p.state,
+              facing: p.facing,
+              hp: p.hp,
+              maxHp: p.maxHp,
+              mp: p.mp,
+              awakeningCharge: p.awakeningCharge,
+              crouching: Boolean(p.crouching),
+              aimAngle: p.aimAngle ?? 0,
+            };
           },
         }),
         }),

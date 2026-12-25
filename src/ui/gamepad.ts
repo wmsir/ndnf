@@ -43,6 +43,10 @@ export interface GamepadCallbacks {
   onSkill: (slotIndex: number) => void;
   /** Drink an HP or MP potion. */
   onPotion: (kind: 'hp' | 'mp') => void;
+  /** Iron Assault: swap active / reserve special weapon (D-Pad Left). */
+  onSwapWeapon?: () => void;
+  /** Iron Assault: trigger Nova Screen Bomb (D-Pad Right). */
+  onNovaBomb?: () => void;
   /** Toggle pause in combat (or resume from pause modal). */
   onPause: () => void;
   /** Back/cancel navigation (dismiss modal, hub->title, title->exit prompt). */
@@ -213,7 +217,9 @@ const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
   'a[href]',
   'input:not([disabled]):not([type="hidden"])',
+  'textarea:not([disabled])',
   'select:not([disabled])',
+  '[role="button"]:not([disabled]):not([aria-disabled="true"])',
   '.daily-toggle-card',
   '[data-focusable]:not([disabled])',
 ].join(', ');
@@ -390,6 +396,8 @@ export class GamepadManager {
       if (justPressed(BTN_RT, TRIGGER_THRESHOLD)) this.callbacks.onSkill(4);
       if (justPressed(BTN_DPAD_UP)) this.callbacks.onPotion('hp');
       if (justPressed(BTN_DPAD_DOWN)) this.callbacks.onPotion('mp');
+      if (justPressed(BTN_DPAD_LEFT)) this.callbacks.onSwapWeapon?.();
+      if (justPressed(BTN_DPAD_RIGHT)) this.callbacks.onNovaBomb?.();
       if (justPressed(BTN_START)) this.callbacks.onPause();
     } else {
       this.lastInput = { ...EMPTY_GAMEPAD_INPUT };
@@ -596,18 +604,31 @@ export class GamepadManager {
   }
 
   private cycleTabBar(scope: HTMLElement, delta: -1 | 1): void {
-    const bars = Array.from(scope.querySelectorAll<HTMLElement>('.hub-nav'));
-    const bar = bars.find(isElementVisible);
-    if (!bar) return;
-    const tabs = Array.from(bar.querySelectorAll<HTMLButtonElement>('.hub-tab-btn:not([disabled])')).filter(
-      isElementVisible,
-    );
-    if (tabs.length < 2) return;
-    const activeIdx = Math.max(0, tabs.findIndex((t) => t.classList.contains('active')));
-    const next = tabs[(activeIdx + delta + tabs.length) % tabs.length];
-    if (next) {
-      next.click();
-      this.lastScopeEl = null;
+    const barSelectors = [
+      { bar: '.settings-tabs', tab: '.settings-tab-btn:not([disabled])' },
+      { bar: '.store-tabs', tab: '.store-tab-btn:not([disabled])' },
+      { bar: '.codex-tabs', tab: '.codex-tab-btn:not([disabled])' },
+      { bar: '.hub-subnav', tab: '.hub-subtab-btn:not([disabled])' },
+      { bar: '.hub-nav', tab: '.hub-tab-btn:not([disabled])' },
+    ];
+    for (const pair of barSelectors) {
+      const bars = Array.from(scope.querySelectorAll<HTMLElement>(pair.bar));
+      const bar = bars.find(isElementVisible);
+      if (!bar) continue;
+      const tabs = Array.from(bar.querySelectorAll<HTMLButtonElement>(pair.tab)).filter(isElementVisible);
+      if (tabs.length < 2) continue;
+      const activeIdx = Math.max(
+        0,
+        tabs.findIndex(
+          (tab) => tab.classList.contains('active') || tab.getAttribute('aria-selected') === 'true',
+        ),
+      );
+      const next = tabs[(activeIdx + delta + tabs.length) % tabs.length];
+      if (next) {
+        next.click();
+        this.lastScopeEl = null;
+      }
+      return;
     }
   }
 
@@ -641,7 +662,7 @@ export class GamepadManager {
     this.callbacks.onDeviceChange?.(next, this.getGlyphStyle());
   }
 
-  private syncDocumentFlags(): void {
+  public syncDocumentFlags(): void {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
     root.dataset.inputDevice = this.activeDevice;

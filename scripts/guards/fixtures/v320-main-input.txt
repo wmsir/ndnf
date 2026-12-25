@@ -1,0 +1,137 @@
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('keydown', (e) => {
+      this.audio.unlock();
+      if (document.querySelector('.keybind-btn.is-listening')) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      if (
+        this.platform.canToggleFullscreen &&
+        this.platform.kind === 'desktop' &&
+        (e.code === 'F11' || (e.code === 'Enter' && e.altKey))
+      ) {
+        e.preventDefault();
+        if (!e.repeat) this.toggleFullscreen();
+        return;
+      }
+      if (inputBindings.matches('pause', e.code)) {
+        if (this.scene === 'combat' && this.world) {
+          if (this.paused) {
+            // Esc inside a sub-dialog of the pause menu (settings, abandon confirm) backs out of it first.
+            const backTarget = findBackTarget(this.modalLayer);
+            if (backTarget && backTarget.id !== 'pause-resume') backTarget.click();
+            else this.resumeFromPause();
+          } else this.openPauseMenu();
+        } else if (e.code === 'Escape') {
+          this.handleBack();
+        }
+        return;
+      }
+      if (this.paused) return;
+
+      if (this.scene === 'boon_draft') {
+        if (this.aspectDraftOptions.length > 0) {
+          if (performance.now() < this.aspectDraftUnlockAt) {
+            if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+              e.preventDefault();
+            }
+            return;
+          }
+          if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+            const idx = Number(e.code.replace('Digit', '')) - 1;
+            const asp = this.aspectDraftOptions[idx];
+            if (asp) this.pickAspectOption(asp);
+          }
+          return;
+        }
+        if (performance.now() < this.boonDraftUnlockAt) {
+          if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+            e.preventDefault();
+          }
+          return;
+        }
+        if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+          const idx = Number(e.code.replace('Digit', '')) - 1;
+          const opt = this.draftOptions[idx];
+          if (opt) this.pickBoonOption(opt);
+        }
+        return;
+      }
+
+      if (this.scene === 'combat' && e.code === 'Space') {
+        e.preventDefault();
+      }
+      this.setKeyInput(e.code, true);
+
+      if (this.scene === 'combat' && this.world) {
+        if (inputBindings.matches('skill1', e.code)) {
+          this.hud?.triggerButtonPress('1');
+          this.world.triggerSkill(0);
+        } else if (inputBindings.matches('skill2', e.code)) {
+          this.hud?.triggerButtonPress('2');
+          this.world.triggerSkill(1);
+        } else if (inputBindings.matches('skill3', e.code)) {
+          this.hud?.triggerButtonPress('3');
+          this.world.triggerSkill(2);
+        } else if (inputBindings.matches('skill4', e.code)) {
+          this.hud?.triggerButtonPress('4');
+          this.world.triggerSkill(3);
+        } else if (inputBindings.matches('awakening', e.code)) {
+          e.preventDefault();
+          this.hud?.triggerButtonPress('5');
+          this.world.triggerSkill(4);
+        } else if (inputBindings.matches('potionHp', e.code)) {
+          this.hud?.triggerButtonPress('pot-hp');
+          this.world.usePotion('hp');
+        } else if (inputBindings.matches('potionMp', e.code)) {
+          this.hud?.triggerButtonPress('pot-mp');
+          this.world.usePotion('mp');
+        } else if (this.world.roomMode === 'contra_assault' && e.code === 'KeyR' && !e.repeat) {
+          this.world.swapContraWeapon();
+        } else if (this.world.roomMode === 'contra_assault' && e.code === 'KeyB' && !e.repeat) {
+          this.world.triggerNovaBomb();
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.setKeyInput(e.code, false);
+    });
+
+    this.bindMouseCombat();
+  }
+
+  /**
+   * Keyboard + mouse play on desktop: left button attacks (hold for combos), right button
+   * dodges. Only in combat with the keyboard layout, never when the click lands on a HUD button.
+   */
+  private bindMouseCombat(): void {
+    const viewport = this.appRoot.querySelector<HTMLElement>('.stage-viewport');
+    if (!viewport) return;
+    const mouseActive = (e: MouseEvent): boolean => {
+      if (this.scene !== 'combat' || !this.world || this.paused) return false;
+      if (this.touchLayoutActive()) return false;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest('button, a, input, select, textarea, [role="button"], .modal-overlay')) return false;
+      return true;
+    };
+    // Mouse events (not pointer events) so each button reports its own press and release.
+    viewport.addEventListener('mousedown', (e) => {
+      if (!mouseActive(e)) return;
+      if (e.button === 0) {
+        this.keyInput.attack = true;
+        this.inputLatch.attack = true;
+      } else if (e.button === 2) {
+        this.keyInput.dash = true;
+        this.inputLatch.dash = true;
+      } else return;
+      e.preventDefault();
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.keyInput.attack = false;
+      else if (e.button === 2) this.keyInput.dash = false;
+    });
+    viewport.addEventListener('contextmenu', (e) => {
+      if (this.scene === 'combat') e.preventDefault();
+    });
+  }

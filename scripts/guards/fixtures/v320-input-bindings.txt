@@ -1,0 +1,39 @@
+export const ACTION_META: Record<ActionId, { label: string; group: ActionGroup; rebindable: boolean }> = {
+  moveUp: { label: '向上移动', group: 'move', rebindable: true },
+  moveDown: { label: '向下移动', group: 'move', rebindable: true },
+  moveLeft: { label: '向左移动', group: 'move', rebindable: true },
+  moveRight: { label: '向右移动', group: 'move', rebindable: true },
+  attack: { label: '普通攻击（4段连招）', group: 'combat', rebindable: true },
+  jump: { label: '跳跃（滞空↓+普攻下劈）', group: 'combat', rebindable: true },
+  dash: { label: '无敌闪避 / 极限闪避', group: 'combat', rebindable: true },
+  skill1: { label: '技能 1', group: 'skill', rebindable: true },
+  skill2: { label: '技能 2', group: 'skill', rebindable: true },
+  skill3: { label: '技能 3', group: 'skill', rebindable: true },
+  skill4: { label: '技能 4', group: 'skill', rebindable: true },
+  awakening: { label: '深渊觉醒奥义', group: 'skill', rebindable: true },
+  potionHp: { label: '生命药水', group: 'skill', rebindable: true },
+  potionMp: { label: '魔力药水', group: 'skill', rebindable: true },
+  pause: { label: '暂停 / 返回', group: 'system', rebindable: false },
+};
+
+export const DEFAULT_KEY_BINDINGS: Record<ActionId, readonly string[]> = {
+
+    return formatKeyCode(this.getPrimaryCode(action));
+  }
+
+  /** Builds an accurate bottom HUD / title control-hint bar reflecting real bindings or gamepad glyphs. */
+  buildCombatHintLine(device: InputDeviceKind = 'kb', glyph: GamepadGlyphStyle = 'xbox'): string {
+    if (device === 'gamepad') {
+      const g = GAMEPAD_ACTION_LABELS[glyph];
+      return `左摇杆移动 · ${g.attack}普攻 · ${g.jump}跳 · ${g.dash}闪避 · ${g.skill1}/${g.skill2}/${g.skill3}/${g.skill4}技能 · ${g.awakening}觉醒 · ${g.potionHp}/${g.potionMp}药水`;
+    }
+    const atk = this.formatActionHint('attack');
+    const jmp = this.formatActionHint('jump');
+    const dsh = this.formatActionHint('dash');
+    const s1 = this.formatActionHint('skill1');
+    const s5 = this.formatActionHint('awakening');
+    const hp = this.formatActionHint('potionHp');
+    const mp = this.formatActionHint('potionMp');
+    return `WASD移动 · ${atk}/左键普攻 · ${jmp}跳 · ${dsh}/右键闪避 · ${s1}~${s5}技能/觉醒 · ${hp}/${mp}药水`;
+  }
+

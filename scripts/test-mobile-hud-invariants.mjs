@@ -286,7 +286,9 @@ async function enterHub(page) {
 
 async function dismissRotateHint(page) {
   await page.evaluate(() => {
-    const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('\u4ecd\u4ee5\u7ad6\u5c4f\u7ee7\u7eed'));
+    const b =
+      document.querySelector('#portrait-guard-continue') ||
+      [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('\u4ecd\u4ee5\u7ad6\u5c4f\u7ee7\u7eed'));
     if (b) b.click();
   });
 }
@@ -831,6 +833,302 @@ async function assaultChecks(browser, vp) {
   }
 }
 
+async function mouseClickThroughChecks(page, vp) {
+  const where = `${vp.id}/mouse-click-through`;
+  if (!(await hasHook(page, 'getPlayerState')) || !(await hasHook(page, 'getInputState'))) {
+    fail(where, 'window.__ABYSS_DEBUG__.qa.getPlayerState() or .getInputState() is missing (needs ?qa=1).');
+    return;
+  }
+  // Wait for player to settle idle
+  await page.waitForTimeout(350);
+  const targets = ['.hud-player-box', '.hud-minimap-bar', '.hud-skill-dock', '#hud-kb-hint'];
+  for (const sel of targets) {
+    const box = await page.evaluate((s) => {
+      const el = document.querySelector(s);
+      if (!el || !window.__hudGate.shown(el)) return null;
+      const r = el.getBoundingClientRect();
+      // Pick a non-button point inside the container (top-left inner padding) to test container click-through
+      return { x: r.left + Math.min(10, r.width * 0.15), y: r.top + Math.min(10, r.height * 0.25) };
+    }, sel);
+    if (!box) continue;
+    for (const button of ['left', 'right']) {
+      await page.mouse.click(box.x, box.y, { button });
+      await page.waitForTimeout(60);
+      const res = await page.evaluate(() => ({
+        neutral: window.__ABYSS_DEBUG__.inputNeutral,
+        st: (window.__ABYSS_DEBUG__.qa?.getPlayerState ?? window.__ABYSS_DEBUG__.getPlayerState)(),
+      }));
+      if (res.neutral === false) fail(where, `${button}-click on ${sel} leaked into combat input (inputNeutral=false).`);
+      if (res.st?.state === 'attack' || res.st?.state === 'dash') {
+        fail(where, `${button}-click on non-button HUD container ${sel} triggered player state "${res.st.state}" (click-through bug).`);
+      }
+    }
+  }
+}
+
+async function inputFocusHotkeyLeakChecks(browser, vp) {
+  const where = `${vp.id}/input-focus-leak`;
+  const { ctx, page } = await boot(browser, vp);
+  try {
+    await enterHub(page);
+    const probeInput = async (sel, label) => {
+      const ok = await page.evaluate((s) => {
+        const el = document.querySelector(s);
+        if (!el || !window.__hudGate.shown(el)) return false;
+        el.focus();
+        el.value = '';
+        return true;
+      }, sel);
+      if (!ok) return false;
+      for (const code of ['KeyW', 'KeyJ', 'Digit1', 'KeyP']) {
+        await page.keyboard.press(code);
+      }
+      await page.waitForTimeout(80);
+      const out = await page.evaluate((s) => {
+        const el = document.querySelector(s);
+        return {
+          val: (el?.value ?? '').toLowerCase(),
+          scene: window.__ABYSS_DEBUG__?.scene,
+          modalCount: document.querySelectorAll('#modal-layer .modal-overlay').length,
+        };
+      }, sel);
+      if (!out.val.includes('w') || !out.val.includes('j') || !out.val.includes('1')) {
+        fail(where, `${label} (${sel}) did not receive typed keys cleanly (got "${out.val}").`);
+      }
+      if (out.scene !== 'hub' || out.modalCount > 0) {
+        fail(where, `typing in ${label} (${sel}) leaked hotkeys (scene=${out.scene}, modals=${out.modalCount}).`);
+      }
+      return true;
+    };
+
+    // 1. Co-op room code input on Hub Expedition (enable 2P panel if collapsed)
+    const coopVisible = await page.evaluate(() => Boolean(document.querySelector('#hub-coop-code-input')));
+    if (!coopVisible) {
+      await page.evaluate(() => document.querySelector('#hub-coop-toggle')?.click());
+      await page.waitForTimeout(180);
+    }
+    const sawCoop = await probeInput('#hub-coop-code-input', 'co-op code');
+    if (!sawCoop) fail(where, '#hub-coop-code-input not visible even after clicking #hub-coop-toggle.');
+    // Also verify focused <select> (#hub-coop-partner) does not leak hotkeys
+    await page.evaluate(() => document.querySelector('#hub-coop-partner')?.focus());
+    await page.keyboard.press('KeyP');
+    await page.waitForTimeout(60);
+    const selectLeak = await page.evaluate(() => document.querySelectorAll('#modal-layer .modal-overlay').length);
+    if (selectLeak > 0) fail(where, 'pressing KeyP while <select id="hub-coop-partner"> was focused leaked pause hotkey.');
+
+    // 2. Cloud save transfer textarea/input (#hub-cloud-code-in) on Chronicle -> Leaderboard
+    await page.evaluate(() => document.querySelector('[data-hub-tab="chronicle"]')?.click());
+    await page.waitForTimeout(160);
+    await page.evaluate(() => document.querySelector('[data-hub-tab="leaderboard"]')?.click());
+    await page.waitForTimeout(200);
+    const sawCloud = await probeInput('#hub-cloud-code-in', 'cloud transfer code');
+    if (!sawCloud) fail(where, '#hub-cloud-code-in not visible on Hub Leaderboard tab.');
+
+    // 3. Store Redeem input (#redeem-input) when enabled by channel policy
+    await page.evaluate(() => document.querySelector('[data-hub-tab="store"], [data-hub-tab="wardrobe"]')?.click());
+    await page.waitForTimeout(200);
+    const sawRedeem = await probeInput('#redeem-input', 'redeem code');
+    if (!sawRedeem) notes.push(`${where}: #redeem-input hidden by desktop buyout channel policy`);
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function screensOverflowAndControlsChecks(browser, vp) {
+  const where = `${vp.id}/screens`;
+  const { ctx, page } = await boot(browser, vp);
+  try {
+    await enterHub(page);
+    // 1. Hub primary tabs (Expedition, Forge, Camp, Chronicle, Store/Wardrobe, BattlePass): 0 horizontal overflow
+    const tabIds = await page.evaluate(() => [...document.querySelectorAll('[data-hub-tab]')].map((b) => b.getAttribute('data-hub-tab')).filter(Boolean));
+    for (const tid of [...new Set(tabIds)]) {
+      await page.evaluate((id) => document.querySelector(`[data-hub-tab="${id}"]`)?.click(), tid);
+      await page.waitForTimeout(160);
+      const ov = await page.evaluate(() => (document.documentElement.scrollWidth > innerWidth + 1 ? `${document.documentElement.scrollWidth} > ${innerWidth}` : null));
+      if (ov) fail(where, `Hub tab "${tid}" overflows viewport horizontally (${ov}).`);
+    }
+
+    // 2. Settings tabs on Landscape 844x390 (>=28px tall & clickable) + HUD Scale 150% + 0 overflow
+    if (await hasHook(page, 'openSettings')) {
+      await page.evaluate(() => (window.__ABYSS_DEBUG__.qa?.openSettings ?? window.__ABYSS_DEBUG__.openSettings)('av'));
+    } else {
+      await page.evaluate(() => document.querySelector('#hub-settings-btn')?.click());
+    }
+    await page.waitForTimeout(200);
+    const setCheck = await page.evaluate(() => {
+      const tabs = document.querySelector('.settings-tabs');
+      const r = tabs ? tabs.getBoundingClientRect() : null;
+      return {
+        ov: document.documentElement.scrollWidth > innerWidth + 1 ? `${document.documentElement.scrollWidth} > ${innerWidth}` : null,
+        tabsH: r ? Math.round(r.height) : 0,
+      };
+    });
+    if (setCheck.ov) fail(where, `Settings modal overflows viewport horizontally (${setCheck.ov}).`);
+    if (vp.id === 'landscape') {
+      if (setCheck.tabsH < 28) fail(where, `Landscape .settings-tabs squashed to ${setCheck.tabsH}px tall (min 28px).`);
+      await page.click('[data-settings-tab="a11y"]');
+      await page.waitForTimeout(150);
+      const a11yActive = await page.evaluate(() => {
+        const b = document.querySelector('[data-settings-tab="a11y"]');
+        return Boolean(b && (b.classList.contains('active') || b.getAttribute('aria-selected') === 'true'));
+      });
+      if (!a11yActive) fail(where, 'clicking [data-settings-tab="a11y"] on landscape 844x390 did not activate tab.');
+    }
+    if (await hasHook(page, 'setAccessibility')) {
+      await page.evaluate(() => (window.__ABYSS_DEBUG__.qa?.setAccessibility ?? window.__ABYSS_DEBUG__.setAccessibility)({ hudScale: 1.5 }));
+      await page.waitForTimeout(120);
+      const scaleCheck = await page.evaluate(() => ({
+        attr: document.documentElement.dataset.hudScale,
+        cssVar: getComputedStyle(document.documentElement).getPropertyValue('--hud-scale').trim(),
+      }));
+      if (scaleCheck.attr !== '1.5' || scaleCheck.cssVar !== '1.5') {
+        fail(where, `HUD Scale 150% did not apply cleanly (data-hud-scale="${scaleCheck.attr}", --hud-scale="${scaleCheck.cssVar}").`);
+      }
+      await page.evaluate(() => (window.__ABYSS_DEBUG__.qa?.setAccessibility ?? window.__ABYSS_DEBUG__.setAccessibility)({ hudScale: 1 }));
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(160);
+
+    // 3. Star Map: 0 overflow & .map-graph-area height >= 180px (especially Portrait 390x844!)
+    if (!(await hasHook(page, 'openStarMap'))) {
+      fail(where, 'window.__ABYSS_DEBUG__.qa.openStarMap() is missing (needs ?qa=1).');
+      return;
+    }
+    await page.evaluate(() => (window.__ABYSS_DEBUG__.qa?.openStarMap ?? window.__ABYSS_DEBUG__.openStarMap)());
+    await page.waitForFunction(() => window.__ABYSS_DEBUG__?.scene === 'map', null, { timeout: 10000 });
+    await page.waitForTimeout(250);
+    const mapCheck = await page.evaluate(() => {
+      const area = document.querySelector('.map-graph-area');
+      const r = area ? area.getBoundingClientRect() : null;
+      return {
+        ov: document.documentElement.scrollWidth > innerWidth + 1 ? `${document.documentElement.scrollWidth} > ${innerWidth}` : null,
+        graphH: r ? Math.round(r.height) : 0,
+      };
+    });
+    if (mapCheck.ov) fail(where, `Star Map overflows viewport horizontally (${mapCheck.ov}).`);
+    if (mapCheck.graphH < 180) fail(where, `Star Map .map-graph-area collapsed to ${mapCheck.graphH}px tall (min 180px).`);
+    await shot(page, `${vp.id}-starmap`);
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function modalKeyboardContractChecks(browser, vp) {
+  const where = `${vp.id}/modal-kb`;
+  const { ctx, page } = await boot(browser, vp);
+  try {
+    await enterCombat(page, 'campaign');
+    // 1. Pause Abandon-Confirm 2-step Escape (1st Esc cancels confirm ONLY, 2nd Esc resumes game)
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(180);
+    const pauseOpen = await page.evaluate(() => Boolean(document.querySelector('[data-modal="pause"]')));
+    if (!pauseOpen) {
+      fail(where, 'pressing Escape in combat did not open Pause modal.');
+    } else {
+      await page.click('#pause-abandon');
+      await page.waitForTimeout(150);
+      const confirmShown = await page.evaluate(() => {
+        const b = document.querySelector('#pause-abandon-no');
+        return Boolean(b && window.__hudGate.shown(b));
+      });
+      if (!confirmShown) fail(where, 'clicking #pause-abandon did not show #pause-abandon-no confirm dialog.');
+      else {
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(160);
+        const afterFirstEsc = await page.evaluate(() => ({
+          pauseOpen: Boolean(document.querySelector('[data-modal="pause"]')),
+          confirmShown: Boolean(document.querySelector('#pause-abandon-no') && window.__hudGate.shown(document.querySelector('#pause-abandon-no'))),
+        }));
+        if (!afterFirstEsc.pauseOpen) fail(where, '1st Escape inside Pause Abandon-Confirm closed the entire Pause modal instead of canceling confirm first.');
+        if (afterFirstEsc.confirmShown) fail(where, '1st Escape did not dismiss #pause-abandon-no confirm box.');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(160);
+        const afterSecondEsc = await page.evaluate(() => Boolean(document.querySelector('[data-modal="pause"]')));
+        if (afterSecondEsc) fail(where, '2nd Escape did not close Pause modal and resume.');
+      }
+    }
+
+    // 2. Boon Draft Digit1 picks Card 1 cleanly
+    if (!(await hasHook(page, 'openBoonDraft'))) {
+      fail(where, 'window.__ABYSS_DEBUG__.qa.openBoonDraft() is missing (needs ?qa=1).');
+      return;
+    }
+    await page.evaluate(() => (window.__ABYSS_DEBUG__.qa?.openBoonDraft ?? window.__ABYSS_DEBUG__.openBoonDraft)());
+    await page.waitForTimeout(600); // wait past anti-misclick unlock
+    const cardsBefore = await page.evaluate(() => document.querySelectorAll('.boon-card').length);
+    if (cardsBefore < 1) {
+      fail(where, 'qa.openBoonDraft() did not mount .boon-card elements.');
+    } else {
+      await page.keyboard.press('Digit1');
+      await page.waitForTimeout(250);
+      const cardsAfter = await page.evaluate(() => document.querySelectorAll('.boon-card').length);
+      if (cardsAfter > 0) fail(where, `pressing Digit1 did not pick Boon Card 1 (${cardsAfter} .boon-card still mounted).`);
+    }
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function customKeybindHudReflectionChecks(page, vp) {
+  const where = `${vp.id}/keybind-hud`;
+  if (!(await hasHook(page, 'rebindAction')) || !(await hasHook(page, 'resetBindings'))) {
+    fail(where, 'window.__ABYSS_DEBUG__.qa.rebindAction() or .resetBindings() is missing (needs ?qa=1).');
+    return;
+  }
+  try {
+    await page.evaluate(() => {
+      const qa = window.__ABYSS_DEBUG__.qa ?? window.__ABYSS_DEBUG__;
+      qa.rebindAction('skill1', 'KeyU');
+      qa.rebindAction('potionHp', 'KeyH');
+    });
+    await page.waitForTimeout(150);
+    const zh = await page.evaluate(() => ({
+      s1: document.querySelector('[data-skill-key-label="1"]')?.textContent?.trim() ?? '',
+      hp: document.querySelector('#hud-pot-hp-key')?.textContent?.trim() ?? '',
+      hint: document.querySelector('#hud-kb-hint')?.textContent?.trim() ?? '',
+    }));
+    if (zh.s1 !== 'U') fail(where, `skill1 rebound to KeyU did not update [data-skill-key-label="1"] (got "${zh.s1}").`);
+    if (zh.hp !== 'H') fail(where, `potionHp rebound to KeyH did not update #hud-pot-hp-key (got "${zh.hp}").`);
+    if (!zh.hint.includes('U') || !zh.hint.includes('H')) {
+      fail(where, `#hud-kb-hint (zh-CN) did not reflect rebound U & H: "${zh.hint}"`);
+    }
+
+    // Switch to en-US via Settings Language button and verify #hud-kb-hint reflects U & H with 0 CJK
+    if (await hasHook(page, 'openSettings')) {
+      await page.evaluate(() => (window.__ABYSS_DEBUG__.qa?.openSettings ?? window.__ABYSS_DEBUG__.openSettings)('av'));
+      await page.waitForTimeout(160);
+      await page.evaluate(() => {
+        const enBtn = document.querySelector('[data-locale="en-US"], [data-set-locale="en-US"]') ||
+          [...document.querySelectorAll('#modal-layer button')].find((b) => /\bEnglish\b/i.test(b.textContent || ''));
+        enBtn?.click();
+      });
+      await page.waitForTimeout(160);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(160);
+      const enHint = await page.evaluate(() => document.querySelector('#hud-kb-hint')?.textContent?.trim() ?? '');
+      if (!enHint.includes('U') || !enHint.includes('H')) {
+        fail(where, `#hud-kb-hint (en-US) did not reflect rebound U & H: "${enHint}"`);
+      }
+      if (/[\u4e00-\u9fff]/.test(enHint)) {
+        fail(where, `#hud-kb-hint still contains Chinese characters in en-US mode: "${enHint}"`);
+      }
+      // Restore zh-CN
+      await page.evaluate(() => (window.__ABYSS_DEBUG__.qa?.openSettings ?? window.__ABYSS_DEBUG__.openSettings)('av'));
+      await page.waitForTimeout(120);
+      await page.evaluate(() => {
+        const zhBtn = document.querySelector('[data-locale="zh-CN"], [data-set-locale="zh-CN"]') ||
+          [...document.querySelectorAll('#modal-layer button')].find((b) => /\u7b80\u4f53\u4e2d\u6587/.test(b.textContent || ''));
+        zhBtn?.click();
+      });
+      await page.waitForTimeout(120);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(120);
+    }
+  } finally {
+    await page.evaluate(() => (window.__ABYSS_DEBUG__?.qa?.resetBindings ?? window.__ABYSS_DEBUG__?.resetBindings)?.()).catch(() => {});
+  }
+}
+
 async function mutationBudget(page, vp) {
   const where = `${vp.id}/dom-churn`;
   const rate = await page.evaluate(() => new Promise((resolve) => {
@@ -867,6 +1165,8 @@ try {
         await touchCustomizerChecks(page, vp);
         await pointerChecks(page, vp);
       } else {
+        await mouseClickThroughChecks(page, vp);
+        await customKeybindHudReflectionChecks(page, vp);
         await ultChecks(page, vp);
         await mutationBudget(page, vp);
       }
@@ -875,6 +1175,23 @@ try {
       await shot(page, `${vp.id}-crash`);
     } finally {
       await ctx.close();
+    }
+    try {
+      await screensOverflowAndControlsChecks(browser, vp);
+    } catch (err) {
+      fail(`${vp.id}/screens`, `scenario crashed: ${err.message}`);
+    }
+    if (!vp.touch) {
+      try {
+        await inputFocusHotkeyLeakChecks(browser, vp);
+      } catch (err) {
+        fail(`${vp.id}/input-focus-leak`, `scenario crashed: ${err.message}`);
+      }
+      try {
+        await modalKeyboardContractChecks(browser, vp);
+      } catch (err) {
+        fail(`${vp.id}/modal-kb`, `scenario crashed: ${err.message}`);
+      }
     }
     if (vp.touch) {
       try {
@@ -905,4 +1222,4 @@ if (failures.length) {
   for (const f of [...new Set(failures)]) console.error(`  - ${f}`);
   process.exit(1);
 }
-console.log('[hud-gate] ALL PASS: playfield stays clear, Boss/Portrait top-HUD zero-collision, Touch Customizer >=44px, Training Arena 0% overlap, Ult <=52px ribbon, no stuck input, 0 console/page/HTTP errors');
+console.log('[hud-gate] ALL PASS: playfield stays clear, Boss/Portrait top-HUD zero-collision, Touch Customizer >=44px, Training Arena 0% overlap, zero click-through/focus-leak, StarMap/Settings/Store 0 overflow, modal Esc/1-2-3 & custom keybind HUD verified');

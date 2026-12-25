@@ -539,6 +539,7 @@ export class CombatWorld {
     p.swapWeapon = input.swapWeapon;
     p.novaBomb = input.novaBomb;
     p.crouch = input.crouch;
+    p.skill = input.skill;
   }
 
   private findEnemyById(id: number): Actor | undefined {
@@ -2067,14 +2068,35 @@ export class CombatWorld {
     const isGrounded = p.z <= supportZ + 3;
 
     if (this.roomMode === 'contra_assault') {
+      const rawMoveX =
+        input.moveX !== undefined && Number.isFinite(input.moveX) ? clamp(input.moveX, -1, 1) : 0;
+      const rawMoveY =
+        input.moveY !== undefined && Number.isFinite(input.moveY) ? clamp(input.moveY, -1, 1) : 0;
+      const hasAnalog =
+        (input.moveX !== undefined || input.moveY !== undefined) &&
+        (Math.abs(rawMoveX) > 0.05 || Math.abs(rawMoveY) > 0.05);
+      const analogCrouch = hasAnalog && Math.abs(rawMoveX) < 0.42 && rawMoveY >= 0.52;
+      const digitalCrouch = !hasAnalog && input.down && !input.left && !input.right;
       const wantsCrouch =
         isGrounded &&
         p.state !== 'dead' &&
         p.state !== 'dash' &&
-        (Boolean(input.crouch) || (input.down && !input.left && !input.right));
+        (Boolean(input.crouch) || analogCrouch || digitalCrouch);
       this.contraCrouching = wantsCrouch;
-      // 8-way tactical aim angle for Iron Assault
-      if (input.up && !input.left && !input.right) {
+      // 8-way tactical aim angle for Iron Assault (wide analog cones so touch/stick aiming stays rock-solid)
+      if (hasAnalog) {
+        if (Math.abs(rawMoveX) < 0.42 && rawMoveY <= -0.52) {
+          this.contraAimAngleDeg = -90;
+        } else if (Math.abs(rawMoveX) >= 0.42 && rawMoveY <= -0.35) {
+          this.contraAimAngleDeg = -45;
+        } else if (Math.abs(rawMoveX) >= 0.42 && rawMoveY >= 0.35) {
+          this.contraAimAngleDeg = 45;
+        } else if (!isGrounded && Math.abs(rawMoveX) < 0.42 && rawMoveY >= 0.52) {
+          this.contraAimAngleDeg = 90;
+        } else {
+          this.contraAimAngleDeg = 0;
+        }
+      } else if (input.up && !input.left && !input.right) {
         this.contraAimAngleDeg = -90;
       } else if (input.up && (input.left || input.right)) {
         this.contraAimAngleDeg = -45;
@@ -2089,6 +2111,8 @@ export class CombatWorld {
       this.contraCrouching = false;
       this.contraAimAngleDeg = 0;
     }
+    p.crouching = this.contraCrouching;
+    p.aimAngle = (this.contraAimAngleDeg * Math.PI) / 180;
 
     let rawX =
       input.moveX !== undefined && Number.isFinite(input.moveX)
@@ -2375,7 +2399,7 @@ export class CombatWorld {
           } else if (!isGrounded) {
             p.state = 'jump';
           } else {
-            p.state = hasMoveInput ? 'walk' : 'idle';
+            p.state = hasMoveInput && !this.contraCrouching ? 'walk' : 'idle';
           }
         } else {
           p.vz = Math.min(p.vz, -820);
@@ -6905,15 +6929,29 @@ export class CombatWorld {
       const atkEdge = p2Input.attack && !this.coopPartnerPrevInput.attack;
       const jumpEdge = p2Input.jump && !this.coopPartnerPrevInput.jump;
       const dashEdge = p2Input.dash && !this.coopPartnerPrevInput.dash;
+      const skillEdge = Boolean(p2Input.skill) && !Boolean(this.coopPartnerPrevInput.skill);
       const inMove = partner.state === 'attack' || partner.state === 'skill';
       if (!inMove) {
         if (this.coopPartnerDashTimer > 0) {
           partner.state = 'dash';
           partner.vx *= Math.pow(0.45, dt);
           partner.vy *= Math.pow(0.45, dt);
+        } else if (skillEdge && this.coopPartnerSkillCd <= 0) {
+          const sk = getAnyMoveDef(classDef.skills[0]?.moveId);
+          if (sk) {
+            const rx = (p2Input.right ? 1 : 0) - (p2Input.left ? 1 : 0);
+            if (rx !== 0) partner.facing = rx > 0 ? 1 : -1;
+            this.startActorMove(partner, sk);
+            this.coopPartnerSkillCd = 4.5;
+          }
         } else if (dashEdge && (partner.dodgeCooldown ?? 0) <= 0) {
-          const rx = (p2Input.right ? 1 : 0) - (p2Input.left ? 1 : 0);
-          const ry = (p2Input.down ? 1 : 0) - (p2Input.up ? 1 : 0);
+          let rx = (p2Input.right ? 1 : 0) - (p2Input.left ? 1 : 0);
+          let ry = (p2Input.down ? 1 : 0) - (p2Input.up ? 1 : 0);
+          const mag = Math.hypot(rx, ry);
+          if (mag > 1) {
+            rx /= mag;
+            ry /= mag;
+          }
           if (rx !== 0) partner.facing = rx > 0 ? 1 : -1;
           this.coopPartnerDashTimer = 0.24;
           partner.dodgeCooldown = 0.7;
@@ -6942,8 +6980,13 @@ export class CombatWorld {
             partner.vz = classDef.jumpVz;
             partner.state = 'jump';
           }
-          const rx = (p2Input.right ? 1 : 0) - (p2Input.left ? 1 : 0);
-          const ry = (p2Input.down ? 1 : 0) - (p2Input.up ? 1 : 0);
+          let rx = (p2Input.right ? 1 : 0) - (p2Input.left ? 1 : 0);
+          let ry = (p2Input.down ? 1 : 0) - (p2Input.up ? 1 : 0);
+          const rawMag = Math.hypot(rx, ry);
+          if (rawMag > 1) {
+            rx /= rawMag;
+            ry /= rawMag;
+          }
           if (rx !== 0) partner.facing = rx > 0 ? 1 : -1;
           partner.vx = rx * classDef.moveSpeedX;
           partner.vy = ry * classDef.moveSpeedY;
@@ -6957,6 +7000,7 @@ export class CombatWorld {
       this.coopPartnerPrevInput.jump = p2Input.jump;
       this.coopPartnerPrevInput.attack = p2Input.attack;
       this.coopPartnerPrevInput.dash = p2Input.dash;
+      this.coopPartnerPrevInput.skill = Boolean(p2Input.skill);
     } else if (canAct && partner.state !== 'attack' && partner.state !== 'skill') {
       // Smart AI Buddy: leash near P1, engage nearest alive enemy, weave class skills
       let target: Actor | null = null;

@@ -29,53 +29,25 @@ import {
   ICON_VOID,
 } from './icons.ts';
 
-const NODE_STYLE: Record<
-  MapNodeType,
-  { icon: string; tag: string; color: string; desc: string }
-> = {
-  combat: {
-    icon: '⚔️',
-    tag: '普通战斗',
-    color: '#d4c6a8',
-    desc: '清剿深渊魔物群，战后获得元素祝福。',
-  },
-  hell_pillar: {
-    icon: '🔮',
-    tag: '裂隙魔碑',
-    color: '#c27dff',
-    desc: '击碎异界魔碑召唤裂隙魔潮与贪婪秘匣妖，必掉圣遗/秘典光柱！',
-  },
-  campfire: {
-    icon: '🔥',
-    tag: '营地篝火',
-    color: '#ff9d3b',
-    desc: '休整恢复生命与魔力，或淬炼命运重骰骰子。',
-  },
-  altar: {
-    icon: '🩸',
-    tag: '血色祭坛',
-    color: '#ff425e',
-    desc: '以生命或契约向深渊祈愿，换取额外祝福或大量资源。',
-  },
-  shop: {
-    icon: ICON_SHOP,
-    tag: '裂隙行商',
-    color: '#ffd24c',
-    desc: '用局内金币购买高阶装备、祝福卷轴、药水与复活币。',
-  },
-  event: {
-    icon: '❓',
-    tag: '未知事件',
-    color: '#7fe0c8',
-    desc: '流浪商人、赌命祭坛、神秘宝箱……每次都可能不同。',
-  },
-  boss: {
-    icon: '👑',
-    tag: '区域领主',
-    color: '#ff3b56',
-    desc: '挑战本幕强力领主，击败后翻牌领奖并抉择撤离或继续深潜！',
-  },
+const NODE_VISUAL: Record<MapNodeType, { icon: string; color: string }> = {
+  combat: { icon: '⚔️', color: '#d4c6a8' },
+  hell_pillar: { icon: '🔮', color: '#c27dff' },
+  campfire: { icon: '🔥', color: '#ff9d3b' },
+  altar: { icon: '🩸', color: '#ff425e' },
+  shop: { icon: ICON_SHOP, color: '#ffd24c' },
+  event: { icon: '❓', color: '#7fe0c8' },
+  boss: { icon: '👑', color: '#ff3b56' },
 };
+
+function getNodeMeta(type: MapNodeType): { icon: string; tag: string; color: string; desc: string } {
+  const vis = NODE_VISUAL[type];
+  return {
+    icon: vis.icon,
+    color: vis.color,
+    tag: t(`map.node.${type}`),
+    desc: t(`map.node.${type}Desc`),
+  };
+}
 
 function formatActHeaderBadge(viewAct: number, totalActs: number): { label: string; bossLabel: string; accentColor: string } {
   const meta = getActMapMeta(viewAct);
@@ -93,14 +65,19 @@ function formatActHeaderBadge(viewAct: number, totalActs: number): { label: stri
 
 const REWARD_FOCUS_META: Record<
   ElementTag | 'relic',
-  { icon: string; label: string; color: string }
+  { icon: string; zh: string; en: string; color: string }
 > = {
-  blood: { icon: '🩸', label: '血系', color: '#ff5268' },
-  thunder: { icon: '⚡', label: '雷系', color: '#5ec8ff' },
-  frost: { icon: '❄️', label: '冰系', color: '#8ce9ff' },
-  void: { icon: ICON_VOID, label: '虚空', color: '#c27dff' },
-  relic: { icon: '⚔️', label: '遗物', color: '#ffd24c' },
+  blood: { icon: '🩸', zh: '血系', en: 'Blood', color: '#ff5268' },
+  thunder: { icon: '⚡', zh: '雷系', en: 'Thunder', color: '#5ec8ff' },
+  frost: { icon: '❄️', zh: '冰系', en: 'Frost', color: '#8ce9ff' },
+  void: { icon: ICON_VOID, zh: '虚空', en: 'Void', color: '#c27dff' },
+  relic: { icon: '⚔️', zh: '遗物', en: 'Relic', color: '#ffd24c' },
 };
+
+function focusLabel(key: ElementTag | 'relic', isEn: boolean): string {
+  const m = REWARD_FOCUS_META[key];
+  return isEn ? m.en : m.zh;
+}
 
 function cleanIcon(icon: string): string {
   const s = icon.replace(/❤️‍🔥|❤‍🔥/g, '🔥');
@@ -221,12 +198,14 @@ export function mountMapScreen(
     flowRating,
   });
 
+  const isEn = getLocale() === 'en-US';
   const nodesHtml = layers
     .flat()
     .map((node) => {
       const pos = positions.get(node.id)!;
-      const meta = NODE_STYLE[node.type];
+      const meta = getNodeMeta(node.type);
       const focusMeta = node.rewardFocus ? REWARD_FOCUS_META[node.rewardFocus] : null;
+      const fLbl = node.rewardFocus ? focusLabel(node.rewardFocus, isEn) : '';
       const reachable = availableIds.has(node.id);
       const isRec = reachable && recommendation?.nodeId === node.id;
       const isCurrent = state.runMap.currentNodeId === node.id;
@@ -240,23 +219,24 @@ export function mountMapScreen(
       ]
         .filter(Boolean)
         .join(' ');
-      const focusTip = focusMeta ? ` · 构筑倾向：${focusMeta.label}` : '';
+      const focusTip = focusMeta ? ` · ${isEn ? 'Focus' : '构筑倾向'}: ${fLbl}` : '';
+      const displayNodeLabel = isEn && node.type !== 'boss' ? meta.tag : node.label;
 
       return `
         <button
           class="${cls}"
           data-node-id="${node.id}"
-          title="${esc(meta.tag)}：${esc(meta.desc)}${esc(focusTip)}"
+          title="${esc(meta.tag)}: ${esc(meta.desc)}${esc(focusTip)}"
           style="left:${pos.xPct}%;top:${pos.yPct}%;${reachable ? `border-color:${focusMeta ? focusMeta.color : meta.color}` : ''}"
           ${reachable ? '' : 'disabled'}
           type="button"
         >
           <span class="map-node-icon" style="font-size:${node.type === 'boss' ? '24px' : '20px'};line-height:1">${meta.icon}</span>
-          <span class="map-node-label" style="color:${meta.color}">${esc(node.label)}</span>
-          ${focusMeta ? `<span class="map-focus-badge" style="border-color:${focusMeta.color};color:${focusMeta.color}">${focusMeta.icon}${focusMeta.label}</span>` : ''}
-          ${isRec ? `<span class="map-rec-badge">${esc(recommendation!.badge)}</span>` : ''}
+          <span class="map-node-label" style="color:${meta.color}">${esc(displayNodeLabel)}</span>
+          ${focusMeta ? `<span class="map-focus-badge" style="border-color:${focusMeta.color};color:${focusMeta.color}">${focusMeta.icon}${esc(fLbl)}</span>` : ''}
+          ${isRec ? `<span class="map-rec-badge">${esc(isEn ? 'REC' : recommendation!.badge)}</span>` : ''}
           ${node.cleared ? '<span style="position:absolute;top:-6px;right:-6px;background:#52e088;color:#08120c;border-radius:999px;font-size:10px;font-weight:900;padding:1px 5px">✓</span>' : ''}
-          ${isCurrent && !node.cleared ? '<span style="position:absolute;bottom:-7px;background:#ffb038;color:#140e07;border-radius:999px;font-size:9px;font-weight:900;padding:1px 5px">当前</span>' : ''}
+          ${isCurrent && !node.cleared ? `<span style="position:absolute;bottom:-7px;background:#ffb038;color:#140e07;border-radius:999px;font-size:9px;font-weight:900;padding:1px 5px">${isEn ? 'HERE' : '当前'}</span>` : ''}
         </button>
       `;
     })
@@ -264,12 +244,12 @@ export function mountMapScreen(
 
   const boonsListHtml =
     state.ownedBoonIds.length === 0 && state.ownedDuoIds.length === 0
-      ? '<div style="font-size:12px;color:var(--text-muted)">尚未契约元素祝福，通关战斗房间后可选取。</div>'
+      ? `<div style="font-size:12px;color:var(--text-muted)">${isEn ? 'No boons yet. Clear combat rooms to draft elemental boons.' : '尚未契约元素祝福，通关战斗房间后可选取。'}</div>`
       : [
           ...state.ownedDuoIds.map((id) => {
             const d = DUO_MAP[id];
             return d
-              ? `<div style="font-size:12px;color:#ffd35c;font-weight:700">${cleanIcon(d.icon)} [双神] ${esc(d.name)}</div>`
+              ? `<div style="font-size:12px;color:#ffd35c;font-weight:700">${cleanIcon(d.icon)} [${esc(t('boon.rarity.duo'))}] ${esc(d.name)}</div>`
               : '';
           }),
           ...state.ownedBoonIds.map((id) => {
@@ -287,9 +267,9 @@ export function mountMapScreen(
       const isRunNew = state.inRunEquippedUids?.has(item.uid);
       const revertBtn =
         isRunNew && handlers.onRevertRunEquip
-          ? ` <button class="iron-btn" data-revert-slot="${item.slot}" type="button" style="padding:0 6px;font-size:10px;margin-left:4px" title="切回局外原装">↺换回</button>`
+          ? ` <button class="iron-btn" data-revert-slot="${item.slot}" type="button" style="padding:0 6px;font-size:10px;margin-left:4px" title="${isEn ? 'Revert to hub gear' : '切回局外原装'}">${isEn ? '↺Revert' : '↺换回'}</button>`
           : '';
-      return `<div style="font-size:12px;color:${rMeta.color};display:flex;align-items:center;flex-wrap:wrap;gap:4px;"><span>+${item.enhanceLevel} ${esc(item.name)}${esc(setLabel)}</span>${isRunNew ? '<span class="badge-pill" style="font-size:9px;padding:0 5px;border-color:#52e088;color:#8effb5">本局穿戴</span>' : ''}${revertBtn}</div>`;
+      return `<div style="font-size:12px;color:${rMeta.color};display:flex;align-items:center;flex-wrap:wrap;gap:4px;"><span>+${item.enhanceLevel} ${esc(item.name)}${esc(setLabel)}</span>${isRunNew ? `<span class="badge-pill" style="font-size:9px;padding:0 5px;border-color:#52e088;color:#8effb5">${isEn ? 'Run Loot' : '本局穿戴'}</span>` : ''}${revertBtn}</div>`;
     })
     .join('');
 
@@ -310,8 +290,9 @@ export function mountMapScreen(
     .map((id) => state.runMap.nodes[id])
     .filter((n): n is MapNode => Boolean(n))
     .map((n) => {
-      const f = n.rewardFocus ? `(${REWARD_FOCUS_META[n.rewardFocus].label})` : '';
-      return `${NODE_STYLE[n.type].icon} ${n.label}${f}`;
+      const m = getNodeMeta(n.type);
+      const f = n.rewardFocus ? `(${focusLabel(n.rewardFocus, isEn)})` : '';
+      return `${m.icon} ${isEn ? m.tag : n.label}${f}`;
     })
     .join(' / ');
 
@@ -324,7 +305,7 @@ export function mountMapScreen(
           ${ownedRelics
             .map(
               (r) =>
-                `<span class="relic-chip rarity-${r.rarity}" title="${esc(`${r.name}：${r.desc} ${r.curseDesc}`)}"><span>${cleanIcon(r.icon)}</span><strong>${esc(r.name)}</strong></span>`,
+                `<span class="relic-chip rarity-${r.rarity}" title="${esc(`${r.name}: ${r.desc} ${r.curseDesc}`)}"><span>${cleanIcon(r.icon)}</span><strong>${esc(r.name)}</strong></span>`,
             )
             .join('')}
         </div>`
@@ -337,40 +318,47 @@ export function mountMapScreen(
     const isCurr = a === viewAct;
     const isDone = a < viewAct;
     const aMeta = getActMapMeta(a);
-    return `<span class="map-act-step ${isCurr ? 'is-current' : ''} ${isDone ? 'is-done' : ''}" title="第 ${a}/${totalActs} 幕 · ${esc(aMeta.title)}（首领：${esc(aMeta.bossLabel)}）">${a}</span>`;
+    return `<span class="map-act-step ${isCurr ? 'is-current' : ''} ${isDone ? 'is-done' : ''}" title="${esc(isEn ? `Act ${a}/${totalActs} · ${t(`act.${aMeta.act}`)}` : `第 ${a}/${totalActs} 幕 · ${aMeta.title}（首领：${aMeta.bossLabel}）`)}">${a}</span>`;
   }).join('');
+
+  const boardTitle = isEn ? 'Abyss Star Map · Route Choice' : '深渊星图路线抉择';
+  const boardSub = recommendation && !isEn
+    ? `🎯 ${recommendation.badge}：${recommendation.reason}`
+    : isEn
+      ? `Select a glowing golden node to enter${nextReachableSummary ? ` · Next: ${nextReachableSummary}` : ''}`
+      : `点击金色脉冲节点直接进入关卡${nextReachableSummary ? ` · 可选：${nextReachableSummary}` : ''}`;
 
   container.innerHTML = `
     <div class="map-screen">
       <div class="gothic-panel map-header">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+        <div class="map-header-left">
           <span class="badge-pill" style="border-color:${actHeader.accentColor};color:#ffe6a1">
             ${esc(actHeader.label)}
           </span>
           <span class="badge-pill map-hide-mobile" style="border-color:${actHeader.accentColor}88;color:${actHeader.accentColor};font-size:10.5px">
             👑 ${esc(actHeader.bossLabel)}
           </span>
-          <span class="map-act-stepper map-hide-mobile" aria-label="五幕进度">${actStepperHtml}</span>
-          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 每日 ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill map-hide-mobile" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
-          ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ 每周 ${esc(state.runMap.weekKey)}</span>` : ''}
-          ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join('、'))}">🔥${state.covenantHeat}</span>` : ''}
-          ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 无尽 ${state.endlessDepth}层</span>` : ''}
-          ${ownedRelics.length > 0 ? `<span class="badge-pill" style="border-color:#c084fc;color:#e9d5ff" title="${esc(ownedRelics.map((r) => r.name).join('、'))}">❖ 遗物 ${ownedRelics.length}</span>` : ''}
+          <span class="map-act-stepper map-hide-mobile" aria-label="${isEn ? '5-Act Progress' : '五幕进度'}">${actStepperHtml}</span>
+          ${state.runMap.isDaily ? `<span class="badge-pill" style="border-color:#b46bff;color:#e4c4ff">📅 ${isEn ? 'Daily' : '每日'} ${esc(state.runMap.dailyDate ?? '')}</span><span class="badge-pill map-hide-mobile" style="border-color:#b46bff;color:#e4c4ff" title="${esc(getDailyModifier(state.runMap.dailyDate ?? '').desc)}">${getDailyModifier(state.runMap.dailyDate ?? '').icon} ${esc(getDailyModifier(state.runMap.dailyDate ?? '').name)}</span>` : ''}
+          ${state.runMap.weekKey ? `<span class="badge-pill" style="border-color:#5ec8ff;color:#bfe9ff">🗓️ ${isEn ? 'Weekly' : '每周'} ${esc(state.runMap.weekKey)}</span>` : ''}
+          ${state.covenantHeat ? `<span class="badge-pill" style="border-color:#ff7a3d;color:#ffc6a0" title="${esc((state.covenantNames ?? []).join(', '))}">🔥${state.covenantHeat}</span>` : ''}
+          ${state.endlessDepth > 0 ? `<span class="badge-pill" style="border-color:#ff425e;color:#ff9dad">🌀 ${esc(t('hud.endlessDepth', { depth: state.endlessDepth }))}</span>` : ''}
+          ${ownedRelics.length > 0 ? `<span class="badge-pill" style="border-color:#c084fc;color:#e9d5ff" title="${esc(ownedRelics.map((r) => r.name).join(', '))}">❖ ${ownedRelics.length}</span>` : ''}
           <span class="badge-pill" style="border-color:#ff9d3b;color:#ffd19c">×${state.extractionMult.toFixed(1)}</span>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0;">
+        <div class="map-header-right">
           <span class="res-chip">❤️ ${Math.round(state.hp)}/${Math.round(state.maxHp)}</span>
           <span class="res-chip map-hide-mobile">💧 ${Math.round(state.mp)}/${Math.round(state.maxMp)}</span>
           <span class="res-chip">${ICON_GOLD} ${state.gold}</span>
           <span class="res-chip">${ICON_CRYSTAL} +${state.crystalsEarned}</span>
           <span class="res-chip map-hide-mobile">${ICON_REVIVE} ${state.reviveCoins}</span>
-          <button class="iron-btn map-drawer-toggle" id="map-info-toggle" type="button">📊 战魂详情</button>
+          <button class="iron-btn map-drawer-toggle" id="map-info-toggle" type="button">📊 ${esc(t('map.header.info'))}</button>
           <button class="audio-toggle-btn ${state.audioMode === 'synth' ? 'is-synth' : ''}" id="map-audio-btn" type="button">
-            ${state.audioMode === 'flow' ? '🎵 原声' : '🎹 合成'}
+            ${esc(state.audioMode === 'flow' ? t('title.audioFlow') : t('title.audioSynth'))}
           </button>
-          ${handlers.onOpenSettings ? '<button class="iron-btn" id="map-settings-btn" type="button" title="打开设置">⚙️ 设置</button>' : ''}
-          ${handlers.onSaveToTitle ? '<button class="iron-btn" id="map-title-btn" type="button" title="自动保存进度并返回标题">🏠 保存回标题</button>' : ''}
-          <button class="iron-btn" id="map-abandon-btn" type="button">放弃本局</button>
+          ${handlers.onOpenSettings ? `<button class="iron-btn" id="map-settings-btn" type="button" title="${esc(t('map.header.settings'))}">⚙️ ${esc(t('map.header.settings'))}</button>` : ''}
+          ${handlers.onSaveToTitle ? `<button class="iron-btn" id="map-title-btn" type="button" title="${esc(t('map.header.title'))}">🏠 ${esc(t('map.header.title'))}</button>` : ''}
+          <button class="iron-btn" id="map-abandon-btn" type="button">${esc(t('map.header.abandon'))}</button>
         </div>
       </div>
 
@@ -378,41 +366,44 @@ export function mountMapScreen(
         <div class="gothic-panel map-board">
           <div class="map-board-head">
             <div>
-              <div class="map-board-title">深渊星图路线抉择</div>
-              <div class="map-board-sub">${recommendation ? `🎯 ${esc(recommendation.badge)}：${esc(recommendation.reason)}` : `点击金色脉冲节点直接进入关卡${nextReachableSummary ? ` · 可选：${esc(nextReachableSummary)}` : ''}`}</div>
+              <div class="map-board-title">${esc(boardTitle)}</div>
+              <div class="map-board-sub">${esc(boardSub)}</div>
             </div>
             <div class="map-legend">
-              <span>⚔️ 战斗</span>
-              <span style="color:#c27dff">🔮 裂隙魔碑</span>
-              <span style="color:#ff9d3b">🔥 篝火</span>
-              <span style="color:#ff425e">🩸 祭坛</span>
-              <span style="color:#ffd24c">${ICON_SHOP} 黑市</span>
+              <span>⚔️ ${esc(t('map.node.combat'))}</span>
+              <span style="color:#c27dff">🔮 ${esc(t('map.node.hell_pillar'))}</span>
+              <span style="color:#ff9d3b">🔥 ${esc(t('map.node.campfire'))}</span>
+              <span style="color:#ff425e">🩸 ${esc(t('map.node.altar'))}</span>
+              <span style="color:#ffd24c">${ICON_SHOP} ${esc(t('map.node.shop'))}</span>
             </div>
           </div>
-          <div class="map-graph-area">
-            <svg width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;">
-              ${linesSvg.join('')}
-            </svg>
-            ${nodesHtml}
+          <div class="map-graph-scroll" id="map-graph-scroll">
+            <div class="map-graph-area">
+              <svg width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;">
+                ${linesSvg.join('')}
+              </svg>
+              ${nodesHtml}
+            </div>
           </div>
         </div>
 
+        <div class="map-drawer-backdrop" id="map-drawer-backdrop" aria-hidden="true"></div>
         <div class="gothic-panel panel-scroll map-side-panel" id="map-side-panel" style="display:flex;flex-direction:column;gap:12px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
             <div style="display:flex;align-items:center;gap:10px;">
               <img src="${esc(assets.getUrl(state.classDef.portrait) || `./assets/portraits/${state.classDef.portrait}.png`)}" alt="" style="${state.classDef.portraitFilter ? `filter:${esc(state.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" onerror="this.style.display='none'" />
               <div>
-                <div style="font-size:16px;font-weight:800;color:#fff3d6">${esc(state.classDef.name)} · ${esc(state.classDef.title)}</div>
-                <div style="font-size:12px;color:var(--text-secondary)">药水 HP:${state.potions.hp} / MP:${state.potions.mp} · 重骰:${state.rerollsLeft}</div>
+                <div style="font-size:16px;font-weight:800;color:#fff3d6">${esc(isEn ? t(`class.${state.classDef.id}`) : `${state.classDef.name} · ${state.classDef.title}`)}</div>
+                <div style="font-size:12px;color:var(--text-secondary)">${esc(t('map.drawer.title'))} · HP:${state.potions.hp} / MP:${state.potions.mp} · 🎲${state.rerollsLeft}</div>
               </div>
             </div>
-            <button class="iron-btn map-drawer-close" id="map-drawer-close" type="button">关闭</button>
+            <button class="iron-btn map-drawer-close" id="map-drawer-close" type="button">${esc(t('map.header.closeDrawer'))}</button>
           </div>
 
           ${
             aspectHtml
               ? `<div>
-                  <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">⚒️ 武器核心蜕变</div>
+                  <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">⚒️ ${esc(t('boon.aspectTitle'))}</div>
                   ${aspectHtml}
                 </div>`
               : ''
@@ -421,36 +412,36 @@ export function mountMapScreen(
           ${
             relicsHtml
               ? `<div>
-                  <div style="font-size:12px;font-weight:800;color:#d8b4fe;margin-bottom:6px;">❖ 禁忌圣物 (${ownedRelics.length})</div>
+                  <div style="font-size:12px;font-weight:800;color:#d8b4fe;margin-bottom:6px;">❖ ${esc(t('pause.relics', { count: ownedRelics.length }))}</div>
                   ${relicsHtml}
                 </div>`
               : ''
           }
 
           <div>
-            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">元素羁绊共鸣</div>
+            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">${isEn ? 'Elemental Resonance' : '元素羁绊共鸣'}</div>
             ${renderElementalBondBar(state.ownedBoonIds, state.ownedDuoIds)}
           </div>
 
           <div>
-            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">当前战魂属性修正</div>
+            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">${esc(t('pause.stats'))}</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12px;color:#d8d0e6;">
-              <span>攻击加成: +${Math.round(state.mods.atkPct * 100)}%</span>
-              <span>暴击加成: +${Math.round(state.mods.critRateBonus * 100)}%</span>
-              <span>技能增伤: +${Math.round(state.mods.skillDmgPct * 100)}%</span>
-              <span>冷却缩减: ${Math.round(state.mods.cdrPct * 100)}%</span>
-              <span>攻速加成: +${Math.round(state.mods.atkSpeedPct * 100)}%</span>
-              <span>生命汲取: ${(state.mods.lifestealPct * 100).toFixed(1)}%</span>
+              <span>${esc(t('pause.statAtk'))}: +${Math.round(state.mods.atkPct * 100)}%</span>
+              <span>${esc(t('pause.statCrit'))}: +${Math.round(state.mods.critRateBonus * 100)}%</span>
+              <span>${isEn ? 'Skill DMG' : '技能增伤'}: +${Math.round(state.mods.skillDmgPct * 100)}%</span>
+              <span>${isEn ? 'CDR' : '冷却缩减'}: ${Math.round(state.mods.cdrPct * 100)}%</span>
+              <span>${esc(t('pause.statSpd'))}: +${Math.round(state.mods.atkSpeedPct * 100)}%</span>
+              <span>${isEn ? 'Lifesteal' : '生命汲取'}: ${(state.mods.lifestealPct * 100).toFixed(1)}%</span>
             </div>
           </div>
 
           <div>
-            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">穿戴装备 (${state.equippedItems.length})</div>
-            <div style="display:flex;flex-direction:column;gap:4px">${equipHtml || '<span style="font-size:12px;color:var(--text-muted)">无穿戴装备</span>'}</div>
+            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">${esc(t('pause.gear'))} (${state.equippedItems.length})</div>
+            <div style="display:flex;flex-direction:column;gap:4px">${equipHtml || `<span style="font-size:12px;color:var(--text-muted)">${esc(t('settings.saves.empty'))}</span>`}</div>
           </div>
 
           <div>
-            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">已获祝福 (${state.ownedBoonIds.length + state.ownedDuoIds.length})</div>
+            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">${esc(t('pause.boonsTitle', { count: state.ownedBoonIds.length + state.ownedDuoIds.length }))}</div>
             <div style="display:flex;flex-direction:column;gap:4px">${boonsListHtml}</div>
           </div>
         </div>
@@ -464,6 +455,14 @@ export function mountMapScreen(
       if (id) handlers.onSelectNode(id);
     });
   });
+
+  // Auto-scroll portrait map container to keep reachable node centered
+  const graphScroll = container.querySelector<HTMLElement>('#map-graph-scroll');
+  const firstReachable = container.querySelector<HTMLElement>('.map-node-btn.reachable');
+  if (graphScroll && firstReachable && graphScroll.scrollWidth > graphScroll.clientWidth + 4) {
+    const targetLeft = Math.max(0, firstReachable.offsetLeft - graphScroll.clientWidth * 0.45);
+    graphScroll.scrollLeft = targetLeft;
+  }
 
   container.querySelector('#map-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
   if (handlers.onOpenSettings) {
@@ -483,12 +482,29 @@ export function mountMapScreen(
     });
   }
   const drawer = container.querySelector<HTMLElement>('#map-side-panel');
+  const backdrop = container.querySelector<HTMLElement>('#map-drawer-backdrop');
+  const setDrawerOpen = (open: boolean) => {
+    drawer?.classList.toggle('is-open', open);
+    backdrop?.classList.toggle('is-open', open);
+  };
   container.querySelector('#map-info-toggle')?.addEventListener('click', () => {
-    drawer?.classList.toggle('is-open');
+    setDrawerOpen(!drawer?.classList.contains('is-open'));
   });
-  container.querySelector('#map-drawer-close')?.addEventListener('click', () => {
-    drawer?.classList.remove('is-open');
-  });
+  container.querySelector('#map-drawer-close')?.addEventListener('click', () => setDrawerOpen(false));
+  backdrop?.addEventListener('click', () => setDrawerOpen(false));
+
+  const onDrawerKey = (ev: KeyboardEvent): void => {
+    if (!drawer || !drawer.isConnected) {
+      window.removeEventListener('keydown', onDrawerKey, true);
+      return;
+    }
+    if (ev.key === 'Escape' && drawer.classList.contains('is-open')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setDrawerOpen(false);
+    }
+  };
+  window.addEventListener('keydown', onDrawerKey, true);
 }
 
 export function mountCampfireModal(
@@ -504,28 +520,30 @@ export function mountCampfireModal(
     onTemper: () => void;
   },
 ): void {
+  const isEn = getLocale() === 'en-US';
+  const healPct = Math.round((opts.restHealPct ?? 0.45) * 100);
   container.innerHTML = `
     <div class="modal-overlay" data-modal="campfire">
       <div class="gothic-panel" style="width:620px;max-width:100%;padding:24px;display:flex;flex-direction:column;gap:16px;">
         <div style="text-align:center">
           <div style="font-size:34px;margin-bottom:4px">🔥</div>
-          <div style="font-size:22px;font-weight:900;color:#ffd88a;font-family:var(--font-display)">深渊营地篝火</div>
-          <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">当前状态：HP ${Math.round(opts.hp)}/${Math.round(opts.maxHp)} · MP ${Math.round(opts.mp)}/${Math.round(opts.maxMp)}</div>
+          <div style="font-size:22px;font-weight:900;color:#ffd88a;font-family:var(--font-display)">${esc(t('map.campfire.title'))}</div>
+          <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">HP ${Math.round(opts.hp)}/${Math.round(opts.maxHp)} · MP ${Math.round(opts.mp)}/${Math.round(opts.maxMp)}</div>
         </div>
         <div class="modal-two-col" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-          <button class="boon-card" id="camp-rest-btn" style="min-height:150px;border-color:#52e088" type="button">
+          <button class="boon-card" id="camp-rest-btn" data-hotkey="1" style="min-height:150px;border-color:#52e088" type="button">
             <div>
-              <div style="font-size:18px;font-weight:800;color:#8effb5">${ICON_HP_POT} 休整复苏</div>
-              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">立即恢复 ${Math.round((opts.restHealPct ?? 0.45) * 100)}% 最大生命与 55% 最大魔法值，并补充 +1 生命药剂。</div>
+              <div style="font-size:18px;font-weight:800;color:#8effb5">${ICON_HP_POT} ${esc(t('map.campfire.rest'))}</div>
+              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">${isEn ? `Restore ${healPct}% Max HP & 55% Max MP, plus +1 HP Potion.` : `立即恢复 ${healPct}% 最大生命与 55% 最大魔法值，并补充 +1 生命药剂。`}</div>
             </div>
-            <div style="font-size:12px;color:#8effb5;font-weight:700">安全稳健 →</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#8effb5;font-weight:700"><span class="hotkey-badge">[1]</span><span>${esc(t('modal.choose'))}</span></div>
           </button>
-          <button class="boon-card" id="camp-temper-btn" style="min-height:150px;border-color:#ffb038" type="button">
+          <button class="boon-card" id="camp-temper-btn" data-hotkey="2" style="min-height:150px;border-color:#ffb038" type="button">
             <div>
-              <div style="font-size:18px;font-weight:800;color:#ffd88a">⚒️ 战魂淬火</div>
-              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">本局武器攻击力永久 +15%，并立刻获得 +1 次【命运重骰】骰子。</div>
+              <div style="font-size:18px;font-weight:800;color:#ffd88a">⚒️ ${esc(t('map.campfire.temper'))}</div>
+              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">${isEn ? 'Gain +15% Attack for this run and +1 Fate Reroll immediately.' : '本局武器攻击力永久 +15%，并立刻获得 +1 次【命运重骰】骰子。'}</div>
             </div>
-            <div style="font-size:12px;color:#ffd88a;font-weight:700">强化战力 →</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#ffd88a;font-weight:700"><span class="hotkey-badge">[2]</span><span>${esc(t('modal.choose'))}</span></div>
           </button>
         </div>
       </div>
@@ -546,6 +564,7 @@ export function mountAltarModal(
     onLeave: () => void;
   },
 ): void {
+  const isEn = getLocale() === 'en-US';
   const hpCost = Math.max(20, Math.round(opts.hp * 0.2));
   const canSacrifice = opts.hp > hpCost + 25;
 
@@ -554,27 +573,27 @@ export function mountAltarModal(
       <div class="gothic-panel" style="width:680px;max-width:100%;padding:24px;display:flex;flex-direction:column;gap:16px;">
         <div style="text-align:center">
           <div style="font-size:34px;margin-bottom:4px">🩸</div>
-          <div style="font-size:22px;font-weight:900;color:#ff8699;font-family:var(--font-display)">猩红深渊祭坛</div>
-          <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">向沉睡的古神献上鲜血或祈愿，抉择代价与奖赏</div>
+          <div style="font-size:22px;font-weight:900;color:#ff8699;font-family:var(--font-display)">${esc(t('map.altar.title'))}</div>
+          <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">${esc(t('map.node.altarDesc'))}</div>
         </div>
         <div class="modal-two-col" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-          <button class="boon-card" id="altar-blood-btn" ${canSacrifice ? '' : 'disabled'} style="min-height:150px;border-color:#ff425e;${canSacrifice ? '' : 'opacity:0.45;cursor:not-allowed'}" type="button">
+          <button class="boon-card" id="altar-blood-btn" data-hotkey="1" ${canSacrifice ? '' : 'disabled'} style="min-height:150px;border-color:#ff425e;${canSacrifice ? '' : 'opacity:0.45;cursor:not-allowed'}" type="button">
             <div>
-              <div style="font-size:18px;font-weight:800;color:#ff8699">🩸 鲜血契约</div>
-              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">献祭 ${hpCost} 点当前生命值，立刻触发一次【元素祝福三选一】！</div>
+              <div style="font-size:18px;font-weight:800;color:#ff8699">🩸 ${esc(t('map.altar.sacrifice'))}</div>
+              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">${isEn ? `Sacrifice ${hpCost} current HP to trigger an immediate Elemental Boon draft!` : `献祭 ${hpCost} 点当前生命值，立刻触发一次【元素祝福三选一】！`}</div>
             </div>
-            <div style="font-size:12px;color:#ff8699;font-weight:700">${canSacrifice ? '献祭求福 →' : '生命不足'}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#ff8699;font-weight:700">${canSacrifice ? '<span class="hotkey-badge">[1]</span>' : '<span></span>'}<span>${canSacrifice ? esc(t('modal.choose')) : (isEn ? 'Low HP' : '生命不足')}</span></div>
           </button>
-          <button class="boon-card" id="altar-gold-btn" style="min-height:150px;border-color:#b46bff" type="button">
+          <button class="boon-card" id="altar-gold-btn" data-hotkey="2" style="min-height:150px;border-color:#b46bff" type="button">
             <div>
-              <div style="font-size:18px;font-weight:800;color:#d8afff">🔮 深渊赐财</div>
-              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">无损祈愿，直接获得 +160 局内金币 与 +10 深渊结晶。</div>
+              <div style="font-size:18px;font-weight:800;color:#d8afff">🔮 ${isEn ? 'Abyssal Offering' : '深渊赐财'}</div>
+              <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.5">${isEn ? 'Safe prayer: immediately receive +160 Run Gold and +10 Abyss Crystals.' : '无损祈愿，直接获得 +160 局内金币 与 +10 深渊结晶。'}</div>
             </div>
-            <div style="font-size:12px;color:#d8afff;font-weight:700">收下恩赐 →</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#d8afff;font-weight:700"><span class="hotkey-badge">[2]</span><span>${esc(t('modal.choose'))}</span></div>
           </button>
         </div>
         <div style="text-align:center">
-          <button class="iron-btn" id="altar-leave-btn" type="button" data-back="1">保持警惕，直接离开</button>
+          <button class="iron-btn" id="altar-leave-btn" type="button" data-back="1">${esc(t('map.altar.leave'))}</button>
         </div>
       </div>
     </div>
@@ -598,22 +617,23 @@ export function mountGoblinShopModal(
     onLeave: () => void;
   },
 ): void {
+  const isEn = getLocale() === 'en-US';
   const rowsHtml = opts.listings
-    .map((item) => {
+    .map((item, idx) => {
       const affordable = opts.gold >= item.goldCost && !item.purchased;
       const borderColor = item.item ? RARITY_META[item.item.rarity].color : '#8e6c38';
       const upgradeNote = item.item && !item.purchased ? opts.getUpgradeBadge?.(item.item) : null;
       return `
         <div class="equip-item-card" style="border-color:${borderColor};display:flex;flex-direction:row;justify-content:space-between;align-items:center;gap:12px;">
-          <div style="flex:1">
+          <div style="flex:1;min-width:0;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span style="font-size:14px;font-weight:800;color:#ffe8b8">${esc(item.title)}</span>
               ${upgradeNote ? `<span class="badge-pill" style="font-size:10px;padding:1px 7px;border-color:#52e088;color:#8effb5;background:rgba(16,54,32,0.85)">${esc(upgradeNote)}</span>` : ''}
             </div>
             <div style="font-size:12px;color:var(--text-secondary);margin-top:3px">${esc(item.desc)}</div>
           </div>
-          <button class="bronze-btn ${affordable ? 'primary' : ''}" data-buy-id="${item.id}" ${affordable ? '' : 'disabled'} type="button">
-            ${item.purchased ? '已售罄' : `${ICON_GOLD} ${item.goldCost}`}
+          <button class="bronze-btn ${affordable ? 'primary' : ''}" data-buy-id="${item.id}" ${idx < 4 ? `data-hotkey="${idx + 1}"` : ''} ${affordable ? '' : 'disabled'} type="button">
+            ${idx < 4 && affordable ? `<span class="hotkey-badge">[${idx + 1}]</span> ` : ''}${item.purchased ? esc(t('map.shop.sold')) : `${esc(t('map.shop.buy'))} · ${ICON_GOLD} ${item.goldCost}`}
           </button>
         </div>
       `;
@@ -622,19 +642,19 @@ export function mountGoblinShopModal(
 
   container.innerHTML = `
     <div class="modal-overlay" data-modal="shop">
-      <div class="gothic-panel" style="width:740px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div class="gothic-panel" style="width:740px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <div>
-            <div style="font-size:21px;font-weight:900;color:#ffd24c;font-family:var(--font-display)">${ICON_SHOP} 裂隙行商</div>
-            <div style="font-size:12px;color:var(--text-secondary)">“冒险家，只要金币够多，太初神器也能弄到手！”</div>
+            <div style="font-size:21px;font-weight:900;color:#ffd24c;font-family:var(--font-display)">${ICON_SHOP} ${esc(t('map.shop.title'))}</div>
+            <div style="font-size:12px;color:var(--text-secondary)">${esc(t('map.node.shopDesc'))}</div>
           </div>
-          <div class="res-chip" style="border-color:#ffd24c;color:#ffe69e">当前金币：${ICON_GOLD} ${opts.gold}</div>
+          <div class="res-chip" style="border-color:#ffd24c;color:#ffe69e">${isEn ? 'Gold' : '当前金币'}: ${ICON_GOLD} ${opts.gold}</div>
         </div>
-        <div style="display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto;">
+        <div class="shop-listings-scroll">
           ${rowsHtml}
         </div>
         <div style="display:flex;justify-content:flex-end;">
-          <button class="bronze-btn" id="shop-leave-btn" type="button" data-back="1">离开黑市，继续下潜 →</button>
+          <button class="bronze-btn" id="shop-leave-btn" type="button" data-back="1">${esc(t('map.shop.leave'))} →</button>
         </div>
       </div>
     </div>

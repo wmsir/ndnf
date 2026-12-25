@@ -111,6 +111,7 @@ import {
   getClassMasteryInfo,
   type EngagementState,
 } from '../systems/engagement.ts';
+import { wireTablistKeys } from './a11y-modal.ts';
 
 export type HubTabId =
   | 'expedition'
@@ -280,11 +281,11 @@ export interface HubHandlers {
   battlePass?: BattlePassHandlers;
 }
 
-const SLOT_LABEL: Record<EquipSlot, string> = {
-  weapon: '武器',
-  armor: '防具',
-  accessory: '首饰',
-};
+function getSlotLabel(slot: EquipSlot): string {
+  return t(`hub.slot.${slot}`);
+}
+
+let pendingTabFocusId: HubTabId | null = null;
 
 const ALL_SET_IDS: readonly SetId[] = [
   'mazhan',
@@ -520,11 +521,11 @@ export function mountHubScreen(
     backToExpedition = false,
   ): string => `
     <div class="hub-subnav">
-      <div class="hub-subnav-group">
+      <div class="hub-subnav-group" role="tablist">
         ${items
           .map(
             (it) =>
-              `<button class="hub-subtab-btn ${view.activeTab === it.id ? 'active' : ''}" data-hub-tab="${it.id}" type="button">${esc(it.label)}</button>`,
+              `<button class="hub-subtab-btn ${view.activeTab === it.id ? 'active' : ''}" data-hub-tab="${it.id}" role="tab" aria-selected="${view.activeTab === it.id ? 'true' : 'false'}" type="button">${esc(it.label)}</button>`,
           )
           .join('')}
       </div>
@@ -858,7 +859,7 @@ export function mountHubScreen(
               <button class="iron-btn" id="hub-coop-host-btn" type="button" style="padding:3px 7px;font-size:10px">创建房间</button>
               <input class="coop-code-input" id="hub-coop-code-input" maxlength="6" aria-label="6位联机房间码" placeholder="6位房间码" value="${esc(activeRoomCode)}" />
               <button class="iron-btn" id="hub-coop-join-btn" type="button" style="padding:3px 7px;font-size:10px">加入</button>
-              ${activeRoomCode ? `<button class="iron-btn" id="hub-coop-copy-btn" type="button" style="padding:3px 7px;font-size:10px" title="复制房间码">复制</button>` : ''}
+              ${activeRoomCode ? `<button class="iron-btn" id="hub-coop-copy-btn" type="button" style="padding:3px 7px;font-size:10px" title="${esc(t('hub.copy'))}">${esc(t('hub.copy'))}</button>` : ''}
             </div>
             <div class="coop-hint" id="hub-coop-status">
               ${
@@ -908,10 +909,12 @@ export function mountHubScreen(
             data-ps-title="${esc(ps.title)}"
             data-ps-meta="${esc(ps.meta)}"
             data-ps-desc="${esc(ps.desc)}"
+            aria-pressed="${i === 1 ? 'true' : 'false'}"
             type="button"
           >
+            <span class="hok-skill-key-chip hotkey-badge">${ps.idx < 0 ? 'J' : String(ps.idx + 1)}</span>
             <span class="hok-skill-pill-ico">${ps.icon}</span>
-            <span class="hok-skill-pill-name">${esc(ps.idx < 0 ? '普攻连招' : (activeCls.skills[ps.idx]?.shortName ?? ps.title.replace(/[·•\s]/g, '').slice(0, 3)))}</span>
+            <span class="hok-skill-pill-name">${esc(ps.idx < 0 ? (isEn ? 'Combo' : '普攻连招') : (activeCls.skills[ps.idx]?.shortName ?? ps.title.replace(/[·•\s]/g, '').slice(0, 3)))}</span>
           </button>
         `,
       )
@@ -924,12 +927,21 @@ export function mountHubScreen(
         ? `<div class="hok-aspect-strip" id="hok-aspect-strip">
           ${activeAspects
             .map(
-              (asp) => `
-              <div class="hok-aspect-pill" title="${esc(`${asp.name}（${asp.tag}）：${asp.desc}`)}">
+              (asp, idx) => `
+              <button
+                class="hok-aspect-pill"
+                type="button"
+                data-preview-aspect="${idx}"
+                data-asp-title="⚒️ ${esc(asp.name)}"
+                data-asp-meta="${esc(`${t('boon.aspectTitle')} · ${asp.tag}`)}"
+                data-asp-desc="${esc(asp.desc)}"
+                aria-pressed="false"
+                title="${esc(`${asp.name} (${asp.tag}): ${asp.desc}`)}"
+              >
                 <span class="hok-aspect-ico">${renderGlyph(asp.icon)}</span>
                 <span class="hok-aspect-name">${esc(asp.name)}</span>
                 <span class="hok-aspect-tag">${esc(asp.tag)}</span>
-              </div>`,
+              </button>`,
             )
             .join('')}
         </div>`
@@ -1097,12 +1109,12 @@ export function mountHubScreen(
                 : ''
             }
 
-            <div class="daily-toggle-card ${view.isDailySelected ? 'active' : ''}" id="hub-daily-toggle" title="${esc(dailyMod.name)}：${esc(dailyMod.desc)}">
+            <div class="daily-toggle-card ${view.isDailySelected ? 'active' : ''}" id="hub-daily-toggle" role="button" tabindex="0" aria-pressed="${view.isDailySelected ? 'true' : 'false'}" title="${esc(dailyMod.name)}：${esc(dailyMod.desc)}">
               <div style="min-width:0">
-                <div style="font-size:12px;font-weight:800;color:#e5c8ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">📅 每日挑战 ${dailyDone ? '✓' : '+35💎'} · ${dailyMod.icon}${esc(dailyMod.name)}</div>
+                <div style="font-size:12px;font-weight:800;color:#e5c8ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">📅 ${isEn ? 'Daily Run' : '每日挑战'} ${dailyDone ? '✓' : '+35💎'} · ${dailyMod.icon}${esc(dailyMod.name)}</div>
                 <div class="daily-modifier-line hok-daily-sub">${esc(dailyMod.desc)}${dailyRewardBits.length ? ` · ${dailyRewardBits.join('、')}` : ''}</div>
               </div>
-              <span class="badge-pill" style="flex-shrink:0;border-color:${view.isDailySelected ? '#b46bff' : '#4a415f'}">${view.isDailySelected ? '已开' : '开启'}</span>
+              <span class="badge-pill" style="flex-shrink:0;border-color:${view.isDailySelected ? '#b46bff' : '#4a415f'}">${esc(view.isDailySelected ? t('covenant.on') : t('covenant.off'))}</span>
             </div>
 
             <div class="hok-console-row">
@@ -1223,7 +1235,7 @@ export function mountHubScreen(
           <div class="equip-item-card ${isSelected ? 'selected' : ''}" style="border-color:${isSelected ? '#ffd35c' : rMeta.color}">
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <span style="font-size:13px;font-weight:800;color:${rMeta.color}">+${item.enhanceLevel} ${esc(item.name)}</span>
-              <span class="badge-pill" style="font-size:10px">${SLOT_LABEL[item.slot]} · ${rMeta.name}</span>
+              <span class="badge-pill" style="font-size:10px">${esc(getSlotLabel(item.slot))} · ${rMeta.name}</span>
             </div>
             <div style="font-size:11px;color:var(--text-secondary)">ATK ${item.baseAtk} · HP ${item.baseHp} ${isEquipped ? '· [已穿戴]' : ''}</div>
             <div style="display:flex;gap:5px;margin-top:4px;flex-wrap:wrap;">
@@ -1320,7 +1332,7 @@ export function mountHubScreen(
         const uid = save.equipped[slot];
         const item = save.inventory.find((it) => it.uid === uid);
         if (!item) {
-          return `<div class="equip-item-card"><span style="color:var(--text-muted)">${SLOT_LABEL[slot]}：未穿戴</span></div>`;
+          return `<div class="equip-item-card"><span style="color:var(--text-muted)">${esc(getSlotLabel(slot))}：${esc(t('settings.saves.empty'))}</span></div>`;
         }
         const rMeta = RARITY_META[item.rarity];
         const affixesText = item.affixes
@@ -1329,7 +1341,7 @@ export function mountHubScreen(
         return `
           <div class="equip-item-card" style="border-color:${rMeta.color}">
             <div style="display:flex;justify-content:space-between;">
-              <strong style="color:${rMeta.color}">[${SLOT_LABEL[slot]}] +${item.enhanceLevel} ${esc(item.name)}</strong>
+              <strong style="color:${rMeta.color}">[${esc(getSlotLabel(slot))}] +${item.enhanceLevel} ${esc(item.name)}</strong>
               ${item.setId ? `<span class="badge-pill" style="border-color:${SET_META[item.setId].color};color:${SET_META[item.setId].color}">${SET_META[item.setId].name}</span>` : ''}
             </div>
             <div style="font-size:11px;color:#d6cee3">${affixesText || '基础词条'}</div>
@@ -1373,7 +1385,7 @@ export function mountHubScreen(
           <div class="equip-item-card" style="border-color:${isEquipped ? '#ffd35c' : rMeta.color}">
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <span style="font-size:13px;font-weight:800;color:${rMeta.color}">+${item.enhanceLevel} ${esc(item.name)}</span>
-              <span class="badge-pill" style="font-size:10px">${SLOT_LABEL[item.slot]}</span>
+              <span class="badge-pill" style="font-size:10px">${esc(getSlotLabel(item.slot))}</span>
             </div>
             <div style="font-size:11px;color:#cfc7de">ATK+${item.baseAtk} HP+${item.baseHp} ${item.setId ? `· ${SET_META[item.setId].name}` : ''}${restrictName ? ` · <span style="color:${usable ? '#8effb5' : '#ff8ea0'}">${esc(restrictName)}专用</span>` : ''}</div>
             <div style="font-size:11px;color:var(--text-secondary);min-height:16px">${affixesText || esc(item.desc)}</div>
@@ -1537,7 +1549,7 @@ export function mountHubScreen(
               <input class="code-input" id="hub-profile-name-input" maxlength="16" value="${esc(profileName)}" placeholder="输入 1~16 字昵称" style="flex:1;min-width:120px;padding:5px 8px;font-size:12px" />
               <button class="bronze-btn primary" id="hub-profile-name-save" type="button" style="padding:5px 12px;font-size:11.5px">保存昵称</button>
             </div>
-            <div class="lb-board-tabs" id="hub-lb-board-tabs">${boardTabsHtml}</div>
+            <div class="lb-board-tabs" id="hub-lb-board-tabs" role="tablist">${boardTabsHtml}</div>
             <div class="lb-table" id="hub-lb-rows">
               <div style="font-size:12px;color:var(--text-secondary);padding:12px;text-align:center">正在加载赛季排行榜…</div>
             </div>
@@ -1642,13 +1654,32 @@ export function mountHubScreen(
     </div>
   `;
 
-  // Wire primary navigation & header
+  // Wire primary navigation & header (with roving ArrowLeft/ArrowRight tablist keyboard support)
   container.querySelectorAll<HTMLButtonElement>('[data-hub-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (ev) => {
       const tab = btn.dataset.hubTab as HubTabId;
-      if (tab) handlers.onSelectTab(tab);
+      if (tab) {
+        if (ev.detail === 0) pendingTabFocusId = tab;
+        handlers.onSelectTab(tab);
+      }
     });
   });
+  container.querySelectorAll<HTMLElement>('[role="tablist"]').forEach((tl) => {
+    wireTablistKeys(tl);
+  });
+  if (pendingTabFocusId) {
+    const focusTarget = container.querySelector<HTMLButtonElement>(
+      `[data-hub-tab="${pendingTabFocusId}"]`,
+    );
+    pendingTabFocusId = null;
+    if (focusTarget) {
+      try {
+        focusTarget.focus({ preventScroll: true });
+      } catch {
+        focusTarget.focus();
+      }
+    }
+  }
 
   container.querySelector('#hub-audio-btn')?.addEventListener('click', handlers.onToggleAudio);
   container.querySelector('#hub-title-btn')?.addEventListener('click', handlers.onBackToTitle);
@@ -1880,7 +1911,8 @@ export function mountHubScreen(
       emitCoop({ enabled: true, roomCode: res.snapshot.roomCode });
     }
   });
-  container.querySelector('#hub-coop-copy-btn')?.addEventListener('click', () => {
+  const coopCopyBtn = container.querySelector<HTMLButtonElement>('#hub-coop-copy-btn');
+  coopCopyBtn?.addEventListener('click', () => {
     const codeInput = container.querySelector<HTMLInputElement>('#hub-coop-code-input');
     const statusEl = container.querySelector<HTMLElement>('#hub-coop-status');
     const val = codeInput?.value?.trim();
@@ -1888,7 +1920,13 @@ export function mountHubScreen(
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(val).catch(() => {});
     }
-    if (statusEl) statusEl.textContent = `已复制 6 位房间码：${val}`;
+    coopCopyBtn.textContent = t('hub.copied');
+    window.setTimeout(() => {
+      if (coopCopyBtn.isConnected) coopCopyBtn.textContent = t('hub.copy');
+    }, 1600);
+    if (statusEl) {
+      statusEl.textContent = isEn ? `Room code copied: ${val}` : `已复制 6 位房间码：${val}`;
+    }
   });
 
   // Difficulty, Daily, Start Run
@@ -1899,30 +1937,67 @@ export function mountHubScreen(
     });
   });
 
-  container.querySelector('#hub-daily-toggle')?.addEventListener('click', handlers.onToggleDaily);
+  const dailyToggle = container.querySelector<HTMLElement>('#hub-daily-toggle');
+  dailyToggle?.addEventListener('click', handlers.onToggleDaily);
+  dailyToggle?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handlers.onToggleDaily();
+    }
+  });
   container.querySelector('#hub-start-run-btn')?.addEventListener('click', handlers.onStartRun);
 
-  // Skill preview pills
+  // Skill & Weapon Core Aspect preview pills
   const skillPills = container.querySelectorAll<HTMLButtonElement>('[data-preview-skill]');
+  const aspectPills = container.querySelectorAll<HTMLButtonElement>('[data-preview-aspect]');
   const titleEl = container.querySelector<HTMLElement>('#hok-skill-title');
   const metaEl = container.querySelector<HTMLElement>('#hok-skill-meta');
   const descEl = container.querySelector<HTMLElement>('#hok-skill-desc');
   const portraitBox = container.querySelector<HTMLElement>('#hok-showcase-portrait');
   const fxEl = container.querySelector<HTMLElement>('#hok-showcase-fx');
+  const triggerPreviewPulse = () => {
+    if (portraitBox && fxEl) {
+      portraitBox.classList.remove('is-striking');
+      fxEl.classList.remove('is-flashing');
+      void portraitBox.offsetWidth;
+      portraitBox.classList.add('is-striking');
+      fxEl.classList.add('is-flashing');
+    }
+  };
   skillPills.forEach((pill) => {
     pill.addEventListener('click', () => {
-      skillPills.forEach((p) => p.classList.remove('active'));
+      skillPills.forEach((p) => {
+        p.classList.remove('active');
+        p.setAttribute('aria-pressed', 'false');
+      });
+      aspectPills.forEach((p) => {
+        p.classList.remove('active');
+        p.setAttribute('aria-pressed', 'false');
+      });
       pill.classList.add('active');
+      pill.setAttribute('aria-pressed', 'true');
       if (titleEl) titleEl.textContent = pill.dataset.psTitle ?? '';
       if (metaEl) metaEl.textContent = pill.dataset.psMeta ?? '';
       if (descEl) descEl.textContent = pill.dataset.psDesc ?? '';
-      if (portraitBox && fxEl) {
-        portraitBox.classList.remove('is-striking');
-        fxEl.classList.remove('is-flashing');
-        void portraitBox.offsetWidth;
-        portraitBox.classList.add('is-striking');
-        fxEl.classList.add('is-flashing');
-      }
+      triggerPreviewPulse();
+    });
+  });
+  aspectPills.forEach((pill) => {
+    pill.addEventListener('click', () => {
+      skillPills.forEach((p) => {
+        p.classList.remove('active');
+        p.setAttribute('aria-pressed', 'false');
+      });
+      aspectPills.forEach((p) => {
+        p.classList.remove('active');
+        p.setAttribute('aria-pressed', 'false');
+      });
+      pill.classList.add('active');
+      pill.setAttribute('aria-pressed', 'true');
+      if (titleEl) titleEl.textContent = pill.dataset.aspTitle ?? '';
+      if (metaEl) metaEl.textContent = pill.dataset.aspMeta ?? '';
+      if (descEl) descEl.textContent = pill.dataset.aspDesc ?? '';
+      triggerPreviewPulse();
     });
   });
 
@@ -2053,13 +2128,24 @@ export function mountHubScreen(
 
     const exportOut = container.querySelector<HTMLTextAreaElement>('#hub-cloud-code-out');
     const exportMsg = container.querySelector<HTMLElement>('#hub-cloud-export-msg');
-    container.querySelector('#hub-cloud-export-btn')?.addEventListener('click', () => {
+    const cloudExportBtn = container.querySelector<HTMLButtonElement>('#hub-cloud-export-btn');
+    cloudExportBtn?.addEventListener('click', () => {
       const code = encodeCloudSaveSnapshot(save);
       if (exportOut) exportOut.value = code;
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(code).catch(() => {});
       }
-      if (exportMsg) exportMsg.textContent = '已生成校验云快照并复制到剪贴板！';
+      const origLabel = cloudExportBtn.dataset.origLabel ?? cloudExportBtn.textContent ?? '';
+      cloudExportBtn.dataset.origLabel = origLabel;
+      cloudExportBtn.textContent = `☁️ ${t('hub.copied')}`;
+      window.setTimeout(() => {
+        if (cloudExportBtn.isConnected) cloudExportBtn.textContent = origLabel;
+      }, 1800);
+      if (exportMsg) {
+        exportMsg.textContent = isEn
+          ? 'Checksummed cloud snapshot generated & copied!'
+          : '已生成校验云快照并复制到剪贴板！';
+      }
       void syncCloudSave(save).then((res) => {
         if (exportMsg) exportMsg.textContent = res.message;
       });

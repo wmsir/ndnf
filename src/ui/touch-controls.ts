@@ -305,7 +305,7 @@ export class TouchControlsView {
     this.elBombCnt = this.root.querySelector<HTMLElement>('#touch-bomb-cnt');
     this.elPortraitStatus = this.root.querySelector<HTMLElement>('#touch-portrait-status');
     this.lastAssaultVisible = false;
-    this.lastSwapText = '换枪';
+    this.lastSwapText = t('touch.swap');
     this.lastSwapDisabled = null;
     this.lastBombCount = -1;
     this.lastInComboChain = false;
@@ -354,9 +354,10 @@ export class TouchControlsView {
           // Synthetic pointer events in tests may not support pointer capture
         }
         const rect = zone.getBoundingClientRect();
-        const pad = 54;
-        const relX = Math.max(pad, Math.min(rect.width - pad, e.clientX - rect.left));
-        const relY = Math.max(pad, Math.min(rect.height - pad, e.clientY - rect.top));
+        const padX = Math.min(54, rect.width * 0.32);
+        const padY = Math.min(54, rect.height * 0.36);
+        const relX = Math.max(padX, Math.min(rect.width - padX, e.clientX - rect.left));
+        const relY = Math.max(padY, Math.min(rect.height - padY, e.clientY - rect.top));
         this.joyOriginX = rect.left + relX;
         this.joyOriginY = rect.top + relY;
         if (this.joyBase) {
@@ -623,10 +624,12 @@ export class TouchControlsView {
     }
 
     const active = dist >= deadzone;
-    const normX = active ? Math.max(-1, Math.min(1, clampedX / maxR)) : 0;
-    const normY = active ? Math.max(-1, Math.min(1, clampedY / maxR)) : 0;
-    const ratio = Math.min(1, dist / maxR);
-    const sprint = active && ratio >= 0.82;
+    const rescaledMag = active
+      ? Math.min(1, (Math.min(dist, maxR) - deadzone) / (maxR - deadzone))
+      : 0;
+    const normX = active && dist > 0 ? Math.max(-1, Math.min(1, (rawDx / dist) * rescaledMag)) : 0;
+    const normY = active && dist > 0 ? Math.max(-1, Math.min(1, (rawDy / dist) * rescaledMag)) : 0;
+    const sprint = active && rescaledMag >= 0.82;
 
     if (this.joyBase && sprint !== this.lastJoySprint) {
       this.lastJoySprint = sprint;
@@ -807,19 +810,20 @@ export class TouchControlsView {
       const isBossRush =
         chal.includes('👑') ||
         chal.includes('Boss Rush') ||
-        chal.includes('首领连战') ||
+        chal.includes(t('touch.portraitBossRush')) ||
+        chal.includes(t('hud.roomBossRush')) ||
         (snap.layer >= LAYERS_PER_ACT && Boolean(snap.boss) && !snap.contra && snap.endlessDepth <= 0);
       const isTimeTrial = !isBossRush && Boolean(chal);
       const roomLabel = snap.training || snap.roomMode === 'training'
-        ? t('hud.roomTraining')
+        ? t('touch.portraitTraining')
         : snap.contra
-          ? (isEn ? `S${snap.contra.stageIndex}` : `铁壁 第${snap.contra.stageIndex}关`)
+          ? (isEn ? `S${snap.contra.stageIndex}` : `${t('touch.portraitAssault')} S${snap.contra.stageIndex}`)
           : snap.roomMode === 'hero_trial'
             ? t('hud.roomTrialTower', { floor: Math.max(1, snap.layer + 1) })
             : isBossRush
-              ? t('hud.roomBossRush')
+              ? t('touch.portraitBossRush')
               : isTimeTrial
-                ? t('hud.roomTimeTrial')
+                ? t('touch.portraitTimeTrial')
                 : snap.endlessDepth > 0
                   ? t('hud.endlessDepth', { depth: snap.endlessDepth })
                   : t('hud.actRoom', { act: snap.act, layer: Math.min(snap.layer + 1, LAYERS_PER_ACT) });
@@ -872,16 +876,16 @@ export class TouchControlsView {
     if (this.elJumpBtn && this.isAirborne !== this.lastJumpAirborne) {
       this.lastJumpAirborne = this.isAirborne;
       this.elJumpBtn.classList.toggle('is-air-slam', this.isAirborne);
-      if (this.elJumpLabel) this.elJumpLabel.textContent = this.isAirborne ? '下劈' : t('touch.jump');
+      if (this.elJumpLabel) this.elJumpLabel.textContent = this.isAirborne ? t('touch.airSlam') : t('touch.jump');
       if (this.elJumpIcon) this.elJumpIcon.innerHTML = this.isAirborne ? ICON_TOUCH_SLAM : ICON_TOUCH_JUMP;
     }
 
     if (this.elAtkBadge) {
       let badge = t('touch.attack');
       if (p.z > 14) {
-        badge = p.airComboCount >= 2 ? '下劈' : '空连';
+        badge = p.airComboCount >= 2 ? t('touch.airSlam') : `AIR ${Math.max(1, p.airComboCount)}`;
       } else if (p.comboStep > 0 && p.state === 'attack') {
-        badge = p.comboStep >= p.comboMax - 1 ? '终结!' : `${p.comboStep}/${p.comboMax}`;
+        badge = p.comboStep >= p.comboMax - 1 ? 'MAX!' : `${p.comboStep}/${p.comboMax}`;
       }
       if (badge !== this.lastAtkBadge) {
         this.lastAtkBadge = badge;
@@ -901,7 +905,7 @@ export class TouchControlsView {
         this.lastDashPdBuff = hasPdBuff;
         this.elDashBtn.classList.toggle('perfect-dodge-buff', hasPdBuff);
       }
-      const wantDashText = dashOnCd ? `${dodgeCd.toFixed(1)}s` : hasPdBuff ? '反击!' : t('touch.dash');
+      const wantDashText = dashOnCd ? `${dodgeCd.toFixed(1)}s` : hasPdBuff ? '✦!' : t('touch.dash');
       if (this.elDashLabel && wantDashText !== this.lastDashLabel) {
         this.lastDashLabel = wantDashText;
         this.elDashLabel.textContent = wantDashText;

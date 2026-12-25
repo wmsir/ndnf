@@ -502,16 +502,28 @@ export class CombatHudView {
   }): void {
     if (opts.skillKeys) {
       for (let i = 0; i < opts.skillKeys.length; i++) {
-        const tag = this.skillSlots[i]?.keyTag;
+        const slot = this.skillSlots[i];
+        const tag = slot?.keyTag;
         const label = opts.skillKeys[i];
         if (tag && tag.textContent !== label) tag.textContent = label;
+        const sk = this.classDef.skills[i];
+        if (slot?.btn && sk && label) {
+          const costLbl = slot.isAwk ? t('input.action.awakening') : `${sk.mp} MP`;
+          slot.btn.setAttribute('aria-label', `${sk.name} [${label}] (${costLbl})`);
+        }
       }
     }
-    if (opts.potHpKey && this.elPotHpKey && this.elPotHpKey.textContent !== opts.potHpKey) {
-      this.elPotHpKey.textContent = opts.potHpKey;
+    if (opts.potHpKey) {
+      if (this.elPotHpKey && this.elPotHpKey.textContent !== opts.potHpKey) {
+        this.elPotHpKey.textContent = opts.potHpKey;
+      }
+      this.elPotHpBtn?.setAttribute('aria-label', `${t('input.action.potionHp')} [${opts.potHpKey}]`);
     }
-    if (opts.potMpKey && this.elPotMpKey && this.elPotMpKey.textContent !== opts.potMpKey) {
-      this.elPotMpKey.textContent = opts.potMpKey;
+    if (opts.potMpKey) {
+      if (this.elPotMpKey && this.elPotMpKey.textContent !== opts.potMpKey) {
+        this.elPotMpKey.textContent = opts.potMpKey;
+      }
+      this.elPotMpBtn?.setAttribute('aria-label', `${t('input.action.potionMp')} [${opts.potMpKey}]`);
     }
     if (opts.kbHint && this.elKbHint && this.elKbHint.textContent !== opts.kbHint) {
       this.elKbHint.textContent = opts.kbHint;
@@ -618,7 +630,7 @@ export class CombatHudView {
         const elClass = sk.elementHint ? `el-${sk.elementHint}` : '';
         const shortName = sk.shortName ?? sk.name.replace(/[·•\s]/g, '').slice(0, 4);
         return `
-      <button class="skill-slot-btn ${isAwk ? 'is-awakening' : ''} ${elClass}" data-skill-key="${sk.key}" aria-label="${esc(sk.name)} (${isAwk ? '觉醒100%' : `${sk.mp} MP`})" type="button">
+      <button class="skill-slot-btn ${isAwk ? 'is-awakening' : ''} ${elClass}" data-skill-key="${sk.key}" aria-label="${esc(sk.name)} [${sk.key}] (${esc(isAwk ? t('input.action.awakening') : `${sk.mp} MP`)})" type="button">
         <span class="skill-key-tag" data-skill-key-label="${sk.key}">${sk.key}</span>
         <span class="skill-medallion-core">
           <span class="skill-medallion-svg">${getSkillIconSvg(sk.moveId)}</span>
@@ -645,11 +657,11 @@ export class CombatHudView {
               <div class="hud-player-box">
                 <img src="${esc(portraitUrl)}" alt="" style="${this.classDef.portraitFilter ? `filter:${esc(this.classDef.portraitFilter)};` : ''}width:48px;height:48px;border-radius:8px;border:1px solid var(--border-gold);object-fit:cover;" />
                 <div class="orb-pair">
-                  <div class="liquid-orb" aria-label="生命值 HP">
+                  <div class="liquid-orb" aria-label="${esc(t('pause.statHp'))}">
                     <div class="liquid-orb-fill hp" id="hud-hp-fill" style="height:100%"></div>
                     <span class="liquid-orb-text" id="hud-hp-text">100%</span>
                   </div>
-                  <div class="liquid-orb" aria-label="魔法值 MP">
+                  <div class="liquid-orb" aria-label="MP">
                     <div class="liquid-orb-fill mp" id="hud-mp-fill" style="height:100%"></div>
                     <span class="liquid-orb-text" id="hud-mp-text">100%</span>
                   </div>
@@ -730,7 +742,7 @@ export class CombatHudView {
             <div class="hud-multikill-pill ui-hidden" id="hud-multikill-pill" data-hud-slot="dock-bottom"></div>
             <div class="hud-coach-pill ui-hidden" id="hud-coach-pill" data-hud-slot="dock-bottom" role="status" aria-live="polite">
               <span class="hud-coach-text" id="hud-coach-text"></span>
-              <button class="hud-coach-dismiss" id="hud-coach-dismiss" type="button" aria-label="收起提示">✕</button>
+              <button class="hud-coach-dismiss" id="hud-coach-dismiss" type="button" aria-label="${esc(t('modal.close'))}">✕</button>
             </div>
             <div class="hud-challenge-timer ui-hidden" id="hud-challenge" data-hud-slot="dock-bottom"></div>
           </div>
@@ -771,12 +783,12 @@ export class CombatHudView {
           <div class="skill-dock" id="hud-skill-dock">
             ${skillBtns}
             <div class="skill-dock-divider"></div>
-            <button class="skill-slot-btn pot-slot" id="hud-pot-hp" type="button" aria-label="HP [Q]">
+            <button class="skill-slot-btn pot-slot" id="hud-pot-hp" type="button" aria-label="${esc(t('input.action.potionHp'))} [Q]">
               <span class="skill-key-tag" id="hud-pot-hp-key">Q</span>
               <span class="skill-medallion-core pot-core hp">${ICON_HP_POT}</span>
               <span id="hud-pot-hp-cnt" class="skill-slot-cost" style="color:#ff8699">×3</span>
             </button>
-            <button class="skill-slot-btn pot-slot" id="hud-pot-mp" type="button" aria-label="MP [E]">
+            <button class="skill-slot-btn pot-slot" id="hud-pot-mp" type="button" aria-label="${esc(t('input.action.potionMp'))} [E]">
               <span class="skill-key-tag" id="hud-pot-mp-key">E</span>
               <span class="skill-medallion-core pot-core mp">${ICON_MP_POT}</span>
               <span id="hud-pot-mp-cnt" class="skill-slot-cost" style="color:#7ec8ff">×3</span>
@@ -1987,38 +1999,46 @@ export function mountExtractDecisionModal(
   },
 ): void {
   const finalAct = isFinalAct(opts.act, opts.endlessDepth);
+  const isEn = getLocale() === 'en-US';
+  const headerTitle = finalAct
+    ? (isEn ? t('modal.extract.endlessTitle') : '魔君陨落 · 撤离或撕裂无尽深渊')
+    : (isEn ? t('modal.extract.title') : `第 ${opts.act} 幕领主已败 · ${t('modal.extract.title')}`);
+  const deepTitle = finalAct ? t('modal.extract.endlessTitle') : t('modal.extract.deepTitle');
+  const deepDesc = finalAct
+    ? t('modal.extract.endlessDesc')
+    : t('modal.extract.deepDesc', { act: opts.act + 1 });
   container.innerHTML = `
     <div class="modal-overlay" data-modal="extract-decision">
       <div class="gothic-panel" style="width:740px;max-width:100%;padding:26px;display:flex;flex-direction:column;gap:18px;">
         <div style="text-align:center">
-          <div style="font-size:12px;letter-spacing:0.25em;color:var(--gold)">${opts.endlessDepth > 0 ? '无尽层已肃清' : '领主已陨落'} · 深渊抉择时刻</div>
+          <div style="font-size:12px;letter-spacing:0.25em;color:var(--gold)">${opts.endlessDepth > 0 ? esc(t('hud.endlessDepth', { depth: opts.endlessDepth })) : `ACT ${opts.act}`}</div>
           <div style="font-size:26px;font-weight:900;color:#ffe6ab;font-family:var(--font-display);margin-top:4px">
-            ${finalAct ? '魔君陨落 · 撤离或撕裂无尽深渊' : `第 ${opts.act} 幕领主已败 · 选择你的命运`}
+            ${esc(headerTitle)}
           </div>
           <div style="font-size:13px;color:var(--text-secondary);margin-top:6px">
-            当前累计收益：${ICON_GOLD} ${opts.goldEarned} · ${ICON_CRYSTAL} ${opts.crystalsEarned} · ${ICON_SOUL}魂 ${opts.soulsEarned} · 装备 ${opts.itemsCount} 件（当前倍率 ×${opts.currentMult.toFixed(1)}）
+            ${ICON_GOLD} ${opts.goldEarned} · ${ICON_CRYSTAL} ${opts.crystalsEarned} · ${ICON_SOUL} ${opts.soulsEarned} · ${isEn ? `Loot ${opts.itemsCount}` : `装备 ${opts.itemsCount} 件`} (×${opts.currentMult.toFixed(1)})
           </div>
         </div>
 
         <div class="modal-two-col" style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
-          <button class="boon-card" id="btn-safe-extract" style="min-height:170px;border-color:#52e088" type="button">
+          <button class="boon-card" id="btn-safe-extract" data-hotkey="1" style="min-height:170px;border-color:#52e088" type="button">
             <div>
-              <div style="font-size:20px;font-weight:900;color:#8effb5">🛡️ 安全撤离</div>
+              <div style="font-size:20px;font-weight:900;color:#8effb5">🛡️ ${esc(t('modal.extract.safeTitle'))}</div>
               <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.55">
-                立刻开启四选二通关翻牌，将本局全部金币、深渊结晶、装备带回破晓营地！
+                ${esc(t('modal.extract.safeDesc'))}
               </div>
             </div>
-            <div style="font-size:13px;font-weight:800;color:#8effb5">锁定全部战利品 →</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:800;color:#8effb5"><span class="hotkey-badge">[1]</span><span>${esc(t('modal.choose'))}</span></div>
           </button>
 
-          <button class="boon-card" id="btn-tear-descend" style="min-height:170px;border-color:#ff425e;box-shadow:0 0 24px rgba(255,66,94,0.22)" type="button">
+          <button class="boon-card" id="btn-tear-descend" data-hotkey="2" style="min-height:170px;border-color:#ff425e;box-shadow:0 0 24px rgba(255,66,94,0.22)" type="button">
             <div>
-              <div style="font-size:20px;font-weight:900;color:#ff8ea0">⚡ 撕裂深渊 · 继续下潜（×${opts.nextMult.toFixed(1)}）</div>
+              <div style="font-size:20px;font-weight:900;color:#ff8ea0">⚡ ${esc(deepTitle)} (×${opts.nextMult.toFixed(1)})</div>
               <div style="font-size:13px;color:#d6cee3;margin-top:8px;line-height:1.55">
-                ${finalAct ? '强行撕裂无尽深渊第 ' + (opts.endlessDepth + 1) + ' 层！敌方大幅强化，但全收益跃升至 ×' + opts.nextMult.toFixed(1) + ' 倍！' : '向第 ' + (opts.act + 1) + ' 幕深渊星图继续推进！收益倍率跃升至 ×' + opts.nextMult.toFixed(1) + ' 倍。'}
+                ${esc(deepDesc)}
               </div>
             </div>
-            <div style="font-size:13px;font-weight:800;color:#ff8ea0">高风险高回报 →</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:800;color:#ff8ea0"><span class="hotkey-badge">[2]</span><span>${esc(t('modal.choose'))}</span></div>
           </button>
         </div>
       </div>
@@ -2096,9 +2116,10 @@ export function mountVictoryCardsModal(
     onPlayAgain?: () => void;
   },
 ): void {
+  const isEn = getLocale() === 'en-US';
   const cardsHtml = opts.cards
     .map((c) => {
-      let body = `<div style="font-size:32px">🎴</div><div style="font-size:13px;font-weight:700;color:#ffe4a6">点击翻牌领奖</div>`;
+      let body = `<div style="font-size:32px">🎴</div><div style="font-size:13px;font-weight:700;color:#ffe4a6">${isEn ? 'Flip Card' : '点击翻牌领奖'}</div><span class="hotkey-badge reward-card-hotkey">[${c.index + 1}]</span>`;
       if (c.flipped) {
         const icon =
           c.kind === 'gold'
@@ -2115,8 +2136,9 @@ export function mountVictoryCardsModal(
           ${c.amount ? `<div style="font-size:13px;color:#8effb5;font-weight:700">+${c.amount}</div>` : ''}
         `;
       }
+      const canFlip = !c.flipped && opts.flipsRemaining > 0;
       return `
-        <button class="reward-flip-card ${c.flipped ? 'flipped' : ''}" data-card-idx="${c.index}" ${c.flipped || opts.flipsRemaining <= 0 ? 'disabled' : ''} type="button">
+        <button class="reward-flip-card ${c.flipped ? 'flipped' : ''}" data-card-idx="${c.index}" ${canFlip && c.index < 4 ? `data-hotkey="${c.index + 1}"` : ''} ${canFlip ? '' : 'disabled'} type="button">
           ${body}
         </button>
       `;
@@ -2127,17 +2149,17 @@ export function mountVictoryCardsModal(
     <div class="modal-overlay" data-modal="victory-cards">
       <div class="gothic-panel" style="width:820px;max-width:100%;padding:22px;display:flex;flex-direction:column;gap:14px;">
         <div style="text-align:center">
-          <div style="font-size:26px;font-weight:900;color:#ffd35c;font-family:var(--font-display)">凯旋通关 · 深渊四卡翻牌</div>
-          <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">${esc(opts.summaryText)} · 还可翻开 <strong style="color:#ffe4a6">${opts.flipsRemaining}</strong> 张战利品卡</div>
+          <div style="font-size:26px;font-weight:900;color:#ffd35c;font-family:var(--font-display)">${esc(t('modal.victory.title'))}</div>
+          <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">${esc(opts.summaryText)} · ${esc(t('modal.victory.sub', { left: opts.flipsRemaining }))}</div>
         </div>
         <div class="clear-cards-row">
           ${cardsHtml}
         </div>
         ${renderRunEngagementBlock(opts.highlights, opts.masterySummary, opts.nextGoalText)}
         <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
-          ${opts.onPlayAgain ? `<button class="bronze-btn primary" id="victory-play-again" type="button">⚡ 立刻再来一局</button>` : ''}
-          <button class="bronze-btn ${opts.onPlayAgain ? '' : 'primary'}" id="victory-return-hub" type="button">
-            ${opts.flipsRemaining > 0 ? '跳过翻牌并返回营地' : '满载归来 · 返回破晓营地'}
+          ${opts.onPlayAgain ? `<button class="bronze-btn primary" id="victory-play-again" type="button">⚡ ${esc(t('modal.victory.playAgain'))}</button>` : ''}
+          <button class="bronze-btn ${opts.onPlayAgain ? '' : 'primary'}" id="victory-return-hub" type="button" data-back="1" data-hotkey="Enter">
+            ${esc(t('modal.victory.finish'))}
           </button>
         </div>
       </div>
@@ -2175,23 +2197,27 @@ export function mountGameOverModal(
     secondWind?: { label: string; onClick: () => void } | null;
   },
 ): void {
+  const isEn = getLocale() === 'en-US';
+  const retainNote = isEn
+    ? `On retreat: keep +${opts.crystalsRetained} ${ICON_CRYSTAL} / +${opts.goldRetained} ${ICON_GOLD} & all Class Mastery XP (${opts.itemsLostCount} unextracted items lost).`
+    : `若放弃复活：将保留部分探索结晶（+${opts.crystalsRetained} ${ICON_CRYSTAL} / +${opts.goldRetained} ${ICON_GOLD}）与全部职业精通经验，本局未撤离装备（${opts.itemsLostCount} 件）将遗落深渊。`;
   container.innerHTML = `
     <div class="modal-overlay" data-modal="gameover">
       <div class="gothic-panel" style="width:620px;max-width:100%;padding:24px;display:flex;flex-direction:column;gap:14px;text-align:center;">
         <div style="font-size:34px">💀</div>
-        <div style="font-size:25px;font-weight:900;color:#ff5268;font-family:var(--font-display)">冒险者倒下了</div>
+        <div style="font-size:25px;font-weight:900;color:#ff5268;font-family:var(--font-display)">${esc(t('modal.gameover.title'))}</div>
         <div style="font-size:13px;color:var(--text-secondary)">${esc(opts.reason)}</div>
         <div style="font-size:12px;color:#d8cfe6;background:rgba(25,18,32,0.8);padding:10px;border-radius:6px;border:1px solid #453554">
-          若放弃复活：将保留部分探索结晶（+${opts.crystalsRetained} ${ICON_CRYSTAL} / +${opts.goldRetained} ${ICON_GOLD}）与全部职业精通经验，本局未撤离装备（${opts.itemsLostCount} 件）将遗落深渊。
+          ${retainNote}
         </div>
         ${renderRunEngagementBlock(opts.highlights, opts.masterySummary, opts.nextGoalText)}
         <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-          <button class="bronze-btn primary" id="btn-revive-coin" ${opts.reviveCoins <= 0 ? 'disabled' : ''} type="button">
-            ${ICON_REVIVE} 使用复活币原地满血复苏 (剩余 ${opts.reviveCoins})
+          <button class="bronze-btn primary" id="btn-revive-coin" data-hotkey="1" ${opts.reviveCoins <= 0 ? 'disabled' : ''} type="button">
+            ${ICON_REVIVE} ${esc(t('modal.gameover.revive', { count: opts.reviveCoins }))}
           </button>
-          ${opts.secondWind ? `<button class="bronze-btn" id="btn-second-wind" type="button">${esc(opts.secondWind.label)}</button>` : ''}
-          ${opts.onPlayAgain ? `<button class="bronze-btn violet" id="btn-gameover-again" type="button">⚡ 立刻再来一局</button>` : ''}
-          <button class="iron-btn" id="btn-gameover-hub" type="button">结算并返回营地</button>
+          ${opts.secondWind ? `<button class="bronze-btn" id="btn-second-wind" data-hotkey="2" type="button">${esc(opts.secondWind.label)}</button>` : ''}
+          ${opts.onPlayAgain ? `<button class="bronze-btn violet" id="btn-gameover-again" data-hotkey="Enter" type="button">⚡ ${esc(t('modal.gameover.playAgain'))}</button>` : ''}
+          <button class="iron-btn" id="btn-gameover-hub" type="button" data-back="1">${esc(t('modal.gameover.returnHub'))}</button>
         </div>
       </div>
     </div>
@@ -2209,7 +2235,7 @@ export function mountGameOverModal(
       sw.onClick();
     });
   }
-  enhanceModalA11y(container);
+  enhanceModalA11y(container, { onEscape: opts.onReturnHub });
 }
 
 export function describeEquipmentLine(item: EquipmentItem): string {

@@ -905,6 +905,9 @@ export interface Actor {
   /** Temporary stacking kill-haste buff (from killAttackSpeedStack boons) */
   killHasteStacks?: number;
   killHasteTimer?: number;
+  /** Iron Assault live crouch state & aim angle in radians (mirrored from world). */
+  crouching?: boolean;
+  aimAngle?: number;
 }
 
 export interface DestructibleProp {
@@ -1310,6 +1313,7 @@ export interface InputState {
   swapWeapon?: boolean;
   novaBomb?: boolean;
   crouch?: boolean;
+  skill?: boolean;
 }
 
 // ----------------------------------------------------------------------------

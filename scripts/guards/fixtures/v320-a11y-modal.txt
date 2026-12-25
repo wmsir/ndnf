@@ -1,0 +1,41 @@
+    requestAnimationFrame(focusInitial);
+  } else {
+    focusInitial();
+  }
+
+  const onKeyDown = (ev: KeyboardEvent): void => {
+    if (!dialog.isConnected || !isVisible(overlay)) return;
+    // Only handle top-most modal if nested
+    const openOverlays = Array.from(
+      document.querySelectorAll<HTMLElement>('.modal-overlay'),
+    ).filter(isVisible);
+    if (openOverlays.length > 0 && openOverlays[openOverlays.length - 1] !== overlay) return;
+
+    if (ev.key === 'Escape') {
+      // Do not close settings while capturing a keybind
+      if (dialog.querySelector('.is-listening')) return;
+      if (opts?.onEscape) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        opts.onEscape();
+        return;
+      }
+      const backBtn =
+        dialog.querySelector<HTMLButtonElement>('[data-back="2"]:not([disabled])') ??
+        dialog.querySelector<HTMLButtonElement>('[data-back="1"]:not([disabled])');
+      if (backBtn && isVisible(backBtn)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        backBtn.click();
+      }
+      return;
+    }
+
+    if (ev.key === 'Tab') {
+      const focusables = getFocusableElements(dialog);
+      if (focusables.length === 0) {
+        ev.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusables[0];

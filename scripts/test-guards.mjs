@@ -213,7 +213,61 @@ function proofSuite() {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-  console.log(`ok guard proofs: ${RULES.length} rules fail on frozen v3.0.0 mistakes and pass on compliant controls`);
+  // 9. Mouse canvas click-through & keydown IME/focus guard (v3.2.0 bug in src/main.ts)
+  mustFail(
+    'mouse-click-guard @v3.2.0',
+    violationsFor('mouse-click-guard', { 'src/main.ts': fixture('v320-main-input.txt') }),
+    ['e.target === this.canvas', 'modalLayer.childElementCount === 0', 'e.isComposing', 'e.defaultPrevented', 'SELECT'],
+  );
+  const compliantMainInput = [
+    "window.addEventListener('keydown', (e) => {",
+    '  if (e.isComposing || e.defaultPrevented) return;',
+    "  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;",
+    '});',
+    '  private bindMouseCombat(): void {',
+    '    const mouseActive = (e: MouseEvent): boolean => {',
+    '      if (this.modalLayer.childElementCount > 0) return false;',
+    '      if (e.target !== this.canvas) return false;',
+    '      return true;',
+    '    };',
+    '  }',
+  ].join('\n');
+  mustPass('mouse-click-guard control', violationsFor('mouse-click-guard', { 'src/main.ts': compliantMainInput }));
+
+  // 10. Modal Escape / back-nav single owner (v3.2.0 a11y-modal.ts hardcoded [data-back="2"]/[data-back="1"])
+  mustFail(
+    'a11y-back-nav @v3.2.0',
+    violationsFor('a11y-back-nav', { 'src/ui/a11y-modal.ts': fixture('v320-a11y-modal.txt') }),
+    ['import `findBackTarget`', 'delegate to `findBackTarget(dialog)`', 'remove hardcoded `[data-back="..."]`'],
+  );
+  const compliantA11yModal = [
+    "import { findBackTarget } from '../platform/back-nav.ts';",
+    'function onKeyDown(ev: KeyboardEvent) {',
+    "  if (ev.key === 'Escape') { const b = findBackTarget(dialog); if (b) b.click(); }",
+    '}',
+  ].join('\n');
+  mustPass('a11y-back-nav control', violationsFor('a11y-back-nav', { 'src/ui/a11y-modal.ts': compliantA11yModal }));
+
+  // 11. Hardcoded CJK i18n leaks in zero-leak modules & ratchet (v3.2.0 input-bindings.ts)
+  mustFail(
+    'en-i18n-leak @v3.2.0',
+    violationsFor('en-i18n-leak', { 'src/platform/input-bindings.ts': fixture('v320-input-bindings.txt') }),
+    ['hardcoded Chinese UI literal', "Route through t('...')"],
+  );
+  mustPass(
+    'en-i18n-leak control (t() + language selector + bilingual ternary)',
+    violationsFor('en-i18n-leak', {
+      'src/platform/input-bindings.ts': "const a = t('input.attack'); const lang = '\u7b80\u4f53\u4e2d\u6587'; const bi = isZh ? '\u653b\u51fb' : 'Attack';\n",
+    }),
+  );
+  const i18nRatchet = runRules(memoryContext({ 'src/ui/hub-ui.ts': "const a = '\u4e00'; const b = '\u4e8c';\n" }), {
+    only: ['en-i18n-leak'],
+    baseline: { ratchets: { unlocalizedUiCjk: 1 } },
+    today: TODAY,
+  });
+  mustFail('ratchet unlocalizedUiCjk', i18nRatchet.violations, ['ratchet "unlocalizedUiCjk" rose from 1 to 2']);
+
+  console.log(`ok guard proofs: ${RULES.length} rules fail on frozen v3.0.0/v3.2.0 mistakes and pass on compliant controls`);
 }
 
 function liveSuite() {

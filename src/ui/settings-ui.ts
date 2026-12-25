@@ -10,12 +10,13 @@ import type {
   TouchOpacityLevel,
   UltBannerStyle,
 } from '../platform/accessibility.ts';
-import { enhanceModalA11y } from './a11y-modal.ts';
+import { enhanceModalA11y, wireTablistKeys } from './a11y-modal.ts';
 import {
   ACTION_IDS,
   ACTION_META,
   GAMEPAD_ACTION_LABELS,
   formatKeyCode,
+  getActionLabel,
   type ActionId,
   type GamepadGlyphStyle,
 } from '../platform/input-bindings.ts';
@@ -40,6 +41,17 @@ function classLabel(cid: ClassId | null, loc: Locale): string {
   if (!cid) return t('settings.saves.empty', undefined, loc);
   return t(`class.${cid}`, undefined, loc);
 }
+
+const REBIND_IGNORED_CODES = new Set([
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+  'PrintScreen',
+  'ContextMenu',
+  'MetaLeft',
+  'MetaRight',
+  'Pause',
+]);
 
 let activeRebindCleanup: (() => void) | null = null;
 type SettingsTabId = 'av' | 'a11y' | 'controls' | 'saves';
@@ -238,19 +250,19 @@ export function mountSettingsModal(
             <div style="display:flex;flex-direction:column;gap:8px;">
               <div>
                 <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.screenShake'))}</div>
-                <div class="settings-seg-row">${intensityGroup('screenShake', a11y.screenShake, [tr('settings.a11y.off'), tr('settings.a11y.mild'), tr('settings.a11y.full')])}</div>
+                <div class="settings-seg-row" data-seg-cols="3">${intensityGroup('screenShake', a11y.screenShake, [tr('settings.a11y.off'), tr('settings.a11y.mild'), tr('settings.a11y.full')])}</div>
               </div>
               <div>
                 <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.hitstop'))}</div>
-                <div class="settings-seg-row">${intensityGroup('hitstop', a11y.hitstop, [tr('settings.a11y.off'), tr('settings.a11y.light'), tr('settings.a11y.full')])}</div>
+                <div class="settings-seg-row" data-seg-cols="3">${intensityGroup('hitstop', a11y.hitstop, [tr('settings.a11y.off'), tr('settings.a11y.light'), tr('settings.a11y.full')])}</div>
               </div>
               <div>
                 <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.rumble'))}</div>
-                <div class="settings-seg-row">${intensityGroup('gamepadRumble', a11y.gamepadRumble, [tr('settings.a11y.off'), tr('settings.a11y.mild'), tr('settings.a11y.full')])}</div>
+                <div class="settings-seg-row" data-seg-cols="3">${intensityGroup('gamepadRumble', a11y.gamepadRumble, [tr('settings.a11y.off'), tr('settings.a11y.mild'), tr('settings.a11y.full')])}</div>
               </div>
               <div>
                 <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.hudScale'))}</div>
-                <div class="settings-seg-row">
+                <div class="settings-seg-row" data-seg-cols="5">
                   ${([1, 1.15, 1.25, 1.4, 1.5] as HudScaleLevel[])
                     .map(
                       (sc) =>
@@ -279,7 +291,7 @@ export function mountSettingsModal(
               </div>
               <div>
                 <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.ultBanner'))}</div>
-                <div class="settings-seg-row">
+                <div class="settings-seg-row" data-seg-cols="3">
                   ${(
                     [
                       ['auto', tr('settings.a11y.ultAuto')],
@@ -298,7 +310,7 @@ export function mountSettingsModal(
                 <div class="settings-label" style="font-size:12.5px">${esc(tr('settings.a11y.touchLabel'))}</div>
                 <div>
                   <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.touchScale'))}</div>
-                  <div class="settings-seg-row">
+                  <div class="settings-seg-row" data-seg-cols="3">
                     ${(
                       [
                         [0.9, tr('settings.a11y.touchScaleCompact')],
@@ -315,7 +327,7 @@ export function mountSettingsModal(
                 </div>
                 <div>
                   <div class="settings-hint" style="margin-bottom:4px">${esc(tr('settings.a11y.touchOpacity'))}</div>
-                  <div class="settings-seg-row">
+                  <div class="settings-seg-row" data-seg-cols="3">
                     ${(
                       [
                         [0.55, tr('settings.a11y.touchOpacity55')],
@@ -370,12 +382,16 @@ export function mountSettingsModal(
             <div class="settings-keybind-list">
               ${ACTION_IDS.map((action) => {
                 const meta = ACTION_META[action];
+                const actionLabel = getActionLabel(action, loc);
                 const codes = view.keyBindings?.[action] ?? [];
                 const primaryLabel = codes.length > 0 ? formatKeyCode(codes[0]) : '-';
+                const allKeysLabel = codes.map(formatKeyCode).join(' / ');
                 const gpLabel = GAMEPAD_ACTION_LABELS[glyphStyle][action];
+                const tipBase = meta.rebindable ? tr('settings.controls.rebindTip') : tr('settings.controls.reservedTip');
+                const btnTip = allKeysLabel ? `${allKeysLabel} · ${tipBase}` : tipBase;
                 return `
                   <div class="keybind-row">
-                    <span class="keybind-row-label" title="${esc(meta.label)}">${esc(meta.label)}</span>
+                    <span class="keybind-row-label" title="${esc(actionLabel)}">${esc(actionLabel)}</span>
                     <div class="keybind-row-actions">
                       <span class="keybind-gp-badge" title="${esc(tr('settings.controls.gamepadTip'))}">${esc(gpLabel)}</span>
                       <button
@@ -383,7 +399,7 @@ export function mountSettingsModal(
                         data-rebind-action="${action}"
                         type="button"
                         ${meta.rebindable ? '' : 'disabled'}
-                        title="${esc(meta.rebindable ? tr('settings.controls.rebindTip') : tr('settings.controls.reservedTip'))}"
+                        title="${esc(btnTip)}"
                       >${esc(primaryLabel)}</button>
                     </div>
                   </div>
@@ -531,7 +547,7 @@ export function mountSettingsModal(
             ${tabDefs
               .map(
                 (tab) =>
-                  `<button class="hub-tab-btn ${tab.id === activeDef.id ? 'active' : ''}" data-settings-tab="${tab.id}" type="button" role="tab" aria-selected="${tab.id === activeDef.id ? 'true' : 'false'}">${esc(tab.label)}</button>`,
+                  `<button class="hub-tab-btn settings-tab-btn ${tab.id === activeDef.id ? 'active' : ''}" data-settings-tab="${tab.id}" type="button" role="tab" aria-selected="${tab.id === activeDef.id ? 'true' : 'false'}">${esc(tab.label)}</button>`,
               )
               .join('')}
           </div>
@@ -553,6 +569,7 @@ export function mountSettingsModal(
         }
       });
     });
+    wireTablistKeys(container.querySelector<HTMLElement>('.settings-tabs'));
 
     wireCurrentTab(loc);
     enhanceModalA11y(container, {
@@ -685,6 +702,7 @@ export function mountSettingsModal(
             ev.preventDefault();
             ev.stopPropagation();
             ev.stopImmediatePropagation();
+            if (REBIND_IGNORED_CODES.has(ev.code)) return;
             clearActiveRebind();
             if (ev.code === 'Escape') {
               btn.textContent = prevText;
@@ -692,12 +710,19 @@ export function mountSettingsModal(
             }
             onRebindKey(action, ev.code);
           };
+          const onOutsidePointer = (ev: PointerEvent): void => {
+            if (ev.target === btn) return;
+            clearActiveRebind();
+            btn.textContent = prevText;
+          };
           const cleanup = () => {
             btn.classList.remove('is-listening');
             window.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('pointerdown', onOutsidePointer, true);
           };
           activeRebindCleanup = cleanup;
           window.addEventListener('keydown', onKey, true);
+          window.addEventListener('pointerdown', onOutsidePointer, true);
         });
       });
     }
@@ -932,14 +957,8 @@ export function mountPauseModal(
 
   const formatEquipSlot = (slot: string): string => {
     const key = slot.toLowerCase();
-    if (loc === 'en-US') {
-      if (key === 'weapon') return 'Weapon';
-      if (key === 'armor') return 'Armor';
-      if (key === 'accessory') return 'Accessory';
-    } else {
-      if (key === 'weapon') return '武器';
-      if (key === 'armor') return '防具';
-      if (key === 'accessory') return '饰品';
+    if (key === 'weapon' || key === 'armor' || key === 'accessory') {
+      return tr(`hub.slot.${key}`);
     }
     return slot;
   };

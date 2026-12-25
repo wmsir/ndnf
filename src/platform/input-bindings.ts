@@ -10,6 +10,7 @@
  * - Potions: Q (HP) / E (MP)     |  Pause: Escape / P
  */
 import type { StorageLike } from '../systems/meta-save.ts';
+import { t, type Locale } from './i18n.ts';
 
 export type ActionId =
   | 'moveLeft'
@@ -27,6 +28,8 @@ export type ActionId =
   | 'potionHp'
   | 'potionMp'
   | 'pause';
+
+export type BindableAction = ActionId;
 
 export type ActionGroup = 'move' | 'combat' | 'skill' | 'system';
 export type GamepadGlyphStyle = 'xbox' | 'playstation' | 'steamdeck';
@@ -52,22 +55,40 @@ export const ACTION_IDS: readonly ActionId[] = [
   'pause',
 ];
 
-export const ACTION_META: Record<ActionId, { label: string; group: ActionGroup; rebindable: boolean }> = {
-  moveUp: { label: '向上移动', group: 'move', rebindable: true },
-  moveDown: { label: '向下移动', group: 'move', rebindable: true },
-  moveLeft: { label: '向左移动', group: 'move', rebindable: true },
-  moveRight: { label: '向右移动', group: 'move', rebindable: true },
-  attack: { label: '普通攻击（4段连招）', group: 'combat', rebindable: true },
-  jump: { label: '跳跃（滞空↓+普攻下劈）', group: 'combat', rebindable: true },
-  dash: { label: '无敌闪避 / 极限闪避', group: 'combat', rebindable: true },
-  skill1: { label: '技能 1', group: 'skill', rebindable: true },
-  skill2: { label: '技能 2', group: 'skill', rebindable: true },
-  skill3: { label: '技能 3', group: 'skill', rebindable: true },
-  skill4: { label: '技能 4', group: 'skill', rebindable: true },
-  awakening: { label: '深渊觉醒奥义', group: 'skill', rebindable: true },
-  potionHp: { label: '生命药水', group: 'skill', rebindable: true },
-  potionMp: { label: '魔力药水', group: 'skill', rebindable: true },
-  pause: { label: '暂停 / 返回', group: 'system', rebindable: false },
+export function getActionLabel(action: ActionId, locale?: Locale): string {
+  return t(`input.action.${action}`, undefined, locale);
+}
+
+function makeActionMeta(
+  action: ActionId,
+  group: ActionGroup,
+  rebindable: boolean,
+): { readonly label: string; group: ActionGroup; rebindable: boolean } {
+  return {
+    get label(): string {
+      return getActionLabel(action);
+    },
+    group,
+    rebindable,
+  };
+}
+
+export const ACTION_META: Record<ActionId, { readonly label: string; group: ActionGroup; rebindable: boolean }> = {
+  moveUp: makeActionMeta('moveUp', 'move', true),
+  moveDown: makeActionMeta('moveDown', 'move', true),
+  moveLeft: makeActionMeta('moveLeft', 'move', true),
+  moveRight: makeActionMeta('moveRight', 'move', true),
+  attack: makeActionMeta('attack', 'combat', true),
+  jump: makeActionMeta('jump', 'combat', true),
+  dash: makeActionMeta('dash', 'combat', true),
+  skill1: makeActionMeta('skill1', 'skill', true),
+  skill2: makeActionMeta('skill2', 'skill', true),
+  skill3: makeActionMeta('skill3', 'skill', true),
+  skill4: makeActionMeta('skill4', 'skill', true),
+  awakening: makeActionMeta('awakening', 'skill', true),
+  potionHp: makeActionMeta('potionHp', 'skill', true),
+  potionMp: makeActionMeta('potionMp', 'skill', true),
+  pause: makeActionMeta('pause', 'system', false),
 };
 
 export const DEFAULT_KEY_BINDINGS: Record<ActionId, readonly string[]> = {
@@ -77,7 +98,7 @@ export const DEFAULT_KEY_BINDINGS: Record<ActionId, readonly string[]> = {
   moveDown: ['KeyS', 'ArrowDown'],
   attack: ['KeyJ', 'KeyZ'],
   jump: ['Space', 'KeyK', 'KeyX'],
-  dash: ['ShiftLeft', 'ShiftRight', 'KeyL', 'KeyC'],
+  dash: ['ShiftLeft', 'ShiftRight', 'KeyL'],
   skill1: ['Digit1'],
   skill2: ['Digit2'],
   skill3: ['Digit3'],
@@ -88,10 +109,36 @@ export const DEFAULT_KEY_BINDINGS: Record<ActionId, readonly string[]> = {
   pause: ['Escape', 'KeyP'],
 };
 
-const RESERVED_KEYS = new Set(['Escape', 'F11', 'F12', 'MetaLeft', 'MetaRight', 'Tab']);
+const RESERVED_KEYS = new Set([
+  'Escape',
+  'F11',
+  'F12',
+  'MetaLeft',
+  'MetaRight',
+  'Tab',
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+  'PrintScreen',
+  'ContextMenu',
+]);
+
+function makeGamepadLabelMap(
+  base: Omit<Record<ActionId, string>, 'potionHp' | 'potionMp'>,
+): Record<ActionId, string> {
+  return {
+    ...base,
+    get potionHp(): string {
+      return t('input.dpad.up');
+    },
+    get potionMp(): string {
+      return t('input.dpad.down');
+    },
+  };
+}
 
 export const GAMEPAD_ACTION_LABELS: Record<GamepadGlyphStyle, Record<ActionId, string>> = {
-  xbox: {
+  xbox: makeGamepadLabelMap({
     moveUp: 'LS ↑',
     moveDown: 'LS ↓',
     moveLeft: 'LS ←',
@@ -104,11 +151,9 @@ export const GAMEPAD_ACTION_LABELS: Record<GamepadGlyphStyle, Record<ActionId, s
     skill3: 'RB',
     skill4: 'LT',
     awakening: 'RT',
-    potionHp: '十字 ↑',
-    potionMp: '十字 ↓',
     pause: 'Menu',
-  },
-  playstation: {
+  }),
+  playstation: makeGamepadLabelMap({
     moveUp: 'L ↑',
     moveDown: 'L ↓',
     moveLeft: 'L ←',
@@ -121,11 +166,9 @@ export const GAMEPAD_ACTION_LABELS: Record<GamepadGlyphStyle, Record<ActionId, s
     skill3: 'R1',
     skill4: 'L2',
     awakening: 'R2',
-    potionHp: '十字 ↑',
-    potionMp: '十字 ↓',
     pause: 'Options',
-  },
-  steamdeck: {
+  }),
+  steamdeck: makeGamepadLabelMap({
     moveUp: 'L ↑',
     moveDown: 'L ↓',
     moveLeft: 'L ←',
@@ -138,10 +181,8 @@ export const GAMEPAD_ACTION_LABELS: Record<GamepadGlyphStyle, Record<ActionId, s
     skill3: 'R1',
     skill4: 'L2',
     awakening: 'R2',
-    potionHp: '十字 ↑',
-    potionMp: '十字 ↓',
     pause: '☰',
-  },
+  }),
 };
 
 const KEY_CODE_LABEL: Record<string, string> = {
@@ -274,6 +315,14 @@ export class InputBindingsManager {
     return null;
   }
 
+  /** True when `code` is currently assigned as the primary binding of any action. */
+  hasPrimaryBinding(code: string): boolean {
+    for (const id of ACTION_IDS) {
+      if (this.getPrimaryCode(id) === code) return true;
+    }
+    return false;
+  }
+
   /**
    * Sets the primary key for `action`, automatically swapping or deduplicating any conflict
    * so no two rebindable actions ever collide on the same key.
@@ -313,27 +362,82 @@ export class InputBindingsManager {
   }
 
   /** Returns a concise key/button glyph for HUD badges or settings rows. */
-  formatActionHint(action: ActionId, device: InputDeviceKind = 'kb', glyph: GamepadGlyphStyle = 'xbox'): string {
+  formatActionHint(
+    action: ActionId,
+    device: InputDeviceKind = 'kb',
+    glyph: GamepadGlyphStyle = 'xbox',
+    locale?: Locale,
+  ): string {
     if (device === 'gamepad') {
+      if (action === 'potionHp') return t('input.dpad.up', undefined, locale);
+      if (action === 'potionMp') return t('input.dpad.down', undefined, locale);
       return GAMEPAD_ACTION_LABELS[glyph][action];
     }
     return formatKeyCode(this.getPrimaryCode(action));
   }
 
-  /** Builds an accurate bottom HUD / title control-hint bar reflecting real bindings or gamepad glyphs. */
-  buildCombatHintLine(device: InputDeviceKind = 'kb', glyph: GamepadGlyphStyle = 'xbox'): string {
-    if (device === 'gamepad') {
-      const g = GAMEPAD_ACTION_LABELS[glyph];
-      return `左摇杆移动 · ${g.attack}普攻 · ${g.jump}跳 · ${g.dash}闪避 · ${g.skill1}/${g.skill2}/${g.skill3}/${g.skill4}技能 · ${g.awakening}觉醒 · ${g.potionHp}/${g.potionMp}药水`;
+  /** Formats the active 4-way movement keys cleanly (`WASD`, `IJKL`, or `↑/←/↓/→`). */
+  formatMoveKeysHint(): string {
+    const keys = [
+      this.formatActionHint('moveUp'),
+      this.formatActionHint('moveLeft'),
+      this.formatActionHint('moveDown'),
+      this.formatActionHint('moveRight'),
+    ];
+    return keys.every((k) => k.length === 1) ? keys.join('') : keys.join('/');
+  }
+
+  /** Formats skill 1..4 + awakening keys (`1~5` when contiguous default, else `U/2/3/4/5`). */
+  formatSkillKeysHint(
+    device: InputDeviceKind = 'kb',
+    glyph: GamepadGlyphStyle = 'xbox',
+    locale?: Locale,
+  ): string {
+    const keys = (['skill1', 'skill2', 'skill3', 'skill4', 'awakening'] as const).map((a) =>
+      this.formatActionHint(a, device, glyph, locale),
+    );
+    if (device === 'kb' && keys.join(',') === '1,2,3,4,5') {
+      return '1~5';
     }
-    const atk = this.formatActionHint('attack');
-    const jmp = this.formatActionHint('jump');
-    const dsh = this.formatActionHint('dash');
-    const s1 = this.formatActionHint('skill1');
-    const s5 = this.formatActionHint('awakening');
-    const hp = this.formatActionHint('potionHp');
-    const mp = this.formatActionHint('potionMp');
-    return `WASD移动 · ${atk}/左键普攻 · ${jmp}跳 · ${dsh}/右键闪避 · ${s1}~${s5}技能/觉醒 · ${hp}/${mp}药水`;
+    return keys.join('/');
+  }
+
+  /** Builds an accurate bottom HUD / title control-hint bar reflecting real bindings, locale & gamepad glyphs. */
+  buildCombatHintLine(
+    deviceOrLocale: InputDeviceKind | Locale = 'kb',
+    glyph: GamepadGlyphStyle = 'xbox',
+    locale?: Locale,
+  ): string {
+    const isLocaleArg = deviceOrLocale === 'zh-CN' || deviceOrLocale === 'en-US';
+    const device: InputDeviceKind = isLocaleArg ? 'kb' : deviceOrLocale;
+    const resolvedLocale: Locale | undefined = isLocaleArg ? deviceOrLocale : locale;
+    const atk = this.formatActionHint('attack', device, glyph, resolvedLocale);
+    const jmp = this.formatActionHint('jump', device, glyph, resolvedLocale);
+    const dsh = this.formatActionHint('dash', device, glyph, resolvedLocale);
+    const skills = this.formatSkillKeysHint(device, glyph, resolvedLocale);
+    const hp = this.formatActionHint('potionHp', device, glyph, resolvedLocale);
+    const mp = this.formatActionHint('potionMp', device, glyph, resolvedLocale);
+    const potions = `${hp}/${mp}`;
+
+    if (device === 'gamepad') {
+      return t(
+        'input.hint.gamepad',
+        { attack: atk, jump: jmp, dash: dsh, skills, potions },
+        resolvedLocale,
+      );
+    }
+    return t(
+      'input.hint.combat',
+      {
+        move: this.formatMoveKeysHint(),
+        attack: atk,
+        jump: jmp,
+        dash: dsh,
+        skills,
+        potions,
+      },
+      resolvedLocale,
+    );
   }
 
   onChange(cb: () => void): () => void {
@@ -353,3 +457,8 @@ export class InputBindingsManager {
 }
 
 export const inputBindings = new InputBindingsManager();
+
+/** True when `code` is currently bound as the primary key of any action on `inputBindings`. */
+export function hasPrimaryBinding(code: string): boolean {
+  return inputBindings.hasPrimaryBinding(code);
+}

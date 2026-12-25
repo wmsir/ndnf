@@ -26,6 +26,7 @@ import { assets } from '../render/assets.ts';
 import { composeClassSkin, getTintedSprite } from '../render/skins.ts';
 import { ICON_CRYSTAL, ICON_GOLD } from './icons.ts';
 import { ICON_SHARD } from './abyss-ui.ts';
+import { wireTablistKeys } from './a11y-modal.ts';
 
 function esc(s: string): string {
   return s
@@ -249,16 +250,22 @@ export function renderStoreTab(view: StoreView): string {
     .map((cid) => {
       const c = CLASSES[cid];
       const name = isEn ? t(`class.${cid}`) : c.name;
-      return `<button class="hub-tab-btn ${view.wardrobeClass === cid ? 'active' : ''}" data-wardrobe-class="${cid}" type="button" style="padding:4px 9px;font-size:11.5px;border-color:${view.wardrobeClass === cid ? c.accent : ''}">${esc(name)}</button>`;
+      const isActive = view.wardrobeClass === cid;
+      return `<button class="hub-tab-btn store-tab-btn ${isActive ? 'active' : ''}" role="tab" aria-selected="${isActive ? 'true' : 'false'}" data-wardrobe-class="${cid}" type="button" style="padding:4px 9px;font-size:11.5px;border-color:${isActive ? c.accent : ''}">${esc(name)}</button>`;
     })
     .join('');
+
+  const equippedLbl = t('store.equipped');
+  const equipLbl = t('store.equip');
+  const lockedLbl = t('bp.locked');
+  const sigBadgeLbl = isEn ? 'SIG' : '专属';
 
   const renderStarlightBtn = (req: EntitlementId | null, label: string) => {
     if (!req) return '';
     const starCost = STARLIGHT_COSMETIC_COSTS[req];
     if (!starCost || starCost <= 0) return '';
     const canStar = starlight >= starCost;
-    return `<button class="bronze-btn ${canStar ? 'primary' : ''}" data-unlock-starlight="${req}" data-unlock-cost="${starCost}" data-unlock-label="${esc(label)}" ${canStar ? '' : 'disabled'} type="button" style="padding:3px 8px;font-size:10.5px;margin-top:2px;border-color:#c48bff">✦ ${starCost} 星辉兑换</button>`;
+    return `<button class="bronze-btn ${canStar ? 'primary' : ''}" data-unlock-starlight="${req}" data-unlock-cost="${starCost}" data-unlock-label="${esc(label)}" ${canStar ? '' : 'disabled'} type="button" style="padding:3px 8px;font-size:10.5px;margin-top:2px;border-color:#c48bff">✦ ${starCost} ${esc(t('store.unlockStarlight'))}</button>`;
   };
 
   if (useGallery) {
@@ -267,13 +274,14 @@ export function renderStoreTab(view: StoreView): string {
       const rule = COSMETIC_UNLOCK_RULES[req];
       const canShard = Boolean(rule && rule.shardCost > 0 && save.abyssShards >= rule.shardCost);
       const starBtn = renderStarlightBtn(req, label);
+      const hintText = isEn ? 'Unlock via Pass / Milestones / Shards' : (rule?.milestoneLabel ?? '成就 / 战令解锁');
       return `
-        <div class="wardrobe-lock-hint">${esc(rule?.milestoneLabel ?? '成就 / 战令解锁')}</div>
+        <div class="wardrobe-lock-hint">${esc(hintText)}</div>
         <div style="display:flex;flex-direction:column;gap:3px;width:100%;align-items:center;">
           ${starBtn}
           ${
             rule && rule.shardCost > 0
-              ? `<button class="bronze-btn ${canShard ? 'primary' : ''}" data-unlock-ent="${req}" data-unlock-cost="${rule.shardCost}" data-unlock-label="${esc(label)}" ${canShard ? '' : 'disabled'} type="button" style="padding:3px 8px;font-size:10.5px">${ICON_SHARD} ${rule.shardCost} 残片解锁</button>`
+              ? `<button class="bronze-btn ${canShard ? 'primary' : ''}" data-unlock-ent="${req}" data-unlock-cost="${rule.shardCost}" data-unlock-label="${esc(label)}" ${canShard ? '' : 'disabled'} type="button" style="padding:3px 8px;font-size:10.5px">${ICON_SHARD} ${rule.shardCost} ${esc(t('store.unlockShard'))}</button>`
               : ''
           }
         </div>
@@ -287,12 +295,12 @@ export function renderStoreTab(view: StoreView): string {
       return `
         <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'} ${isSig ? 'is-signature' : ''}">
           <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="skin" data-cosmetic-id="${s.id}" ${unlocked ? '' : 'disabled'} type="button">
-            ${isSig ? '<span class="wardrobe-sig-badge">专属</span>' : ''}
+            ${isSig ? `<span class="wardrobe-sig-badge">${esc(sigBadgeLbl)}</span>` : ''}
             <canvas class="skin-preview" width="76" height="92" data-skin-preview="${s.id}"></canvas>
             <span style="color:${s.swatch};font-weight:800">${esc(s.name)}</span>
-            <small>${isOn ? '已穿戴 ✓' : unlocked ? '点击穿戴' : '未解锁'}</small>
+            <small>${esc(isOn ? equippedLbl : unlocked ? equipLbl : lockedLbl)}</small>
           </button>
-          ${unlocked ? '' : renderUnlockAction(s.requires, `${s.name}配色`)}
+          ${unlocked ? '' : renderUnlockAction(s.requires, `${s.name}`)}
         </div>`;
     }).join('');
 
@@ -309,9 +317,9 @@ export function renderStoreTab(view: StoreView): string {
           <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="aura" data-cosmetic-id="${a.id}" ${unlocked ? '' : 'disabled'} type="button">
             <span class="aura-swatch" style="background:${swatch}"></span>
             <span style="font-weight:800">${esc(a.name)}</span>
-            <small>${isOn ? '使用中 ✓' : unlocked ? '点击使用' : '未解锁'}</small>
+            <small>${esc(isOn ? equippedLbl : unlocked ? equipLbl : lockedLbl)}</small>
           </button>
-          ${unlocked ? '' : renderUnlockAction(a.requires, `${a.name}光环`)}
+          ${unlocked ? '' : renderUnlockAction(a.requires, `${a.name}`)}
         </div>`;
     }).join('');
 
@@ -319,34 +327,34 @@ export function renderStoreTab(view: StoreView): string {
       const unlocked = isTrailUnlocked(save, tr.id);
       const isOn = active.trailId === tr.id;
       return `
-        <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}" style="min-width:142px;max-width:185px;">
+        <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
           <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="trail" data-cosmetic-id="${tr.id}" ${unlocked ? '' : 'disabled'} type="button">
             ${renderTrailSwatch(tr.primaryColor, tr.secondaryColor)}
             <span style="color:${tr.primaryColor};font-weight:800">${esc(tr.name)}</span>
             <small style="text-align:center;line-height:1.3">${esc(tr.desc)}</small>
-            <small style="color:${isOn ? '#ffd24c' : unlocked ? '#9effbf' : '#9b93b0'}">${isOn ? '已装备 ✓' : unlocked ? '点击装备' : '未解锁'}</small>
+            <small style="color:${isOn ? '#ffd24c' : unlocked ? '#9effbf' : '#9b93b0'}">${esc(isOn ? equippedLbl : unlocked ? equipLbl : lockedLbl)}</small>
           </button>
-          ${unlocked ? '' : renderUnlockAction(tr.requires, `${tr.name}拖尾`)}
+          ${unlocked ? '' : renderUnlockAction(tr.requires, `${tr.name}`)}
         </div>`;
     }).join('');
 
     const titleCards = [
       `<div class="wardrobe-card ${active.titleId === null ? 'is-on' : ''}">
          <button class="cosmetic-chip ${active.titleId === null ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="" type="button">
-           <span>不显示称号</span>
-           <small>${active.titleId === null ? '使用中 ✓' : '点击使用'}</small>
+           <span>${esc(t('store.defaultLook'))}</span>
+           <small>${esc(active.titleId === null ? equippedLbl : equipLbl)}</small>
          </button>
        </div>`,
-      ...TITLES.map((t) => {
-        const unlocked = isTitleUnlocked(save, t.id);
-        const isOn = active.titleId === t.id;
+      ...TITLES.map((tl) => {
+        const unlocked = isTitleUnlocked(save, tl.id);
+        const isOn = active.titleId === tl.id;
         return `
           <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
-            <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="${t.id}" ${unlocked ? '' : 'disabled'} type="button">
-              <span style="color:${t.color};font-weight:800">【${esc(t.name)}】</span>
-              <small>${isOn ? '使用中 ✓' : unlocked ? '点击使用' : '未解锁'}</small>
+            <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="${tl.id}" ${unlocked ? '' : 'disabled'} type="button">
+              <span style="color:${tl.color};font-weight:800">[${esc(tl.name)}]</span>
+              <small>${esc(isOn ? equippedLbl : unlocked ? equipLbl : lockedLbl)}</small>
             </button>
-            ${unlocked ? '' : renderUnlockAction(t.requires, `称号【${t.name}】`)}
+            ${unlocked ? '' : renderUnlockAction(tl.requires, tl.name)}
           </div>`;
       }),
     ].join('');
@@ -355,51 +363,51 @@ export function renderStoreTab(view: StoreView): string {
       classSkins.filter((s) => isSkinUnlocked(save, s.id)).length +
       AURAS.filter((a) => isAuraUnlocked(save, a.id)).length +
       TRAILS.filter((tr) => isTrailUnlocked(save, tr.id)).length +
-      TITLES.filter((t) => isTitleUnlocked(save, t.id)).length;
+      TITLES.filter((tl) => isTitleUnlocked(save, tl.id)).length;
     const totalCosmetics = classSkins.length + AURAS.length + TRAILS.length + TITLES.length;
 
     const supporterCtaHtml =
       policy.allowSupporterDlcCta && view.storeUrl
-        ? `<a class="iron-btn" href="${esc(view.storeUrl)}" target="_blank" rel="noopener noreferrer" style="padding:4px 10px;font-size:11px;text-decoration:none">⭐ 支持者典藏页 ↗</a>`
+        ? `<a class="iron-btn" href="${esc(view.storeUrl)}" target="_blank" rel="noopener noreferrer" style="padding:4px 10px;font-size:11px;text-decoration:none">⭐ ${isEn ? 'Supporter Pack ↗' : '支持者典藏页 ↗'}</a>`
         : '';
 
     return `
       <div class="gothic-panel panel-scroll wardrobe-gallery" style="flex:1;display:flex;flex-direction:column;gap:14px;min-width:0;max-width:100%;overflow-x:hidden;box-sizing:border-box;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
           <div>
-            <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">👘 破晓外观收藏馆 · 已收集 ${unlockedTotal}/${totalCosmetics}</div>
-            <div class="settings-hint">所有职业配色、武器光环、闪避/击杀拖尾与称号均可通过破晓战令、星辉币、成就里程碑或深渊残片免费解锁。</div>
+            <div style="font-size:18px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">${esc(t('store.tab.wardrobe'))} · ${unlockedTotal}/${totalCosmetics}</div>
+            <div class="settings-hint">${isEn ? 'All skins, weapon auras, dash/kill trails, and titles are earned free via Dawn Pass, Starlight Tokens, milestones, or Shards.' : '所有职业配色、武器光环、闪避/击杀拖尾与称号均可通过破晓战令、星辉币、成就里程碑或深渊残片免费解锁。'}</div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="res-chip" style="border-color:rgba(214,164,255,0.5);color:#f3d8ff">✦ 星辉币：${starlight}</span>
-            <span class="res-chip">${ICON_SHARD} 深渊残片：${save.abyssShards}</span>
+            <span class="res-chip" style="border-color:rgba(214,164,255,0.5);color:#f3d8ff">${esc(t('bp.starlightBalance'))}${starlight}</span>
+            <span class="res-chip">${ICON_SHARD} ${save.abyssShards}</span>
             ${
               view.showBattlePassLink
-                ? `<button class="bronze-btn" data-open-battlepass="1" type="button" style="padding:4px 10px;font-size:11.5px">🎖️ 破晓战令</button>`
+                ? `<button class="bronze-btn" data-open-battlepass="1" type="button" style="padding:4px 10px;font-size:11.5px">🎖️ ${esc(t('bp.title'))}</button>`
                 : ''
             }
-            <div class="wardrobe-class-strip">${classTabs}</div>
+            <div class="wardrobe-class-strip store-tabs" role="tablist">${classTabs}</div>
           </div>
         </div>
 
         <div class="wardrobe-sections-grid">
           <section class="wardrobe-section">
-            <div class="settings-label">职业配色（${esc(activeClassName)} · 共 ${classSkins.length} 款）</div>
+            <div class="settings-label">${isEn ? `Hero Skins (${activeClassName} · ${classSkins.length})` : `职业配色（${activeClassName} · 共 ${classSkins.length} 款）`}</div>
             <div class="cosmetic-row">${skinCards}</div>
           </section>
 
           <section class="wardrobe-section">
-            <div class="settings-label">武器光环（全职业通用 · 共 ${AURAS.length - 1} 款专属光效）</div>
+            <div class="settings-label">${isEn ? `Weapon Auras (${AURAS.length - 1} All-Hero VFX)` : `武器光环（全职业通用 · 共 ${AURAS.length - 1} 款专属光效）`}</div>
             <div class="cosmetic-row">${auraCards}</div>
           </section>
 
           <section class="wardrobe-section">
-            <div class="settings-label">闪避/击杀特效拖尾（共 ${TRAILS.length} 款）</div>
+            <div class="settings-label">${isEn ? `Dash / Kill Trails (${TRAILS.length})` : `闪避/击杀特效拖尾（共 ${TRAILS.length} 款）`}</div>
             <div class="cosmetic-row">${trailCards}</div>
           </section>
 
           <section class="wardrobe-section">
-            <div class="settings-label">冒险者称号（共 ${TITLES.length} 款）</div>
+            <div class="settings-label">${isEn ? `Adventurer Titles (${TITLES.length})` : `冒险者称号（共 ${TITLES.length} 款）`}</div>
             <div class="cosmetic-row">${titleCards}</div>
           </section>
         </div>
@@ -416,7 +424,7 @@ export function renderStoreTab(view: StoreView): string {
   const productCards = PRODUCTS.map((p) => {
     const owned = ownsProduct(save, p);
     const buyBtns = owned
-      ? '<span class="badge-pill" style="border-color:#8effb5;color:#8effb5">已拥有 ✓</span>'
+      ? `<span class="badge-pill" style="border-color:#8effb5;color:#8effb5">${esc(t('store.owned'))} ✓</span>`
       : view.onlineChannels
           .map(
             (c) =>
@@ -443,12 +451,12 @@ export function renderStoreTab(view: StoreView): string {
     return `
       <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'} ${isSig ? 'is-signature' : ''}">
         <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="skin" data-cosmetic-id="${s.id}" ${unlocked ? '' : 'disabled'} type="button">
-          ${isSig ? '<span class="wardrobe-sig-badge">专属</span>' : ''}
+          ${isSig ? `<span class="wardrobe-sig-badge">${esc(sigBadgeLbl)}</span>` : ''}
           <canvas class="skin-preview" width="72" height="88" data-skin-preview="${s.id}"></canvas>
           <span style="color:${s.swatch}">${esc(s.name)}</span>
-          <small>${isOn ? '使用中' : unlocked ? '点击使用' : '未解锁'}</small>
+          <small>${esc(isOn ? equippedLbl : unlocked ? equipLbl : lockedLbl)}</small>
         </button>
-        ${unlocked ? '' : renderStarlightBtn(s.requires, `${s.name}配色`)}
+        ${unlocked ? '' : renderStarlightBtn(s.requires, `${s.name}`)}
       </div>`;
   }).join('');
 
@@ -461,9 +469,9 @@ export function renderStoreTab(view: StoreView): string {
         <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="aura" data-cosmetic-id="${a.id}" ${unlocked ? '' : 'disabled'} type="button">
           <span class="aura-swatch" style="background:${swatch}"></span>
           <span>${esc(a.name)}</span>
-          <small>${isOn ? '使用中' : unlocked ? '点击使用' : '未解锁'}</small>
+          <small>${esc(isOn ? equippedLbl : unlocked ? equipLbl : lockedLbl)}</small>
         </button>
-        ${unlocked ? '' : renderStarlightBtn(a.requires, `${a.name}光环`)}
+        ${unlocked ? '' : renderStarlightBtn(a.requires, `${a.name}`)}
       </div>`;
   }).join('');
 
@@ -471,54 +479,54 @@ export function renderStoreTab(view: StoreView): string {
     const unlocked = isTrailUnlocked(save, tr.id);
     const isOn = active.trailId === tr.id;
     return `
-      <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}" style="min-width:136px;max-width:176px;">
+      <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
         <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="trail" data-cosmetic-id="${tr.id}" ${unlocked ? '' : 'disabled'} type="button">
           ${renderTrailSwatch(tr.primaryColor, tr.secondaryColor)}
           <span style="color:${tr.primaryColor}">${esc(tr.name)}</span>
           <small style="text-align:center">${esc(tr.desc)}</small>
-          <small>${isOn ? '使用中' : unlocked ? '点击使用' : '未解锁'}</small>
+          <small>${esc(isOn ? equippedLbl : unlocked ? equipLbl : lockedLbl)}</small>
         </button>
-        ${unlocked ? '' : renderStarlightBtn(tr.requires, `${tr.name}拖尾`)}
+        ${unlocked ? '' : renderStarlightBtn(tr.requires, `${tr.name}`)}
       </div>`;
   }).join('');
 
   const titleCards = [
-    `<div class="wardrobe-card ${active.titleId === null ? 'is-on' : ''}"><button class="cosmetic-chip ${active.titleId === null ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="" type="button"><span>不显示称号</span><small>${active.titleId === null ? '使用中' : '点击使用'}</small></button></div>`,
-    ...TITLES.map((t) => {
-      const unlocked = isTitleUnlocked(save, t.id);
-      const isOn = active.titleId === t.id;
+    `<div class="wardrobe-card ${active.titleId === null ? 'is-on' : ''}"><button class="cosmetic-chip ${active.titleId === null ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="" type="button"><span>${esc(t('store.defaultLook'))}</span><small>${esc(active.titleId === null ? equippedLbl : equipLbl)}</small></button></div>`,
+    ...TITLES.map((tl) => {
+      const unlocked = isTitleUnlocked(save, tl.id);
+      const isOn = active.titleId === tl.id;
       return `
         <div class="wardrobe-card ${isOn ? 'is-on' : ''} ${unlocked ? '' : 'is-locked'}">
-          <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="${t.id}" ${unlocked ? '' : 'disabled'} type="button">
-            <span style="color:${t.color}">【${esc(t.name)}】</span>
-            <small>${isOn ? '使用中' : unlocked ? '点击使用' : '未解锁'}</small>
+          <button class="cosmetic-chip ${isOn ? 'is-on' : ''}" data-cosmetic-kind="title" data-cosmetic-id="${tl.id}" ${unlocked ? '' : 'disabled'} type="button">
+            <span style="color:${tl.color}">[${esc(tl.name)}]</span>
+            <small>${esc(isOn ? equippedLbl : unlocked ? equipLbl : lockedLbl)}</small>
           </button>
-          ${unlocked ? '' : renderStarlightBtn(t.requires, `称号【${t.name}】`)}
+          ${unlocked ? '' : renderStarlightBtn(tl.requires, tl.name)}
         </div>`;
     }),
   ].join('');
 
   const d = view.daily;
   const dailyBtns = d.claimedToday
-    ? '<button class="iron-btn" disabled type="button">今日已领取 ✓</button>'
+    ? `<button class="iron-btn" disabled type="button">${esc(t('store.dailyClaimed'))}</button>`
     : d.doubleMode === 'free'
-      ? `<button class="bronze-btn primary" data-daily="double" type="button">领取双倍补给（支持者特权）</button>`
+      ? `<button class="bronze-btn primary" data-daily="double" type="button">${esc(t('store.dailyClaim'))} (2×)</button>`
       : d.doubleMode === 'ad'
-        ? `<button class="bronze-btn" data-daily="single" type="button">领取补给</button>
-           <button class="bronze-btn primary" data-daily="double" type="button">看广告领双倍</button>`
-        : `<button class="bronze-btn primary" data-daily="single" type="button">领取补给</button>`;
+        ? `<button class="bronze-btn" data-daily="single" type="button">${esc(t('store.dailyClaim'))}</button>
+           <button class="bronze-btn primary" data-daily="double" type="button">${isEn ? 'Watch Ad (2×)' : '看广告领双倍'}</button>`
+        : `<button class="bronze-btn primary" data-daily="single" type="button">${esc(t('store.dailyClaim'))}</button>`;
 
   const showRedeem = policy.allowExternalRedeem && view.redeemEnabled;
   const redeemSection = showRedeem
     ? `
       <div class="redeem-box">
-        <div style="font-size:14px;font-weight:900;color:#ffe6ab">🔑 兑换码</div>
+        <div style="font-size:14px;font-weight:900;color:#ffe6ab">${esc(t('store.tab.redeem'))}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <input class="code-input" id="redeem-input" maxlength="160" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="输入兑换码" placeholder="粘贴兑换码，空格和横线可以保留" style="flex:1;min-width:220px" ${view.redeemBusy ? 'disabled' : ''} />
-          <button class="bronze-btn primary" id="redeem-btn" type="button" ${view.redeemBusy ? 'disabled' : ''}>${view.redeemBusy ? '校验中…' : '兑换'}</button>
+          <input class="code-input" id="redeem-input" maxlength="160" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="${esc(t('store.redeemBtn'))}" placeholder="${isEn ? 'Paste redeem code here' : '粘贴兑换码，空格和横线可以保留'}" style="flex:1;min-width:200px" ${view.redeemBusy ? 'disabled' : ''} />
+          <button class="bronze-btn primary" id="redeem-btn" type="button" ${view.redeemBusy ? 'disabled' : ''}>${view.redeemBusy ? '…' : esc(t('store.redeemBtn'))}</button>
         </div>
         ${view.redeemMessage ? `<div class="redeem-msg ${view.redeemMessage.tone}">${esc(view.redeemMessage.text)}</div>` : ''}
-        ${view.storeUrl ? `<a class="iron-btn" href="${esc(view.storeUrl)}" target="_blank" rel="noopener noreferrer" style="text-align:center;text-decoration:none">去购买兑换码 ↗</a>` : ''}
+        ${view.storeUrl ? `<a class="iron-btn" href="${esc(view.storeUrl)}" target="_blank" rel="noopener noreferrer" style="text-align:center;text-decoration:none">${isEn ? 'Store Page ↗' : '去购买兑换码 ↗'}</a>` : ''}
       </div>
     `
     : '';
@@ -532,7 +540,7 @@ export function renderStoreTab(view: StoreView): string {
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
           <button class="iron-btn" id="store-restore-btn" data-restore-purchases="1" ${view.restoreBusy ? 'disabled' : ''} type="button" style="padding:5px 12px;font-size:12px">
-            ${view.restoreBusy ? '恢复中…' : '↺ 恢复购买'}
+            ${view.restoreBusy ? '…' : `↺ ${esc(t('store.restoreBtn'))}`}
           </button>
           ${view.restoreMessage ? `<span class="redeem-msg ${view.restoreMessage.tone}" style="padding:2px 6px;font-size:11px">${esc(view.restoreMessage.text)}</span>` : ''}
         </div>
@@ -545,18 +553,18 @@ export function renderStoreTab(view: StoreView): string {
       <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:12px">
         <div class="store-daily">
           <div>
-            <div style="font-size:14px;font-weight:900;color:#ffe6ab">🎁 每日补给</div>
-            <div class="settings-hint">累计第 ${d.streak} 天：${ICON_GOLD} ${d.gold} · ${ICON_CRYSTAL} ${d.crystals}${d.doubleMode !== 'none' ? '（可加倍）' : ''}</div>
-            <div class="settings-hint">累计领取奖励逐日递增，第 7 天起额外 +10 结晶；漏领不会重置进度。</div>
+            <div style="font-size:14px;font-weight:900;color:#ffe6ab">🎁 ${isEn ? 'Daily Supply' : '每日补给'}</div>
+            <div class="settings-hint">${isEn ? `Day ${d.streak}:` : `累计第 ${d.streak} 天：`} ${ICON_GOLD} ${d.gold} · ${ICON_CRYSTAL} ${d.crystals}</div>
+            <div class="settings-hint">${isEn ? 'Rewards scale up to Day 7 (+10 bonus Crystals) and never reset on missed days.' : '累计领取奖励逐日递增，第 7 天起额外 +10 结晶；漏领不会重置进度。'}</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">${dailyBtns}</div>
         </div>
 
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <div style="font-size:16px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">🛍️ 外观商城</div>
-          <span class="res-chip" style="border-color:rgba(214,164,255,0.5);color:#f3d8ff">✦ 星辉币：${starlight}</span>
+          <div style="font-size:16px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">${esc(t('store.tab.packs'))}</div>
+          <span class="res-chip" style="border-color:rgba(214,164,255,0.5);color:#f3d8ff">${esc(t('bp.starlightBalance'))}${starlight}</span>
         </div>
-        <div class="settings-hint">只卖纯外观与季票外观轨，绝不卖数值：所有装备、天赋、关卡与星辉币外观都能靠游玩获得。</div>
+        <div class="settings-hint">${esc(t('bp.zeroP2w'))}</div>
         <div class="product-grid">${productCards}</div>
 
         ${redeemSection}
@@ -565,17 +573,17 @@ export function renderStoreTab(view: StoreView): string {
 
       <div class="gothic-panel panel-scroll" style="display:flex;flex-direction:column;gap:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <div style="font-size:16px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">👘 衣橱与外观工坊</div>
-          <span class="res-chip" style="border-color:rgba(214,164,255,0.5);color:#f3d8ff">✦ 星辉币：${starlight}</span>
+          <div style="font-size:16px;font-weight:900;color:#ffe6ab;font-family:var(--font-display)">${esc(t('store.tab.wardrobe'))}</div>
+          <span class="res-chip" style="border-color:rgba(214,164,255,0.5);color:#f3d8ff">${esc(t('bp.starlightBalance'))}${starlight}</span>
         </div>
-        <div class="wardrobe-class-strip">${classTabs}</div>
-        <div class="settings-label">配色（${esc(activeClassName)} · ${classSkins.length} 款）</div>
+        <div class="wardrobe-class-strip store-tabs" role="tablist">${classTabs}</div>
+        <div class="settings-label">${isEn ? `Skins (${activeClassName} · ${classSkins.length})` : `配色（${activeClassName} · ${classSkins.length} 款）`}</div>
         <div class="cosmetic-row">${skinCards}</div>
-        <div class="settings-label">武器光环（所有职业通用）</div>
+        <div class="settings-label">${isEn ? 'Weapon Auras (All Heroes)' : '武器光环（所有职业通用）'}</div>
         <div class="cosmetic-row">${auraCards}</div>
-        <div class="settings-label">闪避/击杀特效拖尾（${TRAILS.length} 款）</div>
+        <div class="settings-label">${isEn ? `Dash / Kill Trails (${TRAILS.length})` : `闪避/击杀特效拖尾（${TRAILS.length} 款）`}</div>
         <div class="cosmetic-row">${trailCards}</div>
-        <div class="settings-label">称号（${TITLES.length} 款）</div>
+        <div class="settings-label">${isEn ? `Titles (${TITLES.length})` : `称号（${TITLES.length} 款）`}</div>
         <div class="cosmetic-row">${titleCards}</div>
       </div>
     </div>
@@ -616,6 +624,7 @@ export function wireStoreTab(container: HTMLElement, view: StoreView, handlers: 
       if (cid) handlers.onWardrobeClass(cid);
     });
   });
+  wireTablistKeys(container.querySelector<HTMLElement>('.wardrobe-class-strip'));
 
   container.querySelectorAll<HTMLButtonElement>('[data-daily]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -650,18 +659,27 @@ export function wireStoreTab(container: HTMLElement, view: StoreView, handlers: 
     handlers.onOpenBattlePass?.();
   });
 
-  // Skin previews: draw the class idle sprite with each tint.
+  // Skin previews: draw the class idle sprite with each tint (auto-redraws on image load if still decoding).
   const spriteKey = CLASSES[view.wardrobeClass].sprites.idle;
   const asset = assets.get(spriteKey);
-  container.querySelectorAll<HTMLCanvasElement>('[data-skin-preview]').forEach((cv) => {
-    const skin = SKINS.find((s) => s.id === cv.dataset.skinPreview) ?? null;
-    const c = cv.getContext('2d');
-    if (!c || !asset || !asset.img.naturalWidth) return;
-    const src = getTintedSprite(asset.img, composeClassSkin(CLASSES[view.wardrobeClass], skin));
-    const scale = Math.min(cv.width / asset.img.naturalWidth, cv.height / asset.img.naturalHeight);
-    const w = asset.img.naturalWidth * scale;
-    const h = asset.img.naturalHeight * scale;
-    c.clearRect(0, 0, cv.width, cv.height);
-    c.drawImage(src, (cv.width - w) / 2, cv.height - h, w, h);
-  });
+  const drawPreviews = () => {
+    if (!asset || !asset.img.naturalWidth) return;
+    container.querySelectorAll<HTMLCanvasElement>('[data-skin-preview]').forEach((cv) => {
+      if (!cv.isConnected) return;
+      const skin = SKINS.find((s) => s.id === cv.dataset.skinPreview) ?? null;
+      const c = cv.getContext('2d');
+      if (!c) return;
+      const src = getTintedSprite(asset.img, composeClassSkin(CLASSES[view.wardrobeClass], skin));
+      const scale = Math.min(cv.width / asset.img.naturalWidth, cv.height / asset.img.naturalHeight);
+      const w = asset.img.naturalWidth * scale;
+      const h = asset.img.naturalHeight * scale;
+      c.clearRect(0, 0, cv.width, cv.height);
+      c.drawImage(src, (cv.width - w) / 2, cv.height - h, w, h);
+    });
+  };
+  if (asset?.img.naturalWidth) {
+    drawPreviews();
+  } else if (asset?.img) {
+    asset.img.addEventListener('load', drawPreviews, { once: true });
+  }
 }

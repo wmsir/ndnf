@@ -1,4 +1,6 @@
 import type { InputState } from '../types.ts';
+import { getLocale, t, type Locale } from '../platform/i18n.ts';
+import { inputBindings } from '../platform/input-bindings.ts';
 
 /** Minimal view of the combat world the tutorial needs (keeps it testable headless). */
 export interface TutorialWorldView {
@@ -14,38 +16,57 @@ export interface TutorialStepView {
   highlightTarget: GuideHighlightTarget;
 }
 
+export type TutorialStepId = 'move' | 'attack' | 'skill' | 'evade';
+
 interface TutorialStep {
-  id: 'move' | 'attack' | 'skill' | 'evade';
-  keyboard: string;
-  touch: string;
-  highlightTarget: GuideHighlightTarget;
+  readonly id: TutorialStepId;
+  readonly keyboard: string;
+  readonly touch: string;
+  readonly highlightTarget: GuideHighlightTarget;
+}
+
+/** Resolves a tutorial prompt live from current keybinds + locale (`zh-CN` / `en-US`). */
+export function formatTutorialStepText(
+  id: TutorialStepId,
+  touch: boolean,
+  locale?: Locale,
+): string {
+  const loc = locale ?? getLocale();
+  if (touch) {
+    return t(`tutorial.${id}.touch`, undefined, loc);
+  }
+  return t(
+    `tutorial.${id}.kb`,
+    {
+      move: inputBindings.formatMoveKeysHint(),
+      attack: inputBindings.formatActionHint('attack'),
+      jump: inputBindings.formatActionHint('jump'),
+      dash: inputBindings.formatActionHint('dash'),
+      skills: inputBindings.formatSkillKeysHint('kb', 'xbox', loc),
+      awakening: inputBindings.formatActionHint('awakening'),
+    },
+    loc,
+  );
+}
+
+function makeTutorialStep(id: TutorialStepId, highlightTarget: GuideHighlightTarget): TutorialStep {
+  return {
+    id,
+    highlightTarget,
+    get keyboard(): string {
+      return formatTutorialStepText(id, false);
+    },
+    get touch(): string {
+      return formatTutorialStepText(id, true);
+    },
+  };
 }
 
 export const TUTORIAL_STEPS: readonly TutorialStep[] = [
-  {
-    id: 'move',
-    keyboard: '用 WASD 移动（双击方向键冲刺，Shift / 右键 极限闪避）',
-    touch: '拖动左下摇杆移动，拉至外圈自动疾跑',
-    highlightTarget: 'joy',
-  },
-  {
-    id: 'attack',
-    keyboard: '连按 J / 左键打出 4 段连招，Space / K 跳起后按 ↓+J 空中下劈',
-    touch: '连点右下「普攻」打 4 段连招，滞空可点「下劈」',
-    highlightTarget: 'attack',
-  },
-  {
-    id: 'skill',
-    keyboard: '普攻中按 1~5 接技能可触发 +15% 连携增伤（5 为觉醒奥义）',
-    touch: '普攻后点技能 +15% 连携；滑指可瞄准，拖入右上可取消',
-    highlightTarget: 'skill',
-  },
-  {
-    id: 'evade',
-    keyboard: '敌招前摇或红圈预警时按 Shift / 右键触发【极限闪避】（全方向无敌 + 慢镜必暴）',
-    touch: '红圈或敌招前摇时点「闪避」触发【极限闪避】（无敌 + 慢镜必暴）',
-    highlightTarget: 'dash',
-  },
+  makeTutorialStep('move', 'joy'),
+  makeTutorialStep('attack', 'attack'),
+  makeTutorialStep('skill', 'skill'),
+  makeTutorialStep('evade', 'dash'),
 ];
 
 /**
@@ -109,7 +130,7 @@ export class TutorialTracker {
     return {
       index: this.index,
       total: TUTORIAL_STEPS.length,
-      text: this.touch ? cur.touch : cur.keyboard,
+      text: formatTutorialStepText(cur.id, this.touch, getLocale()),
       highlightTarget: cur.highlightTarget,
     };
   }

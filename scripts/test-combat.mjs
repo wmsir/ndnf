@@ -1913,6 +1913,65 @@ function testV320Polish() {
   }
 }
 
+function testV330Controls() {
+  // 1. Iron Assault touch analog crouch & 8-way aim cones (fixes thumbstick ±12.7° cone lock)
+  const a = makeAssaultWorld(1);
+  clearNearbyEnemies(a, 5400);
+  a.player.z = 0;
+  a.player.vz = 0;
+  a.player.facing = 1;
+  // Slight horizontal thumb drift (moveX=0.25 < 0.42, moveY=0.72 >= 0.52) MUST still crouch cleanly
+  for (let i = 0; i < 6; i++) {
+    a.step(FIXED_DT, neutralInput({ moveX: 0.25, moveY: 0.72, down: true, right: true }));
+  }
+  assert.equal(a.player.crouching, true, 'touch analog down with slight X drift (0.25) crouches cleanly in Iron Assault');
+
+  // Straight-up aim (-90 deg) with slight X drift (moveX=0.2 < 0.42, moveY=-0.78 <= -0.52)
+  for (let i = 0; i < 4; i++) {
+    a.step(FIXED_DT, neutralInput({ moveX: 0.2, moveY: -0.78, up: true, right: true }));
+  }
+  const upAngle = a.player.aimAngle ?? 0;
+  assert.ok(Math.abs(upAngle - -Math.PI / 2) < 0.15, `touch analog up aims straight up (-90deg), got ${(upAngle * 180 / Math.PI).toFixed(1)}deg`);
+
+  // Diagonal up-right aim (-45 deg) when |moveX| >= 0.42 && moveY <= -0.35
+  for (let i = 0; i < 4; i++) {
+    a.step(FIXED_DT, neutralInput({ moveX: 0.72, moveY: -0.68, up: true, right: true }));
+  }
+  const diagAngle = a.player.aimAngle ?? 0;
+  assert.ok(Math.abs(diagAngle - -Math.PI / 4) < 0.15, `touch analog up-right aims -45deg, got ${(diagAngle * 180 / Math.PI).toFixed(1)}deg`);
+
+  // 2. Local 2P Co-op: p2Input.skill triggers skill cleanly & diagonal movement is normalized
+  const coop = makeCoopWorld(730, 'local_2p');
+  clearNearbyEnemies(coop, 6000);
+  const p2 = coop.coopPartner;
+  assert.ok(p2, 'local_2p partner spawns');
+  const mp0 = p2.mp;
+  coop.step(FIXED_DT, neutralInput(), neutralInput({ skill: true }));
+  let sawSkillState = p2.state === 'skill' || p2.mp < mp0 || Object.keys(p2.skillCooldowns).length > 0;
+  for (let i = 0; i < 8 && !sawSkillState; i++) {
+    coop.step(FIXED_DT, neutralInput(), neutralInput());
+    if (p2.state === 'skill' || p2.mp < mp0 || Object.keys(p2.skillCooldowns).length > 0) sawSkillState = true;
+  }
+  assert.ok(sawSkillState, 'Local 2P p2Input.skill triggers partner skill cleanly');
+
+  // Diagonal speed normalization (diagonal travel <= 1.06x straight horizontal speed)
+  const normA = makeCoopWorld(731, 'local_2p');
+  clearNearbyEnemies(normA, 6000);
+  normA.coopPartner.x = 500;
+  normA.coopPartner.y = 500;
+  for (let i = 0; i < 15; i++) normA.step(FIXED_DT, neutralInput(), neutralInput({ right: true }));
+  const straightDist = Math.hypot(normA.coopPartner.x - 500, normA.coopPartner.y - 500);
+
+  const normB = makeCoopWorld(731, 'local_2p');
+  clearNearbyEnemies(normB, 6000);
+  normB.coopPartner.x = 500;
+  normB.coopPartner.y = 500;
+  for (let i = 0; i < 15; i++) normB.step(FIXED_DT, neutralInput(), neutralInput({ right: true, down: true }));
+  const diagDist = Math.hypot(normB.coopPartner.x - 500, normB.coopPartner.y - 500);
+  assert.ok(straightDist > 20, `P2 straight walk moves (${straightDist.toFixed(1)}px)`);
+  assert.ok(diagDist <= straightDist * 1.06, `P2 diagonal speed is normalized (diag=${diagDist.toFixed(1)}px vs straight=${straightDist.toFixed(1)}px)`);
+}
+
 function runAll() {
   testClassesAndCadence();
   testComboBufferAirSlamAndCancels();
@@ -1932,8 +1991,9 @@ function runAll() {
   testCoopPartner();
   testRegressionsV310();
   testV320Polish();
+  testV330Controls();
   console.log(
-    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Iron Assault 5400px mode (capsules, S/L/B, 3-lives, platforms, crouch, 8-way aim, reserve swap, Nova Bomb, rescue pods, boss armor break across all 5 mech bosses + Stage 99), 5 biome room hazards, Astral Phantom / Frost Archon campaign bosses, 50F Hero Trial rooms, Endless mutators & milestone twin-bosses, relic curses, 2P Co-op (AI buddy / local 2P / auto-revive), Stagger Execute / Mystery Chest / Magnet Loot, 600-tick zero-NaN stability, v3.1.0 regressions, and v3.2.0 polish (Training Arena, Boss Phase 2/3 enrage, Audio pitchMult & new cues) verified.',
+    '[test-combat] ALL PASS: 10 classes + walk/jump cadence, Frost Shatter & Chain Lightning procs, Hell Pillar & Treasure Goblin, Tau/IronFortress/AbyssLord Bosses, Iron Assault 5400px mode (capsules, S/L/B, 3-lives, platforms, crouch, 8-way aim, reserve swap, Nova Bomb, rescue pods, boss armor break across all 5 mech bosses + Stage 99), 5 biome room hazards, Astral Phantom / Frost Archon campaign bosses, 50F Hero Trial rooms, Endless mutators & milestone twin-bosses, relic curses, 2P Co-op (AI buddy / local 2P / auto-revive), Stagger Execute / Mystery Chest / Magnet Loot, 600-tick zero-NaN stability, v3.1.0 regressions, v3.2.0 polish (Training Arena, Boss Phase 2/3 enrage, Audio pitchMult & new cues), and v3.3.0 controls (touch analog crouch/8-way aim, Local 2P skill & diagonal normalization) verified.',
   );
 }
 

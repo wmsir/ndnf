@@ -14,7 +14,15 @@ import {
   decodeEnvelope,
   encodeEnvelope,
 } from '../src/platform/durable-storage.ts';
-import { decideBack } from '../src/platform/back-nav.ts';
+import { decideBack, findBackTarget } from '../src/platform/back-nav.ts';
+import {
+  DEFAULT_KEY_BINDINGS,
+  InputBindingsManager,
+  getActionLabel,
+  hasPrimaryBinding,
+  inputBindings,
+} from '../src/platform/input-bindings.ts';
+import { TutorialTracker } from '../src/systems/tutorial.ts';
 import { detectRuntime, isMobileApp, isNativeApp } from '../src/platform/runtime.ts';
 import { hapticStrength, isSafeExternalUrl } from '../src/platform/platform.ts';
 import {
@@ -429,7 +437,7 @@ function testI18n() {
     const en = getI18nDictionary('en-US');
     const zhKeys = getI18nKeys();
     const enKeys = Object.keys(en);
-    assert.ok(zhKeys.length >= 450, `v3.2.0 dictionary covers core + expansion + polish UI surfaces (got ${zhKeys.length})`);
+    assert.ok(zhKeys.length >= 600, `v3.3.0 dictionary covers core + expansion + UI/control polish surfaces (got ${zhKeys.length})`);
     assert.deepEqual([...enKeys].sort(), [...zhKeys].sort(), 'en-US and zh-CN have identical key sets');
     for (const k of zhKeys) {
       assert.ok(zh[k].trim().length > 0, `zh-CN key ${k} is non-empty`);
@@ -489,18 +497,43 @@ function testI18n() {
       'touch.joystick',
       'touch.cancelCast',
       'hub.assaultUnlocked',
+      // v3.3.0 UI & Control polish keys
+      'input.action.attack',
+      'input.dpad.up',
+      'input.hint.combat',
+      'input.hint.gamepad',
+      'tutorial.move.kb',
+      'tutorial.evade.touch',
+      'modal.dialog',
+      'modal.choose',
+      'modal.leave',
+      'modal.victory.title',
+      'map.node.combat',
+      'map.campfire.title',
+      'map.shop.title',
+      'boon.rarity.duo',
+      'boon.draftTitle',
+      'challenge.cleared',
+      'covenant.signed',
+      'bp.trackPillFree',
+      'bp.trackPillPremium',
+      'store.tab.wardrobe',
+      'touch.airSlam',
+      'touch.portraitBossRush',
+      'hub.slot.weapon',
+      'hub.copied',
     ]) {
-      const zhVal = t(key, { count: 2, phase: 2, heat: 3, unlocked: 5, total: 99, cur: 1, floor: 1, step: 1, sec: 1, bars: 5, hp: 100, maxHp: 100, max: 100, level: 1, title: 'T', next: 100 }, 'zh-CN');
-      const enVal = t(key, { count: 2, phase: 2, heat: 3, unlocked: 5, total: 99, cur: 1, floor: 1, step: 1, sec: 1, bars: 5, hp: 100, maxHp: 100, max: 100, level: 1, title: 'T', next: 100 }, 'en-US');
-      assert.notEqual(zhVal, key, `v3.2.0 zh-CN key "${key}" resolves`);
-      assert.notEqual(enVal, key, `v3.2.0 en-US key "${key}" resolves`);
-      assert.ok(zhVal.trim().length > 0 && enVal.trim().length > 0, `v3.2.0 key "${key}" non-empty in both locales`);
+      const zhVal = t(key, { count: 2, phase: 2, heat: 3, unlocked: 5, total: 99, cur: 1, floor: 1, step: 1, sec: 1, bars: 5, hp: 100, maxHp: 100, max: 100, level: 1, title: 'T', next: 100, move: 'WASD', attack: 'J', jump: 'Space', dash: 'Shift', skills: '1~5', potions: 'Q/E', awakening: '5', diff: '1.2s', time: '45s', gold: 100, crystals: 5, found: 3, price: '$1' }, 'zh-CN');
+      const enVal = t(key, { count: 2, phase: 2, heat: 3, unlocked: 5, total: 99, cur: 1, floor: 1, step: 1, sec: 1, bars: 5, hp: 100, maxHp: 100, max: 100, level: 1, title: 'T', next: 100, move: 'WASD', attack: 'J', jump: 'Space', dash: 'Shift', skills: '1~5', potions: 'Q/E', awakening: '5', diff: '1.2s', time: '45s', gold: 100, crystals: 5, found: 3, price: '$1' }, 'en-US');
+      assert.notEqual(zhVal, key, `v3.3.0 zh-CN key "${key}" resolves`);
+      assert.notEqual(enVal, key, `v3.3.0 en-US key "${key}" resolves`);
+      assert.ok(zhVal.trim().length > 0 && enVal.trim().length > 0, `v3.3.0 key "${key}" non-empty in both locales`);
     }
   } finally {
     setLocale('zh-CN');
     setI18nStorage(null);
   }
-  console.log('ok i18n bilingual localization, v3.2.0 keys & parity');
+  console.log('ok i18n bilingual localization, v3.3.0 keys & parity');
 }
 
 function testTelemetry() {
@@ -1077,6 +1110,87 @@ function testCoopNetwork() {
   console.log('ok 2P co-op room protocol & offline/relay fallback');
 }
 
+function testV330InputBindingsBackNavAndTutorial() {
+  // 1. inputBindings: default dash excludes KeyC, bilingual labels, dynamic custom keybind hints & hasPrimaryBinding
+  assert.equal(DEFAULT_KEY_BINDINGS.dash.includes('KeyC'), false, 'default dash excludes KeyC so Iron Assault crouch does not collide');
+  const zhAtk = getActionLabel('attack', 'zh-CN');
+  const enAtk = getActionLabel('attack', 'en-US');
+  assert.ok(zhAtk.length > 0 && enAtk.length > 0);
+  assert.equal(/[\u4e00-\u9fff]/.test(enAtk), false, `en-US action label must not contain CJK: "${enAtk}"`);
+
+  const mgr = new InputBindingsManager();
+  mgr.load(new MemoryStorage());
+  assert.equal(mgr.hasPrimaryBinding('KeyJ'), true);
+  assert.equal(mgr.hasPrimaryBinding('KeyC'), false);
+  assert.equal(hasPrimaryBinding('KeyJ'), true);
+
+  assert.equal(mgr.rebind('moveUp', 'KeyI').ok, true);
+  assert.equal(mgr.rebind('skill1', 'KeyU').ok, true);
+  assert.equal(mgr.rebind('potionHp', 'KeyH').ok, true);
+  assert.equal(mgr.rebind('dash', 'KeyC').ok, true);
+  assert.equal(mgr.hasPrimaryBinding('KeyC'), true, 'rebound KeyC reports hasPrimaryBinding=true');
+
+  const zhHint = mgr.buildCombatHintLine('zh-CN');
+  const enHint = mgr.buildCombatHintLine('en-US');
+  for (const needle of ['IASD', 'U/2/3/4/5', 'H/E', 'C']) {
+    assert.ok(zhHint.includes(needle), `zh-CN combat hint includes rebound "${needle}": ${zhHint}`);
+    assert.ok(enHint.includes(needle), `en-US combat hint includes rebound "${needle}": ${enHint}`);
+  }
+  assert.equal(/[\u4e00-\u9fff]/.test(enHint), false, `en-US combat hint has zero CJK: "${enHint}"`);
+  const gpEnHint = mgr.buildCombatHintLine('gamepad', 'xbox', 'en-US');
+  assert.equal(/[\u4e00-\u9fff]/.test(gpEnHint), false, `en-US gamepad hint has zero CJK: "${gpEnHint}"`);
+
+  // 2. findBackTarget: nested priority (3 > 2 > 1 > "") and disabled/hidden skipping
+  const mkBtn = (id, priority, { disabled = false, hidden = false } = {}) => ({
+    id,
+    dataset: { back: priority },
+    disabled,
+    offsetParent: hidden ? null : {},
+    closest: (sel) => (hidden && sel.includes('ui-hidden') ? {} : null),
+    getClientRects: () => (hidden ? [] : [{}]),
+  });
+  let buttons = [
+    mkBtn('b-hidden', '5', { hidden: true }),
+    mkBtn('b-disabled', '4', { disabled: true }),
+    mkBtn('b-p1', '1'),
+    mkBtn('b-p3', '3'),
+    mkBtn('b-p2', '2'),
+    mkBtn('b-p0', ''),
+  ];
+  const root = { querySelectorAll: () => buttons };
+  assert.equal(findBackTarget(root)?.id, 'b-p3', 'highest visible enabled priority (3) wins');
+  buttons = buttons.filter((b) => b.id !== 'b-p3');
+  assert.equal(findBackTarget(root)?.id, 'b-p2', 'priority 2 beats 1 and ""');
+  buttons = buttons.filter((b) => b.id !== 'b-p2');
+  assert.equal(findBackTarget(root)?.id, 'b-p1', 'priority 1 beats ""');
+  buttons = buttons.filter((b) => b.id !== 'b-p1');
+  assert.equal(findBackTarget(root)?.id, 'b-p0', 'default "" (0) still matches when alone');
+  buttons = buttons.filter((b) => b.id !== 'b-p0');
+  assert.equal(findBackTarget(root), null, 'hidden/disabled targets are ignored');
+
+  // 3. TutorialTracker dynamic keybind + EN-US reflection
+  const prevStorage = new MemoryStorage();
+  inputBindings.load(prevStorage);
+  setI18nStorage(prevStorage);
+  try {
+    inputBindings.rebind('dash', 'KeyV');
+    const tracker = new TutorialTracker(false);
+    const neutral = { left: false, right: false, up: false, down: false, jump: false, attack: false, dash: false };
+    setLocale('zh-CN');
+    const zhStep = tracker.update({ player: { skillCooldowns: {} } }, neutral, 0);
+    assert.ok(typeof zhStep === 'object' && zhStep.text.includes('V'), `zh-CN tutorial reflects rebound dash V: "${zhStep?.text}"`);
+    setLocale('en-US');
+    const enStep = tracker.update({ player: { skillCooldowns: {} } }, neutral, 0);
+    assert.ok(typeof enStep === 'object' && enStep.text.includes('V'), `en-US tutorial reflects rebound dash V: "${enStep?.text}"`);
+    assert.equal(/[\u4e00-\u9fff]/.test(enStep.text), false, `en-US tutorial step has zero CJK: "${enStep.text}"`);
+  } finally {
+    inputBindings.reset();
+    setLocale('zh-CN');
+    setI18nStorage(null);
+  }
+  console.log('ok v3.3.0 inputBindings dynamic hints, findBackTarget priority & tutorial localization');
+}
+
 testEnvelope();
 await testMirrorWrites();
 await testHydrate();
@@ -1093,5 +1207,6 @@ testAccessibilityPerfHudPersistence();
 testCommercialPersistentKeysAndSlots();
 await testOnlineService();
 testCoopNetwork();
+testV330InputBindingsBackNavAndTutorial();
 testStructuralGuards();
 console.log('platform tests passed');

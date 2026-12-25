@@ -4,6 +4,7 @@
 // scripts/test-guards.mjs can prove it FAILS on frozen copies of real v3.0.0 mistakes before trusting it.
 // Error messages always name the file:line and the supported way to fix it.
 import path from 'node:path';
+import ts from 'typescript';
 import {
   elementBlock,
   findAllowance,
@@ -303,6 +304,165 @@ function versionRule(ctx) {
   return { violations: out, metrics: {} };
 }
 
+// ---------------------------------------------------------------------------------------------
+// 7. Mouse canvas click-through & keydown focus/IME leak (class: input leaks, v3.3.0)
+// ---------------------------------------------------------------------------------------------
+function mouseClickGuardRule(ctx) {
+  const out = [];
+  const main = ctx.read('src/main.ts');
+  if (main === null) return { violations: out, metrics: {} };
+
+  const mouseIdx = main.search(/(?:private|public|protected)\s+bindMouseCombat\s*\(|(?:^|\n)\s*bindMouseCombat\s*\(/);
+  if (mouseIdx >= 0) {
+    const mouseLine = lineOf(main, mouseIdx);
+    const tail = main.slice(mouseIdx);
+    const nextMethod = tail.slice(30).search(/\n  (?:private|public|protected)\s+\w+/);
+    const block = nextMethod > 0 ? tail.slice(0, nextMethod + 30) : tail.slice(0, 2200);
+    if (!/(?:===|!==)\s*(?:this\.)?canvas\b|\.id\s*(?:===|!==)\s*['"]game-canvas['"]/.test(block)) {
+      out.push(V('mouse-click-guard', 'src/main.ts', mouseLine,
+        'bindMouseCombat must require `e.target === this.canvas` (never a fragile tag blocklist that leaks clicks on non-button HUD containers).'));
+    }
+    if (!/\bmodalLayer\.(?:childElementCount|children\.length)\b|\bmodalLayer\.querySelector\(/.test(block)) {
+      out.push(V('mouse-click-guard', 'src/main.ts', mouseLine,
+        'bindMouseCombat must block combat mouse input while a modal is open (`this.modalLayer.childElementCount === 0`).'));
+    }
+  }
+
+  const keyIdx = main.indexOf("window.addEventListener('keydown'");
+  if (keyIdx >= 0) {
+    const keyLine = lineOf(main, keyIdx);
+    const header = main.slice(keyIdx, keyIdx + 1200);
+    if (!/\bisComposing\b/.test(header)) {
+      out.push(V('mouse-click-guard', 'src/main.ts', keyLine,
+        'global keydown handler must bail early on IME composition (`e.isComposing`).'));
+    }
+    if (!/\bdefaultPrevented\b/.test(header)) {
+      out.push(V('mouse-click-guard', 'src/main.ts', keyLine,
+        'global keydown handler must bail early on `e.defaultPrevented` so modal Escape/hotkeys never double-fire.'));
+    }
+    if (!/['"]SELECT['"]/.test(header) || !/\bisContentEditable\b/.test(header)) {
+      out.push(V('mouse-click-guard', 'src/main.ts', keyLine,
+        'global keydown input-focus guard must ignore `SELECT` and `isContentEditable` in addition to `INPUT`/`TEXTAREA`.'));
+    }
+  }
+  return { violations: out, metrics: {} };
+}
+
+// ---------------------------------------------------------------------------------------------
+// 8. Unified modal Escape / back-nav contract (class: nested modal Escape bypass, v3.3.0)
+// ---------------------------------------------------------------------------------------------
+function a11yBackNavRule(ctx) {
+  const out = [];
+  const src = ctx.read('src/ui/a11y-modal.ts');
+  if (src === null) return { violations: out, metrics: {} };
+  if (!/import\s*\{[^}]*\bfindBackTarget\b[^}]*\}\s*from\s*['"]\.\.\/platform\/back-nav(?:\.ts)?['"]/.test(src)) {
+    out.push(V('a11y-back-nav', 'src/ui/a11y-modal.ts', 1,
+      'a11y-modal.ts must import `findBackTarget` from `../platform/back-nav.ts` (single owner of back-button priority).'));
+  }
+  if (!/\bfindBackTarget\s*\(/.test(src)) {
+    out.push(V('a11y-back-nav', 'src/ui/a11y-modal.ts', 1,
+      'a11y-modal.ts Escape handler must delegate to `findBackTarget(dialog)` instead of hardcoded `[data-back="2"]`/`[data-back="1"]` queries.'));
+  }
+  const hardMatch = /querySelector(?:<[^>]+>)?\s*\(\s*['"]\[data-back=/.exec(src);
+  if (hardMatch) {
+    out.push(V('a11y-back-nav', 'src/ui/a11y-modal.ts', lineOf(src, hardMatch.index),
+      'remove hardcoded `[data-back="..."]` querySelector in a11y-modal.ts; use `findBackTarget(dialog)` from `../platform/back-nav.ts`.'));
+  }
+  return { violations: out, metrics: {} };
+}
+
+// ---------------------------------------------------------------------------------------------
+// 9. Hardcoded CJK i18n leaks in UI / input strings (class: EN-US localization breaks, v3.3.0)
+// ---------------------------------------------------------------------------------------------
+const CJK_RE = /[\u4e00-\u9fff]/;
+const LANG_SELECTOR_OK = /^(?:\u7b80\u4f53\u4e2d\u6587|\u4e2d\u6587|\u4e2d\u6587\uff08\u7b80\u4f53\uff09)$/;
+
+/** Files locked at 0 unlocalized CJK string literals (any new literal fails immediately). */
+export const ZERO_CJK_UI_FILES = new Set([
+  'src/platform/input-bindings.ts',
+  'src/ui/a11y-modal.ts',
+  'src/ui/battlepass-ui.ts',
+  'src/ui/boon-ui.ts',
+  'src/ui/challenge-ui.ts',
+  'src/ui/demo-ui.ts',
+  'src/ui/event-ui.ts',
+  'src/ui/gamepad.ts',
+  'src/ui/hud-overlays.ts',
+  'src/ui/icons.ts',
+  'src/ui/settings-ui.ts',
+  'src/ui/skill-icons.ts',
+  'src/ui/touch-controls.ts',
+]);
+
+function unlocalizedCjkLiterals(src, fileName) {
+  const out = [];
+  const sf = ts.createSourceFile(fileName, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const insideBilingual = (node) => {
+    for (let p = node.parent; p; p = p.parent) {
+      if (ts.isConditionalExpression(p)) {
+        const cond = p.condition.getText(sf);
+        if (/\b(?:isZh|locale|getLocale)\b|zh-CN|en-US/i.test(cond)) return true;
+      }
+      if (ts.isCallExpression(p)) {
+        const cal = p.expression.getText(sf);
+        if (cal === 'bi' || cal === 'pickLocale' || cal === 't') return true;
+      }
+    }
+    return false;
+  };
+  const visit = (node) => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      const txt = node.text.trim();
+      if (txt && CJK_RE.test(txt) && !LANG_SELECTOR_OK.test(txt) && !insideBilingual(node)) {
+        out.push({
+          text: txt.replace(/\s+/g, ' ').slice(0, 48),
+          line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+function enI18nLeakRule(ctx, env) {
+  const out = [];
+  const files = [
+    ...ctx.list('src/ui', ['.ts']),
+    ...(ctx.exists('src/platform/input-bindings.ts') ? ['src/platform/input-bindings.ts'] : []),
+    ...(ctx.exists('src/main.ts') ? ['src/main.ts'] : []),
+  ];
+  let ratchetedCount = 0;
+  for (const file of files) {
+    const text = ctx.read(file);
+    if (text === null) continue;
+    const hits = unlocalizedCjkLiterals(text, file);
+    const strict = ZERO_CJK_UI_FILES.has(file);
+    for (const h of hits) {
+      const allow = findAllowance(text, h.line, 'en-i18n-leak', env.today);
+      if (allow?.ok) continue;
+      if (allow) {
+        out.push(V('en-i18n-leak', file, h.line, allow.why));
+        continue;
+      }
+      if (strict) {
+        out.push(V('en-i18n-leak', file, h.line,
+          `hardcoded Chinese UI literal "${h.text}" breaks en-US mode. Route through t('...') in src/platform/i18n.ts.`));
+      } else {
+        ratchetedCount += 1;
+      }
+    }
+  }
+  return { violations: out, metrics: { unlocalizedUiCjk: ratchetedCount } };
+}
+
 export const RULES = [
   { id: 'ip-scrub', title: 'No third-party game titles in any player-visible or repo text', run: ipRule },
   { id: 'act-count', title: 'No hard-coded 3-act assumptions in UI; FINAL_ACT/isFinalAct own the last-act decision', run: actRule },
@@ -310,6 +470,9 @@ export const RULES = [
   { id: 'hud-contract', title: 'HUD overlay slot contract (Ult ribbon, collapsible tutorial, manager)', run: hudContractRule },
   { id: 'render-perf', title: 'Zero shadowBlur in src/render', run: renderRule },
   { id: 'version-sync', title: 'Every version literal derives from package.json', run: versionRule },
+  { id: 'mouse-click-guard', title: 'Combat mouse clicks require canvas target + no modal; keydown guards IME/SELECT/contentEditable/defaultPrevented', run: mouseClickGuardRule },
+  { id: 'a11y-back-nav', title: 'Modal Escape handling delegates to findBackTarget in src/platform/back-nav.ts', run: a11yBackNavRule },
+  { id: 'en-i18n-leak', title: 'No unlocalized hardcoded Chinese strings in zero-leak UI modules; total UI CJK count only ratchets down', run: enI18nLeakRule },
 ];
 
 /** Ratchets: counts may only go down. `key` is the metric name; `baseline.ratchets[key]` the allowed ceiling. */
@@ -319,6 +482,7 @@ export const RATCHETS = [
   { key: 'cssImportant', rule: 'css-overlay-duplicates', hint: 'fix the specificity instead of adding !important (inline styles are what forced them)' },
   { key: 'hudInlineDimStyles', rule: 'hud-contract', hint: 'move inline width/height/font-size styles into src/styles.css classes' },
   { key: 'hudInnerHtmlAssignments', rule: 'hud-contract', hint: 'HUD updates must patch cached nodes (textContent/classList), not rebuild innerHTML per frame' },
+  { key: 'unlocalizedUiCjk', rule: 'en-i18n-leak', hint: 'route new UI copy through t(...) in src/platform/i18n.ts instead of hardcoding Chinese literals' },
 ];
 
 export function runRules(ctx, { baseline = { ratchets: {} }, today = new Date().toISOString().slice(0, 10), only } = {}) {
